@@ -145,7 +145,7 @@ def worklist(conn: sqlite3.Connection, repo: str, include_fresh: bool = False) -
                 "number": row["number"],
                 "title": row["title"],
                 "author": row["author"],
-                "area": row["area"],
+                "areas": row["areas"],
                 "tier": tier(row),
                 "stale": row["stale"],
                 # A requested deep pass reviews the code again.

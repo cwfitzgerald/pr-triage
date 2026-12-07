@@ -13,7 +13,7 @@ const daysAgo = (d) => new Date(NOW - d * 86400000).toISOString();
 function row(n, p = {}) {
   return {
     repo: 'o/r', number: n, url: `https://github.com/o/r/pull/${n}`, title: `PR ${n}`, author: 'a',
-    author_is_bot: false, state: 'open', is_draft: false, merge_queue: false, labels: [], area: null,
+    author_is_bot: false, state: 'open', is_draft: false, merge_queue: false, labels: [], areas: [],
     assignees: [], review_requests: [], approvals: [], loc: { source: { add: 1, del: 0 }, test: { add: 0, del: 0 } },
     wait_since: daysAgo(1), mech_waiting: 'maintainer', stale: 'fresh', assessment: null,
     created_at: daysAgo(10), updated_at: daysAgo(1), closed_at: null,
@@ -61,8 +61,12 @@ test('column order is kept, duplicates dropped, and part of the URL', () => {
   assert.deepEqual(decodeState(encodeState(s)).cols, s.cols);
 });
 
-test('single-select column keeps one value', () => {
-  assert.deepEqual(decodeState('f.area=naga&f.area=hal').filters, { area: ['naga'] });
+test('areas: filter matches any area, group by joined areas, sort by the first', () => {
+  assert.deepEqual(decodeState('f.area=naga&f.area=hal').filters, { area: ['hal', 'naga'] });
+  const rs = [row(1, { areas: ['naga', 'hal'] }), row(2, { areas: ['hal'] }), row(3, { areas: ['core'] }), row(4)];
+  assert.deepEqual(nums(filterSort(rs, makeState({ filters: { area: ['hal'] } }), ctx)).sort(), [1, 2]);
+  assert.deepEqual(groupRows(rs, 'area', ctx).map((g) => g.key), ['core', 'hal', 'naga, hal', '']);
+  assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'area', dir: 1 }] }), ctx)), [3, 2, 1, 4]);
 });
 
 test('merge states', () => {

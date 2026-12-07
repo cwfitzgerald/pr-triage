@@ -64,4 +64,4 @@ paths = [".github/**", "xtask/**", "Cargo.toml", "Cargo.lock", "**/Cargo.toml", 
 
 [[repo.area]]
 name = "docs"
-paths = ["docs/**", "*.md", "changelog.d/**"]
+paths = ["docs/**", "README.md", "CONTRIBUTING.md", "GOVERNANCE.md", "SECURITY.md", "CODE_OF_CONDUCT.md"]

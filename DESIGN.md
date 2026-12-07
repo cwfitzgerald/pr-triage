@@ -50,7 +50,7 @@ trivial_conflict_paths = ["CHANGELOG.md"]   # optional; conflicts in these files
 test_paths = ["tests/**", "**/tests/**", "cts_runner/**"]
 generated_paths = ["naga/tests/out/**", "**/Cargo.lock", "**/*.snap"]
 
-[[repo.area]]                   # first match wins, per file; the area of a PR is the area with most changed lines
+[[repo.area]]                   # first match wins, per file; see "Lines of code" for the areas of a PR
 name = "naga"
 paths = ["naga/**"]
 ```
@@ -75,9 +75,10 @@ Each changed file is in one class: `generated` if a `generated_paths` rule match
 a `test_paths` rule matches, else `source`. The `loc` object holds additions and deletions for each
 class. The UI shows source plus test as the LOC and shows the test part in parentheses.
 
-The `area` of a PR is the area with most changed lines. Only source files count. If the PR has no
-source files, test files count; if it has none of those either, all files count. A PR with no
-counted file in an area has area null.
+The `areas` of a PR are the areas with at least 10% of the changed lines in areas, largest share
+first; equal shares keep the config order. Only source files count. If the PR has no source files,
+test files count; if it has none of those either, all files count. A PR with no counted file in an
+area has no areas.
 
 ### Wait
 
@@ -230,7 +231,7 @@ keeps both, so the UI can show that the LLM disagrees with an override.
 | --- | --- |
 | `triage serve [--port N]` | Start the server and print the URL. |
 | `triage sync [SLUG]` | Sync one repository or all. |
-| `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, area, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
+| `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, areas, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
 | `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads), failed checks, user note, current assessment. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/base-<branch>`, in one `git fetch` that writes no other ref. Prints the diff command for each PR. |
 | `triage submit FILE...` | Validate and store assessments. |
@@ -261,7 +262,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   "state": "open", "is_draft": false, "merge_queue": false,
   "created_at": "...", "updated_at": "...", "closed_at": null, "last_human_activity_at": "...",
   "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",
-  "labels": ["area: naga"], "area": "naga",
+  "labels": ["area: naga"], "areas": ["naga", "vulkan"],
   "assignees": ["cwfitzgerald"], "review_requests": ["cwfitzgerald"],
   "approvals": [{"login": "x", "counts": true}], "changes_requested": ["y"], "review_decision": "REVIEW_REQUIRED",
   "loc": {"source": {"add": 10, "del": 2}, "test": {"add": 30, "del": 0}, "generated": {"add": 400, "del": 12}},
@@ -314,7 +315,7 @@ A full-page table with no outer padding. The header row and the toolbar stay in 
 page scrolls. The table has a minimum width; on a narrow screen it scrolls to the right.
 
 - **Columns.** Pin, number, title, author, LOC (test LOC), waiting on, wait (days), assignees,
-  class, impact, review effort, next action, area, CI, mergeable, approvals, agent disclosure,
+  class, impact, review effort, next action, areas, CI, mergeable, approvals, agent disclosure,
   stale, opened, updated. The title column takes the free width. A dropdown shows and hides columns.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.

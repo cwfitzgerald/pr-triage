@@ -122,7 +122,7 @@ export function rowKey(row) {
 // a string or an array of strings, used to filter and group. `vocab` names its `LABELS` entry, and
 // `order` gives the rank of its values; ranked values sort by rank. `sort(row, ctx)` gives the sort
 // value when it is not the rank. `firstDir` is the direction of the first click (1 ascending, -1 descending).
-// `llm` marks columns that come from the assessment. `single` marks columns filtered by one value at most.
+// `llm` marks columns that come from the assessment.
 
 const enumOrder = (vocab) => Object.keys(LABELS[vocab]);
 
@@ -140,7 +140,7 @@ export const COLUMNS = [
   { id: 'impact', label: 'Impact', key: (r) => r.assessment?.impact ?? '', vocab: 'impact', order: enumOrder('impact'), llm: true },
   { id: 'effort', label: 'Effort', key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true },
   { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true },
-  { id: 'area', label: 'Area', key: (r) => r.area ?? '', single: true },
+  { id: 'area', label: 'Areas', key: (r) => r.areas ?? [], sort: (r) => r.areas?.[0]?.toLowerCase() ?? null },
   { id: 'ci', label: 'CI', key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci') },
   { id: 'mergeable', label: 'Merge', key: mergeKey, vocab: 'merge', order: enumOrder('merge') },
   { id: 'approvals', label: 'Approvals', key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1 },
@@ -204,8 +204,7 @@ export function makeState(p = {}) {
   const filters = {};
   for (const [c, vals] of Object.entries(p.filters ?? {})) {
     if (!COL[c]?.key || !Array.isArray(vals) || !vals.length) continue;
-    const uniq = [...new Set(vals.map(String))];
-    filters[c] = (COL[c].single ? uniq.slice(0, 1) : uniq).sort();
+    filters[c] = [...new Set(vals.map(String))].sort();
   }
   return {
     sort: (Array.isArray(p.sort) ? p.sort : DEFAULT_SORT).filter((k) => COL[k?.col]).map((k) => ({ col: k.col, dir: k.dir < 0 ? -1 : 1 })),

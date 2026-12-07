@@ -66,11 +66,11 @@ def loc(repo: Repo, files: list[dict]) -> dict:
     return out
 
 
-def area(repo: Repo, files: list[dict]) -> str | None:
-    """Return the area with most changed lines. Ties go to the area that is first in the config.
+def areas(repo: Repo, files: list[dict]) -> list[str]:
+    """Return the areas with at least 10% of the changed lines in areas, largest share first.
 
-    Only source files count. If the PR has none, test files count, and if it has none of those
-    either, all files count.
+    Ties go to the area that is first in the config. Only source files count. If the PR has none,
+    test files count, and if it has none of those either, all files count.
     """
     lines = {a.name: 0 for a in repo.areas}
     source = [f for f in files if file_class(repo, f["path"]) == "source"]
@@ -80,8 +80,10 @@ def area(repo: Repo, files: list[dict]) -> str | None:
             if matches(f["path"], a.paths):
                 lines[a.name] += f["additions"] + f["deletions"]
                 break
-    best = max(lines.items(), key=lambda kv: kv[1], default=(None, 0))
-    return best[0] if best[1] > 0 else None
+    total = sum(lines.values())
+    # `sorted` is stable, so equal counts keep the config order.
+    ranked = sorted(lines.items(), key=lambda kv: -kv[1])
+    return [name for name, n in ranked if n > 0 and n * 10 >= total]
 
 
 def events(repo: Repo, node: dict) -> list[Event]:
@@ -267,7 +269,7 @@ def build(repo: Repo, node: dict) -> dict:
         "head_sha": node["headRefOid"],
         "base_ref": node["baseRefName"],
         "labels": labels,
-        "area": area(repo, files),
+        "areas": areas(repo, files),
         "assignees": [n["login"] for n in node["assignees"]["nodes"]],
         "review_requests": [
             r["login"] if "login" in r else r.get("slug")

@@ -1,4 +1,4 @@
-"""Tests of the derived facts: wait rules, LOC classes, area, merge queue, CI, agent disclosure."""
+"""Tests of the derived facts: wait rules, LOC classes, areas, merge queue, CI, agent disclosure."""
 
 from conftest import comment, commit, force_push, node, ready, review
 
@@ -124,17 +124,33 @@ def test_loc_classes_and_area(repo):
         "generated": {"add": 405, "del": 17},
     }
     # Only source files count: 20 lines in core against 12 in naga.
-    assert facts.area(repo, files) == "core"
+    assert facts.areas(repo, files) == ["core", "naga"]
 
 
-def test_area_counts_source_then_test_then_all(repo):
-    big_test = {"path": "wgpu-core/tests/b.rs", "additions": 500, "deletions": 0}
-    big_gen = {"path": "naga/tests/out/x.spvasm", "additions": 900, "deletions": 0}
-    src = {"path": "wgpu-core/src/a.rs", "additions": 1, "deletions": 0}
-    assert facts.area(repo, [big_gen, big_test, src]) == "core"
-    assert facts.area(repo, [big_gen, big_test]) == "core"
-    assert facts.area(repo, [big_gen]) == "naga"
-    assert facts.area(repo, [{"path": "README.md", "additions": 1, "deletions": 0}]) is None
+def lines(path, n):
+    return {"path": path, "additions": n, "deletions": 0}
+
+
+def test_areas_threshold_and_order(repo):
+    assert facts.areas(repo, [lines("naga/src/a.rs", 5)]) == ["naga"]
+    two = [lines("naga/src/a.rs", 30), lines("wgpu-core/src/b.rs", 70)]
+    assert facts.areas(repo, two) == ["core", "naga"]
+    # 9 of 100 lines is under 10%, so naga drops out; 10 of 100 is not.
+    assert facts.areas(repo, [lines("naga/src/a.rs", 9), lines("wgpu-core/src/b.rs", 91)]) == [
+        "core"
+    ]
+    tie = [lines("wgpu-core/src/b.rs", 10), lines("naga/src/a.rs", 10)]
+    assert facts.areas(repo, tie) == ["naga", "core"]
+
+
+def test_areas_count_source_then_test_then_all(repo):
+    big_test = lines("wgpu-core/tests/b.rs", 500)
+    big_gen = lines("naga/tests/out/x.spvasm", 900)
+    src = lines("wgpu-core/src/a.rs", 1)
+    assert facts.areas(repo, [big_gen, big_test, src]) == ["core"]
+    assert facts.areas(repo, [big_gen, big_test]) == ["core"]
+    assert facts.areas(repo, [big_gen]) == ["naga"]
+    assert facts.areas(repo, [lines("README.md", 1)]) == []
 
 
 def test_merge_queue_label(repo):

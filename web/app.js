@@ -56,7 +56,7 @@ function setRows(rows) {
   app.byKey.clear();
   for (const r of rows) app.byKey.set(rowKey(r), r);
   app.history.clear();
-  const areas = [...new Set(rows.map((r) => r.area).filter(Boolean))].sort();
+  const areas = [...new Set(rows.flatMap((r) => r.areas ?? []))].sort();
   app.areaHues = new Map(areas.map((a, i) => [a, Math.round((i * 360) / areas.length + 200) % 360]));
 }
 
@@ -244,7 +244,7 @@ const LONG_LIST = 10;
 
 /**
  * Builds the filter panel: one list for each discrete column with two values or more, or with an
- * active filter. A `single` column gets a select.
+ * active filter.
  */
 function renderFilterPanel() {
   const c = { ...ctx(), today: localDate(Date.now()) };
@@ -255,13 +255,6 @@ function renderFilterPanel() {
     const counts = new Map(valueCounts(base, col.id, c));
     for (const v of active) if (!counts.has(v)) counts.set(v, 0);
     if (counts.size < 2 && !active.length) continue;
-    if (col.single) {
-      const sel = h('select', { onchange: () => setFilter(col.id, sel.value === '\u0000' ? [] : [sel.value]) },
-        h('option', { value: '\u0000', selected: !active.length }, 'all'),
-        [...counts].map(([v, n]) => h('option', { value: v, selected: active[0] === v }, `${valueLabel(col, v)} (${n})`)));
-      lists.push(h('fieldset', null, h('legend', null, col.label), sel));
-      continue;
-    }
     // Values with no rank order list the most common first.
     const entries = col.order ? [...counts] : [...counts].sort((x, y) => y[1] - x[1]);
     const items = entries.map(([v, n]) => h('label', { 'data-text': valueLabel(col, v).toLowerCase() },

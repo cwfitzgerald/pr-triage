@@ -114,7 +114,7 @@ export const CELLS = {
     r.assessment?.serious_fix && h('span', { class: 'chip fix', title: 'Serious fix' }, 'fix')],
   effort: (r) => chip('effort', r.assessment?.review_effort, 'eff'),
   next: (r) => clip(r.assessment?.next_action),
-  area: (r, ctx) => (r.area ? h('span', { class: 'chip area', style: `--h:${ctx.areaHue(r.area)}` }, r.area) : ''),
+  area: (r, ctx) => (r.areas ?? []).map((a) => h('span', { class: 'chip area', style: `--h:${ctx.areaHue(a)}` }, a)),
   ci: ciCell,
   mergeable: mergeCell,
   approvals: approvalsCell,

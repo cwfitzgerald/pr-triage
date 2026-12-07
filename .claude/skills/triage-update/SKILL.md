@@ -23,7 +23,7 @@ impact, review effort, next action, summary, discussion, findings and related PR
 
 1. **Sync.** `uv run triage sync`.
 2. **Get the work.** `uv run triage worklist` prints the PRs that need an assessment, with tier
-   (`deep`, `light`, `status`), stale reason, `conversation_only`, area and LOC. If the user named
+   (`deep`, `light`, `status`), stale reason, `conversation_only`, areas and LOC. If the user named
    PRs, use those; a request for a deep pass on a PR sets its tier to `deep`. `uv run triage worklist --all`
    also lists the fresh PRs, for the head and tier of a PR that the user named.
 3. **Fetch code.** `uv run triage fetch SLUG N...` once, for all `deep` and `light` PRs that are not `conversation_only`.
@@ -40,7 +40,7 @@ The aim is that one subagent holds PRs that share context, and that no subagent 
 the last ones get less care. Use judgment; these are starting points.
 
 - Keep one repository and one tier in a group. A `conversation_only` PR counts as its own tier, whatever tier the worklist gives it.
-- Group by area. Put PRs that the current assessments mark as related in the same group.
+- Group by area. A PR can have several areas; the first is the one with most changed lines. Put PRs that the current assessments mark as related in the same group.
 - `deep`: 4 to 8 PRs. Give a PR of more than about 1500 source lines a group of its own or a group of two.
 - `light`: up to about 12 PRs.
 - `status` and `conversation_only`: up to about 25 PRs. Area does not matter for these.

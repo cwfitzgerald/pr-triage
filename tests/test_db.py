@@ -117,7 +117,7 @@ def put_assessment(conn, depth, at="2026-01-04T12:00:00Z"):
 
 
 def test_worklist_conversation_only(conn):
-    put_pr(conn, state="open", merge_queue=False, title="t", author="a", area=None, loc={})
+    put_pr(conn, state="open", merge_queue=False, title="t", author="a", areas=[], loc={})
     put_assessment(conn, "deep")
     [item] = db.worklist(conn, "o/r")
     assert item["stale"] == "conversation" and item["conversation_only"] is True
@@ -127,11 +127,11 @@ def test_worklist_conversation_only(conn):
 
 
 def test_worklist_skips_queue_closed_and_fresh(conn):
-    put_pr(conn, state="open", merge_queue=True, title="t", author="a", area=None, loc={})
+    put_pr(conn, state="open", merge_queue=True, title="t", author="a", areas=[], loc={})
     assert db.worklist(conn, "o/r") == []
-    put_pr(conn, state="open", merge_queue=False, title="t", author="a", area=None, loc={})
+    put_pr(conn, state="open", merge_queue=False, title="t", author="a", areas=[], loc={})
     put_assessment(conn, "light", at="2026-01-06T00:00:00Z")
     assert db.worklist(conn, "o/r") == []
     assert len(db.worklist(conn, "o/r", include_fresh=True)) == 1
-    put_pr(conn, state="closed", merge_queue=False, title="t", author="a", area=None, loc={})
+    put_pr(conn, state="closed", merge_queue=False, title="t", author="a", areas=[], loc={})
     assert db.worklist(conn, "o/r", include_fresh=True) == []
