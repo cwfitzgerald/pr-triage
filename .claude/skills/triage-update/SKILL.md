@@ -58,6 +58,7 @@ Give each subagent:
 - The absolute path of the checkout from `triage.toml`, for groups that read code.
 - The jobs that fail on the base branch.
 - An output path: `var/assessments/<date>-<group>.json`, and the `model` value to write.
+- The instruction to keep scratch files in a directory of its own, because the groups run at the same time.
 - The instruction to get its input with `uv run triage context SLUG N...`, to store its result with `uv run triage submit FILE`, and to correct the file until submit accepts it.
 - The reply format: one line for each PR (`#N: previous class -> class; serious fix yes/no; waiting on; next action`), then any observation that concerns more than one PR or something outside the PRs (a CI infrastructure failure, a duplicate, a landing order). The previous class is the class of the current assessment in the context, or `none`.
 
