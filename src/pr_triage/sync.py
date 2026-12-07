@@ -1,0 +1,211 @@
+"""Sync of PR facts from GitHub into the database."""
+
+import json
+import sqlite3
+import time
+from datetime import UTC, date, datetime, timedelta
+
+from . import db, facts
+from .config import Config, Repo
+from .github import Client
+
+# Reviews come from the `reviews` connection: the timeline leaves out reviews that only reply
+# to a thread.
+TIMELINE_TYPES = (
+    "[ISSUE_COMMENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, READY_FOR_REVIEW_EVENT]"
+)
+
+FILES = "pageInfo { hasNextPage endCursor } nodes { path additions deletions }"
+
+REVIEWS = """
+pageInfo { hasNextPage endCursor }
+nodes { author { login __typename } authorAssociation submittedAt state }
+"""
+
+TIMELINE = """
+pageInfo { hasNextPage endCursor }
+nodes {
+  __typename
+  ... on IssueComment { author { login __typename } authorAssociation createdAt body }
+  ... on PullRequestCommit {
+    commit { committedDate parents { totalCount } author { user { login __typename } } }
+  }
+  ... on HeadRefForcePushedEvent { createdAt actor { login __typename } }
+  ... on ReadyForReviewEvent { createdAt actor { login __typename } }
+}
+"""
+
+PR_FIELDS = f"""
+id number title url state isDraft createdAt updatedAt closedAt
+author {{ login __typename }} authorAssociation
+headRefOid baseRefName body mergeable reviewDecision changedFiles
+labels(first: 50) {{ nodes {{ name }} }}
+assignees(first: 20) {{ nodes {{ login }} }}
+reviewRequests(first: 20) {{
+  nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ slug }} }} }}
+}}
+latestOpinionatedReviews(first: 50) {{ nodes {{ author {{ login }} authorAssociation state }} }}
+commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{
+  state
+  contexts(first: 0) {{
+    checkRunCountsByState {{ state count }}
+    statusContextCountsByState {{ state count }}
+  }}
+}} }} }} }}
+files(first: 100) {{ {FILES} }}
+reviews(first: 100) {{ {REVIEWS} }}
+timelineItems(first: 100, itemTypes: {TIMELINE_TYPES}) {{ {TIMELINE} }}
+"""
+
+PAGE_SIZE = 40
+
+OPEN_PRS = f"""
+query($owner: String!, $name: String!, $after: String) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequests(states: OPEN, first: {PAGE_SIZE}, after: $after) {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{ {PR_FIELDS} }}
+    }}
+  }}
+}}
+"""
+
+
+def fetch_open(client: Client, repo: Repo) -> list[dict]:
+    """Return the nodes of all open PRs, with all pages of their nested connections."""
+    nodes, after = [], None
+    while True:
+        data = client.query(OPEN_PRS, owner=repo.owner, name=repo.name, after=after)
+        page = data["repository"]["pullRequests"]
+        nodes += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        after = page["pageInfo"]["endCursor"]
+    complete_pages(client, nodes)
+    return nodes
+
+
+def complete_pages(client: Client, nodes: list[dict]) -> None:
+    """Read the follow-up pages of the nested connections, batched as aliases."""
+    shapes = {"files": FILES, "reviews": REVIEWS, "timelineItems": TIMELINE}
+    args = {"files": "", "reviews": "", "timelineItems": f", itemTypes: {TIMELINE_TYPES}"}
+    while True:
+        todo = [
+            (i, conn)
+            for i, n in enumerate(nodes)
+            for conn in shapes
+            if n[conn]["pageInfo"]["hasNextPage"]
+        ]
+        if not todo:
+            return
+        # At most 20 aliases per query keeps each query small.
+        for chunk in (todo[k : k + 20] for k in range(0, len(todo), 20)):
+            parts = []
+            for i, conn in chunk:
+                n = nodes[i]
+                cursor = json.dumps(n[conn]["pageInfo"]["endCursor"])
+                parts.append(
+                    f"a{i}_{conn}: node(id: {json.dumps(n['id'])}) {{ ... on PullRequest {{ "
+                    f"{conn}(first: 100, after: {cursor}{args[conn]}) {{ {shapes[conn]} }} }} }}"
+                )
+            data = client.query("query { " + "\n".join(parts) + " }")
+            for i, conn in chunk:
+                page = data[f"a{i}_{conn}"][conn]
+                nodes[i][conn]["nodes"] += page["nodes"]
+                nodes[i][conn]["pageInfo"] = page["pageInfo"]
+
+
+def read_nodes(client: Client, ids: list[str], fields: str) -> dict[str, dict]:
+    """Read PRs by node ID, at most 100 for each query. A deleted PR has no entry."""
+    out = {}
+    for k in range(0, len(ids), 100):
+        data = client.query(
+            "query($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequest { id " + fields + " } } }",
+            ids=ids[k : k + 100],
+        )
+        out |= {n["id"]: n for n in data["nodes"] if n}
+    return out
+
+
+def requery_mergeable(client: Client, nodes: list[dict]) -> None:
+    """GitHub computes `mergeable` lazily. Ask once more for the PRs where it is UNKNOWN."""
+    unknown = [n for n in nodes if n["mergeable"] == "UNKNOWN"]
+    if not unknown:
+        return
+    time.sleep(3)
+    found = read_nodes(client, [n["id"] for n in unknown], "mergeable")
+    for n in unknown:
+        if n["id"] in found:
+            n["mergeable"] = found[n["id"]]["mergeable"]
+
+
+def read_gone(client: Client, conn: sqlite3.Connection, repo: Repo, open_ids: set[str]) -> list:
+    """Return `(number, state, closed_at, facts)` of the stored open PRs that are now closed."""
+    stored = conn.execute(
+        "SELECT number, node_id, facts FROM prs WHERE repo = ? AND state = 'open'", (repo.slug,)
+    ).fetchall()
+    gone = [g for g in stored if g["node_id"] not in open_ids]
+    found = read_nodes(client, [g["node_id"] for g in gone], "state closedAt")
+    out = []
+    for g in gone:
+        n = found.get(g["node_id"])
+        # A deleted PR has no node. Store it as closed now.
+        state = n["state"].lower() if n else "closed"
+        closed_at = (n and n["closedAt"]) or db.now()
+        f = json.loads(g["facts"]) | {"state": state, "closed_at": closed_at}
+        out.append((g["number"], state, closed_at, f))
+    return out
+
+
+def delete_old(conn: sqlite3.Connection, repo: Repo, retention_days: int) -> int:
+    cutoff = (datetime.now(UTC) - timedelta(days=retention_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old = conn.execute(
+        "SELECT number FROM prs WHERE repo = ? AND state != 'open' AND closed_at < ?",
+        (repo.slug, cutoff),
+    ).fetchall()
+    for table in ("prs", "assessments", "user_state"):
+        conn.executemany(
+            f"DELETE FROM {table} WHERE repo = ? AND number = ?",
+            [(repo.slug, o["number"]) for o in old],
+        )
+    return len(old)
+
+
+def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Repo) -> dict:
+    """Sync one repository. Return counts for the report."""
+    start = time.monotonic()
+    cost_before = client.cost
+    nodes = fetch_open(client, repo)
+    # PRs by the Mergify app are merge queue PRs.
+    nodes = [n for n in nodes if (n["author"] or {}).get("login") != "mergify"]
+    requery_mergeable(client, nodes)
+    gone = read_gone(client, conn, repo, {n["id"] for n in nodes})
+    # All GitHub reads are done. Write in one short transaction.
+    with conn:
+        for n in nodes:
+            f = facts.build(repo, n)
+            conn.execute(
+                "INSERT OR REPLACE INTO prs VALUES (?, ?, ?, ?, ?, ?)",
+                (repo.slug, n["number"], n["id"], f["state"], f["closed_at"], json.dumps(f)),
+            )
+        conn.executemany(
+            "UPDATE prs SET state = ?, closed_at = ?, facts = ? WHERE repo = ? AND number = ?",
+            [(state, at, json.dumps(f), repo.slug, num) for num, state, at, f in gone],
+        )
+        deleted = delete_old(conn, repo, config.closed_retention_days)
+        # The UI compares snooze dates with the local date.
+        unsnoozed = db.clear_snoozes(conn, repo.slug, date.today().isoformat())
+        conn.execute(
+            "INSERT OR REPLACE INTO repos (slug, last_sync_at) VALUES (?, ?)",
+            (repo.slug, db.now()),
+        )
+    return {
+        "slug": repo.slug,
+        "open": len(nodes),
+        "closed": len(gone),
+        "deleted": deleted,
+        "unsnoozed": unsnoozed,
+        "cost": client.cost - cost_before,
+        "remaining": client.remaining,
+        "seconds": round(time.monotonic() - start, 1),
+    }

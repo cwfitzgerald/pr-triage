@@ -1,0 +1,171 @@
+// Tests of the pure table logic in `model.js`. Run: `node web/dev/test.mjs`.
+
+import assert from 'node:assert/strict';
+import {
+  makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
+  waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed,
+} from '../model.js';
+
+const NOW = Date.parse('2026-12-07T12:00:00Z');
+const ctx = { me: 'me', now: NOW };
+const daysAgo = (d) => new Date(NOW - d * 86400000).toISOString();
+
+function row(n, p = {}) {
+  return {
+    repo: 'o/r', number: n, url: `https://github.com/o/r/pull/${n}`, title: `PR ${n}`, author: 'a',
+    author_is_bot: false, state: 'open', is_draft: false, merge_queue: false, labels: [], area: null,
+    assignees: [], review_requests: [], approvals: [], loc: { source: { add: 1, del: 0 }, test: { add: 0, del: 0 } },
+    wait_since: daysAgo(1), mech_waiting: 'maintainer', stale: 'fresh', assessment: null,
+    created_at: daysAgo(10), updated_at: daysAgo(1), closed_at: null,
+    user: { note: '', pinned: false, override_classification: null, override_waiting_on: null, snoozed_until: null, snooze_until_change: false },
+    ...p,
+  };
+}
+const asm = (p) => ({ classification: 'ready', waiting_on: { kind: 'maintainer', who: [] }, impact: null, summary: '', next_action: '', ...p });
+const nums = (rows) => rows.map((r) => r.number);
+
+let failed = 0;
+function test(name, fn) {
+  try { fn(); console.log(`ok   ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}\n${e.stack}`); }
+}
+
+test('state round trips through the URL', () => {
+  const s = makeState({
+    search: 'barrier #12', sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }], group: 'class',
+    filters: { class: ['ready', 'mechanical'], area: [''], labels: ['a, b & c'] }, toggles: { closed: true, drafts: false },
+    cols: ['title', 'number'],
+  });
+  const d = decodeState(encodeState(s));
+  assert.deepEqual(d, s);
+  assert.deepEqual(d.cols, ['number', 'title']);
+});
+
+test('default state encodes to empty and decodes from empty', () => {
+  assert.equal(encodeState(makeState()), '');
+  assert.deepEqual(decodeState(''), makeState());
+  assert.equal(encodeState(builtinViews('me')[0].state), '');
+});
+
+test('unknown columns and empty filters are dropped', () => {
+  const s = decodeState('sort=-nope,title&f.nope=x&f.class=&group=title&cols=x,title');
+  assert.deepEqual(s.sort, [{ col: 'title', dir: 1 }]);
+  assert.deepEqual(s.filters, { class: [''] });
+  assert.equal(s.group, null);
+  assert.deepEqual(s.cols, ['title']);
+});
+
+test('sameState ignores filter value order', () => {
+  assert.ok(sameState(makeState({ filters: { class: ['b', 'a'] } }), makeState({ filters: { class: ['a', 'b'] } })));
+});
+
+test('every built-in view has a distinct state', () => {
+  const v = builtinViews('me');
+  assert.equal(new Set(v.map((x) => encodeState(x.state))).size, v.length);
+});
+
+test('waiting key', () => {
+  assert.equal(waitingKey(row(1, { assessment: asm({ waiting_on: { kind: 'maintainer', who: ['me'] } }) }), ctx), 'me');
+  assert.equal(waitingKey(row(1, { assessment: asm({ waiting_on: { kind: 'maintainer', who: ['x'] } }) }), ctx), 'maintainer');
+  assert.equal(waitingKey(row(1, { assignees: ['me'] }), ctx), 'me');
+  assert.equal(waitingKey(row(1, { review_requests: ['me'], mech_waiting: 'author' }), ctx), 'author');
+  assert.equal(waitingKey(row(1), ctx), 'maintainer');
+  const o = row(1, { assessment: asm({ waiting_on: { kind: 'author', who: [] } }) });
+  o.user.override_waiting_on = { kind: 'maintainer', who: ['me'] };
+  assert.equal(waitingKey(o, ctx), 'me');
+  assert.ok(waitingOverridden(o));
+});
+
+test('effective class and override marker', () => {
+  const r = row(1, { assessment: asm({ classification: 'close' }) });
+  assert.equal(effClass(r), 'close');
+  assert.ok(!classOverridden(r));
+  r.user.override_classification = 'close';
+  assert.ok(!classOverridden(r));
+  r.user.override_classification = 'ready';
+  assert.equal(effClass(r), 'ready');
+  assert.ok(classOverridden(r));
+});
+
+test('wait days and snooze', () => {
+  assert.equal(waitDays(row(1, { wait_since: daysAgo(14.5) }), ctx), 14);
+  assert.equal(waitDays(row(1, { state: 'merged' }), ctx), null);
+  assert.ok(isSnoozed(row(1, { user: { snoozed_until: '2026-12-07' } }), '2026-12-07'));
+  assert.ok(!isSnoozed(row(1, { user: { snoozed_until: '2026-12-06' } }), '2026-12-07'));
+  assert.ok(isSnoozed(row(1, { user: { snooze_until_change: true } }), '2026-12-07'));
+});
+
+const rows = [
+  row(1, { wait_since: daysAgo(40), assessment: asm({ impact: 'low' }) }),
+  row(2, { wait_since: daysAgo(3), assessment: asm({ impact: 'high', classification: 'mechanical' }) }),
+  row(3, { wait_since: daysAgo(20), assessment: asm({ impact: 'high', waiting_on: { kind: 'author', who: [] } }) }),
+  row(4, { is_draft: true, wait_since: null, stale: 'new' }),
+  row(5, { author_is_bot: true, author: 'renovate', title: 'Bump deps', labels: ['deps'], stale: 'new' }),
+  row(6, { merge_queue: true }),
+  row(7, { state: 'merged', closed_at: daysAgo(2) }),
+  row(8, { user: { pinned: true }, wait_since: daysAgo(0) }),
+  row(9, { stale: 'code', assessment: asm({ classification: 'major_work' }), user: { snoozed_until: '2027-01-01' } }),
+];
+
+test('default toggles hide merge queue, snoozed and closed; pinned first; wait descending', () => {
+  assert.deepEqual(nums(filterSort(rows, makeState(), ctx)), [8, 1, 3, 2, 5, 4]);
+});
+
+test('toggles', () => {
+  const s = makeState({ toggles: { drafts: false, bots: false, queue: true, snoozed: true, closed: true } });
+  assert.deepEqual(nums(filterSort(rows, s, ctx)).sort(), [1, 2, 3, 6, 7, 8, 9]);
+});
+
+test('search matches all words over title, labels and number', () => {
+  assert.deepEqual(nums(filterSort(rows, makeState({ search: 'bump DEPS' }), ctx)), [5]);
+  assert.deepEqual(nums(filterSort(rows, makeState({ search: '#3' }), ctx)), [3]);
+  assert.deepEqual(nums(filterSort(rows, makeState({ search: 'bump nothing' }), ctx)), []);
+});
+
+test('multi-key sort with empty values last', () => {
+  const s = makeState({ sort: [{ col: 'impact', dir: -1 }, { col: 'wait', dir: -1 }] });
+  // Impact descending by rank is low before high; rows without impact come last in both directions.
+  assert.deepEqual(nums(filterSort(rows, s, ctx)), [8, 1, 3, 2, 5, 4]);
+  const s2 = makeState({ sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }] });
+  assert.deepEqual(nums(filterSort(rows, s2, ctx)), [8, 3, 2, 1, 5, 4]);
+});
+
+test('built-in views', () => {
+  const v = Object.fromEntries(builtinViews('me').map((x) => [x.name, x.state]));
+  assert.deepEqual(nums(filterSort(rows, v['Quick wins'], ctx)), [3, 2, 1]);
+  assert.deepEqual(nums(filterSort(rows, v['Long waits'], ctx)), [1]);
+  assert.deepEqual(nums(filterSort(rows, v['Waiting on author'], ctx)), [3]);
+  assert.deepEqual(nums(filterSort(rows, v.Drafts, ctx)), [4]);
+  assert.deepEqual(nums(filterSort(rows, v['Recently closed'], ctx)), [7]);
+  assert.deepEqual(nums(filterSort(rows, v['Needs assessment'], ctx)), [5, 4]);
+});
+
+test('group order follows the value rank, empty last', () => {
+  const g = groupRows(filterSort(rows, makeState(), ctx), 'class', ctx);
+  assert.deepEqual(g.map((x) => x.key), ['ready', 'mechanical', '']);
+  assert.deepEqual(g.map((x) => x.rows.length), [2, 1, 3]);
+  assert.equal(g[2].label, '(none)');
+});
+
+test('multi-valued column: filter matches any value, group by joined values', () => {
+  const rs = [row(1, { assignees: ['me', 'x'] }), row(2, { assignees: ['x'] }), row(3)];
+  assert.deepEqual(nums(filterSort(rs, makeState({ filters: { assignees: ['x'] } }), ctx)).sort(), [1, 2]);
+  assert.deepEqual(groupRows(rs, 'assignees', ctx).map((x) => x.key), ['me, x', 'x', '']);
+  assert.deepEqual(valueCounts(rs, 'assignees', ctx), [['me', 1], ['x', 2], ['', 1]]);
+});
+
+test('500 rows filter and sort quickly', () => {
+  const big = Array.from({ length: 500 }, (_, i) => row(i, {
+    wait_since: daysAgo(i % 50), title: `Title ${i} barrier`, assessment: i % 3 ? asm({ impact: ['high', 'low', null][i % 3] }) : null,
+  }));
+  const s = makeState({ search: 'barrier', sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }], group: 'waiting' });
+  const t = performance.now();
+  for (let i = 0; i < 20; i++) groupRows(filterSort(big, s, ctx), s.group, ctx);
+  const ms = (performance.now() - t) / 20;
+  console.log(`     ${ms.toFixed(2)} ms per filter, sort and group of 500 rows`);
+  assert.ok(ms < 20);
+});
+
+if (failed) {
+  console.log(`${failed} failed`);
+  process.exit(1);
+}

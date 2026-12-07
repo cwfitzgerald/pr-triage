@@ -1,0 +1,66 @@
+me = "cwfitzgerald"
+closed_retention_days = 30
+
+[[repo]]
+slug = "gfx-rs/wgpu"
+checkout = "../wgpu"
+remote = "upstream"
+guidance = "gfx-rs-wgpu.md"
+extra_maintainers = ["andyleiserson", "Vecvec"]
+bots = ["renovate", "mergify"]
+queue_label = "queue: queued"
+test_paths = ["tests/**", "**/tests/**", "cts_runner/**"]
+generated_paths = ["naga/tests/out/**", "**/Cargo.lock", "**/*.snap"]
+
+# First match wins, per file. The area of a PR is the area with most changed lines.
+[[repo.area]]
+name = "naga"
+paths = ["naga/**", "naga-cli/**", "naga-test/**", "naga-types/**", "wgpu-naga-bridge/**"]
+
+[[repo.area]]
+name = "metal"
+paths = ["wgpu-hal/src/metal/**"]
+
+[[repo.area]]
+name = "vulkan"
+paths = ["wgpu-hal/src/vulkan/**"]
+
+[[repo.area]]
+name = "gles"
+paths = ["wgpu-hal/src/gles/**"]
+
+[[repo.area]]
+name = "dx12"
+paths = ["wgpu-hal/src/dx12/**", "wgpu-hal/src/auxil/dxgi/**"]
+
+[[repo.area]]
+name = "hal"
+paths = ["wgpu-hal/**"]
+
+[[repo.area]]
+name = "core"
+paths = ["wgpu-core/**", "wgpu-core-remote/**", "wgpu-core-remote-types/**", "wgpu-sync/**", "player/**"]
+
+[[repo.area]]
+name = "api"
+paths = ["wgpu/**", "wgpu-types/**"]
+
+[[repo.area]]
+name = "deno"
+paths = ["deno_webgpu/**"]
+
+[[repo.area]]
+name = "tests"
+paths = ["tests/**", "cts_runner/**", "benches/**"]
+
+[[repo.area]]
+name = "examples"
+paths = ["examples/**"]
+
+[[repo.area]]
+name = "ci"
+paths = [".github/**", "xtask/**", "Cargo.toml", "Cargo.lock", "**/Cargo.toml", "*.toml", "renovate.json"]
+
+[[repo.area]]
+name = "docs"
+paths = ["docs/**", "*.md", "changelog.d/**"]

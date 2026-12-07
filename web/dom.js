@@ -1,0 +1,64 @@
+// DOM helpers: element creation that never parses strings as HTML, sanitized markdown and time formats.
+
+import { marked } from './vendor/marked.esm.js';
+import DOMPurify from './vendor/purify.es.mjs';
+
+const PROPS = new Set(['value', 'checked', 'selected', 'disabled', 'open']);
+
+/**
+ * Creates an element. String children become text nodes. Attributes named `on<event>` add listeners;
+ * `class`, `value`, `checked`, `selected`, `disabled` and `open` set properties; null and false skip the attribute.
+ */
+export function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (PROPS.has(k)) el[k] = v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children.flat(Infinity)) if (c != null && c !== false) el.append(c);
+  return el;
+}
+
+/** Returns the URL if it is http(s), else null. */
+export function safeUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null;
+}
+
+/** A link that opens in a new tab. A URL that is not http(s) gives plain text. */
+export function extLink(url, ...children) {
+  const href = safeUrl(url);
+  return href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, ...children) : h('span', null, ...children);
+}
+
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  if (node.tagName === 'A') {
+    node.setAttribute('target', '_blank');
+    node.setAttribute('rel', 'noopener noreferrer');
+  }
+});
+
+/** An element with the markdown rendered and sanitized. `inline` renders without block elements. */
+export function markdown(text, inline = false) {
+  const el = h(inline ? 'span' : 'div', { class: 'md' });
+  const html = inline ? marked.parseInline(text ?? '') : marked.parse(text ?? '');
+  el.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'input', 'button'] });
+  return el;
+}
+
+/** A short age such as `40m`, `5h` or `12d`. */
+export function age(iso, now) {
+  if (!iso) return '';
+  const min = Math.max(0, (now - Date.parse(iso)) / 60000);
+  if (min < 1) return '<1m';
+  if (min < 60) return `${Math.floor(min)}m`;
+  if (min < 1440) return `${Math.floor(min / 60)}h`;
+  return `${Math.floor(min / 1440)}d`;
+}
+
+/** A local date and time for a tooltip. */
+export function stamp(iso) {
+  return iso ? new Date(iso).toLocaleString() : '';
+}

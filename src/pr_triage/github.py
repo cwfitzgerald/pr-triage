@@ -1,0 +1,56 @@
+"""Read-only GitHub GraphQL client."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import httpx
+
+URL = "https://api.github.com/graphql"
+
+
+def token(cwd: Path) -> str:
+    """Return the token from `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` run in `cwd`."""
+    for var in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if value := os.environ.get(var):
+            return value
+    try:
+        out = subprocess.run(
+            ["gh", "auth", "token"], cwd=cwd, capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise SystemExit(f"no GitHub token: set GH_TOKEN or log in with gh ({e})") from e
+    return out.stdout.strip()
+
+
+class Client:
+    """A GraphQL client that adds up the rate limit cost of its queries."""
+
+    def __init__(self, token: str):
+        self.http = httpx.Client(
+            headers={"Authorization": f"bearer {token}", "User-Agent": "pr-triage"},
+            timeout=120,
+        )
+        self.cost = 0
+        self.remaining: int | None = None
+
+    def query(self, query: str, **variables) -> dict:
+        """Run `query` and return its `data`. Adds `rateLimit { cost remaining }` to the query."""
+        body = {"query": query.replace("{", "{ rateLimit { cost remaining } ", 1)}
+        if variables:
+            body["variables"] = variables
+        for attempt in range(3):
+            resp = self.http.post(URL, json=body)
+            # GitHub returns 502 for queries that time out on its side. Try again.
+            if resp.status_code not in (502, 503, 504) or attempt == 2:
+                break
+        resp.raise_for_status()
+        out = resp.json()
+        # A deleted PR gives a NOT_FOUND error and a null node. The caller handles the null.
+        errors = [e for e in out.get("errors", []) if e.get("type") != "NOT_FOUND"]
+        if errors or not out.get("data"):
+            raise RuntimeError(f"GraphQL errors: {out.get('errors')}")
+        data = out["data"]
+        self.cost += data["rateLimit"]["cost"]
+        self.remaining = data["rateLimit"]["remaining"]
+        return data

@@ -1,0 +1,95 @@
+"""Loading of `triage.toml`."""
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class Area:
+    name: str
+    paths: list[str]
+
+
+@dataclass
+class Repo:
+    slug: str
+    checkout: Path | None = None
+    remote: str = "origin"
+    guidance: str | None = None
+    extra_maintainers: list[str] = field(default_factory=list)
+    bots: list[str] = field(default_factory=list)
+    queue_label: str | None = None
+    """Label that the merge queue sets on a queued PR."""
+    test_paths: list[str] = field(default_factory=list)
+    generated_paths: list[str] = field(default_factory=list)
+    areas: list[Area] = field(default_factory=list)
+
+    @property
+    def owner(self) -> str:
+        return self.slug.split("/")[0]
+
+    @property
+    def name(self) -> str:
+        return self.slug.split("/")[1]
+
+
+@dataclass
+class Config:
+    me: str
+    root: Path
+    """Directory of `triage.toml`. Relative paths resolve against it."""
+    closed_retention_days: int
+    repos: list[Repo]
+
+    @property
+    def db_path(self) -> Path:
+        return self.root / "var" / "triage.db"
+
+    def repo(self, slug: str) -> Repo:
+        for repo in self.repos:
+            if repo.slug == slug:
+                return repo
+        raise SystemExit(f"unknown repository {slug!r}; known: {[r.slug for r in self.repos]}")
+
+    def select(self, slug: str | None) -> list[Repo]:
+        """Return the repository `slug`, or all repositories if `slug` is None."""
+        return self.repos if slug is None else [self.repo(slug)]
+
+
+def find(start: Path | None = None) -> Path:
+    """Return the first `triage.toml` in `start` or its parents."""
+    start = (start or Path.cwd()).resolve()
+    for directory in [start, *start.parents]:
+        if (directory / "triage.toml").is_file():
+            return directory / "triage.toml"
+    raise SystemExit(f"no triage.toml in {start} or its parents")
+
+
+def load(path: Path) -> Config:
+    raw = tomllib.loads(path.read_text())
+    root = path.parent.resolve()
+    repos = []
+    for r in raw.get("repo", []):
+        areas = [Area(a["name"], a["paths"]) for a in r.get("area", [])]
+        checkout = (root / r["checkout"]).resolve() if "checkout" in r else None
+        repos.append(
+            Repo(
+                slug=r["slug"],
+                checkout=checkout,
+                remote=r.get("remote", "origin"),
+                guidance=r.get("guidance"),
+                extra_maintainers=r.get("extra_maintainers", []),
+                bots=r.get("bots", []),
+                queue_label=r.get("queue_label"),
+                test_paths=r.get("test_paths", []),
+                generated_paths=r.get("generated_paths", []),
+                areas=areas,
+            )
+        )
+    return Config(
+        me=raw["me"],
+        root=root,
+        closed_retention_days=raw.get("closed_retention_days", 30),
+        repos=repos,
+    )

@@ -1,0 +1,295 @@
+"""Derived facts of one PR, computed from its GraphQL node.
+
+The functions here are pure. `sync` gives them a node whose `files`, `reviews` and
+`timelineItems` hold all pages.
+"""
+
+import re
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+from .config import Repo
+
+MAINTAINER_ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
+MERGIFY_COMMAND = re.compile(r"\s*@mergifyio\b", re.IGNORECASE)
+FAILED_CHECK_STATES = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"}
+
+
+@dataclass
+class Event:
+    """One timeline item, in the shape that the wait rules need."""
+
+    at: str
+    kind: str
+    """`comment`, `review`, `commit`, `force_push` or `ready`."""
+    login: str | None
+    is_bot: bool = False
+    association: str | None = None
+    body: str = ""
+    is_merge: bool = False
+
+
+def login_of(actor: dict | None) -> str | None:
+    return actor["login"] if actor else None
+
+
+def is_bot(repo: Repo, actor: dict | None) -> bool:
+    if actor is None:
+        return False
+    login = actor["login"]
+    return actor.get("__typename") == "Bot" or login in repo.bots or login.endswith("[bot]")
+
+
+def is_maintainer(repo: Repo, login: str | None, association: str | None) -> bool:
+    return association in MAINTAINER_ASSOCIATIONS or login in repo.extra_maintainers
+
+
+def matches(path: str, patterns: list[str]) -> bool:
+    p = PurePosixPath(path)
+    return any(p.full_match(pattern) for pattern in patterns)
+
+
+def file_class(repo: Repo, path: str) -> str:
+    if matches(path, repo.generated_paths):
+        return "generated"
+    if matches(path, repo.test_paths):
+        return "test"
+    return "source"
+
+
+def loc(repo: Repo, files: list[dict]) -> dict:
+    out = {c: {"add": 0, "del": 0} for c in ("source", "test", "generated")}
+    for f in files:
+        c = out[file_class(repo, f["path"])]
+        c["add"] += f["additions"]
+        c["del"] += f["deletions"]
+    return out
+
+
+def area(repo: Repo, files: list[dict]) -> str | None:
+    """Return the area with most changed lines. Ties go to the area that is first in the config.
+
+    Only source files count. If the PR has none, test files count, and if it has none of those
+    either, all files count.
+    """
+    lines = {a.name: 0 for a in repo.areas}
+    source = [f for f in files if file_class(repo, f["path"]) == "source"]
+    test = [f for f in files if file_class(repo, f["path"]) == "test"]
+    for f in source or test or files:
+        for a in repo.areas:
+            if matches(f["path"], a.paths):
+                lines[a.name] += f["additions"] + f["deletions"]
+                break
+    best = max(lines.items(), key=lambda kv: kv[1], default=(None, 0))
+    return best[0] if best[1] > 0 else None
+
+
+def events(repo: Repo, node: dict) -> list[Event]:
+    out = []
+    reviews = [{"__typename": "PullRequestReview", **r} for r in node["reviews"]["nodes"]]
+    for item in node["timelineItems"]["nodes"] + reviews:
+        match item["__typename"]:
+            case "IssueComment":
+                a = item["author"]
+                out.append(
+                    Event(
+                        item["createdAt"],
+                        "comment",
+                        login_of(a),
+                        is_bot(repo, a),
+                        item["authorAssociation"],
+                        item["body"],
+                    )
+                )
+            case "PullRequestReview":
+                if item["state"] == "PENDING" or not item["submittedAt"]:
+                    continue
+                a = item["author"]
+                out.append(
+                    Event(
+                        item["submittedAt"],
+                        "review",
+                        login_of(a),
+                        is_bot(repo, a),
+                        item["authorAssociation"],
+                    )
+                )
+            case "PullRequestCommit":
+                c = item["commit"]
+                user = (c["author"] or {}).get("user")
+                out.append(
+                    Event(
+                        c["committedDate"],
+                        "commit",
+                        login_of(user),
+                        is_bot(repo, user),
+                        is_merge=c["parents"]["totalCount"] > 1,
+                    )
+                )
+            case "HeadRefForcePushedEvent":
+                a = item["actor"]
+                out.append(Event(item["createdAt"], "force_push", login_of(a), is_bot(repo, a)))
+            case "ReadyForReviewEvent":
+                a = item["actor"]
+                out.append(Event(item["createdAt"], "ready", login_of(a), is_bot(repo, a)))
+    out.sort(key=lambda e: e.at)
+    return out
+
+
+def is_contact(repo: Repo, author: str | None, e: Event) -> bool:
+    """True for a review or comment by a maintainer who is not the author.
+
+    Bot comments and Mergify commands are not contact.
+    """
+    if e.kind not in ("review", "comment") or e.is_bot or e.login == author:
+        return False
+    if e.kind == "comment" and MERGIFY_COMMAND.match(e.body):
+        return False
+    return is_maintainer(repo, e.login, e.association)
+
+
+def is_author_action(author: str | None, e: Event) -> bool:
+    if e.kind == "ready":
+        return True
+    if e.login != author:
+        return False
+    if e.kind == "commit":
+        return not e.is_merge
+    if e.kind == "comment":
+        return not MERGIFY_COMMAND.match(e.body)
+    return e.kind in ("force_push", "review")
+
+
+def wait(repo: Repo, node: dict, evs: list[Event]) -> tuple[str | None, str | None, str]:
+    """Return `(wait_since, wait_rule, mech_waiting)` by the wait rules of DESIGN.md."""
+    if node["isDraft"]:
+        return None, None, "none"
+    author = login_of(node["author"])
+    contacts = [e.at for e in evs if is_contact(repo, author, e)]
+    if not contacts:
+        readies = [e.at for e in evs if e.kind == "ready"]
+        if readies:
+            return readies[-1], "ready", "maintainer"
+        return node["createdAt"], "opened", "maintainer"
+    last = contacts[-1]
+    actions = [e.at for e in evs if e.at > last and is_author_action(author, e)]
+    if actions:
+        return actions[0], "author_acted", "maintainer"
+    # An approved PR needs the queue command from a maintainer.
+    return last, "contact", "maintainer" if node["reviewDecision"] == "APPROVED" else "author"
+
+
+def ci(rollup: dict | None) -> dict:
+    if rollup is None:
+        return {"state": "none", "failed": 0}
+    state = {"SUCCESS": "green", "FAILURE": "red", "ERROR": "red"}.get(rollup["state"], "pending")
+    contexts = rollup["contexts"]
+    counts = contexts["checkRunCountsByState"] + contexts["statusContextCountsByState"]
+    failed = sum(c["count"] for c in counts if c["state"] in FAILED_CHECK_STATES)
+    return {"state": state, "failed": failed}
+
+
+def last_push(evs: list[Event]) -> str | None:
+    """Return the time of the last force push or commit that is not a merge."""
+    pushes = [
+        e.at for e in evs if e.kind == "force_push" or (e.kind == "commit" and not e.is_merge)
+    ]
+    return pushes[-1] if pushes else None
+
+
+def last_human_activity(evs: list[Event]) -> str | None:
+    times = [e.at for e in evs if e.kind != "ready" and not e.is_bot]
+    return times[-1] if times else None
+
+
+AGENT_CREATED = re.compile(r"-\s*\[([ xX])\]\s*This PR was automatically created by an Agent")
+AGENT_DESCRIBED = re.compile(
+    r"-\s*\[([ xX])\]\s*The description was automatically written by an Agent"
+)
+LLM_SECTION = re.compile(r"^#+\s*LLM Use\??\s*$(.*?)(?=^#+\s|\Z)", re.MULTILINE | re.DOTALL)
+ITALIC = re.compile(r"(?<!\w)_[^_]+_(?!\w)")
+NO_LLM = re.compile(r"(no\b|none|n/?a\b|not\b|nothing|did not|didn'?t)", re.IGNORECASE)
+
+
+def agent_disclosure(body: str | None) -> str:
+    """Read the agent boxes and the "LLM Use" section of the PR template.
+
+    `authored`: the "created by an Agent" box is checked. `assisted`: only the description box is
+    checked, or the LLM section describes a use. `none`: the boxes are visible and not checked, or
+    the LLM section says that no LLM was used. `unknown`: no boxes and no LLM section text.
+    """
+    text = re.sub(r"<!--.*?-->", "", body or "", flags=re.DOTALL)
+    created = AGENT_CREATED.search(text)
+    described = AGENT_DESCRIBED.search(text)
+    if created and created[1] != " ":
+        return "authored"
+    if described and described[1] != " ":
+        return "assisted"
+    if created or described:
+        return "none"
+    section = LLM_SECTION.search(text)
+    if not section:
+        return "unknown"
+    # Drop the italic placeholder of the template, which can span lines.
+    answer = " ".join(ITALIC.sub("", section[1]).split())
+    if not answer:
+        return "unknown"
+    return "none" if NO_LLM.match(answer) else "assisted"
+
+
+def build(repo: Repo, node: dict) -> dict:
+    """Return the facts of a PR: the Row fields that sync owns."""
+    evs = events(repo, node)
+    files = node["files"]["nodes"]
+    author = node["author"]
+    since, rule, mech = wait(repo, node, evs)
+    reviews = node["latestOpinionatedReviews"]["nodes"]
+    commits = node["commits"]["nodes"]
+    rollup = commits[0]["commit"]["statusCheckRollup"] if commits else None
+    labels = [n["name"] for n in node["labels"]["nodes"]]
+    return {
+        "url": node["url"],
+        "title": node["title"],
+        "author": login_of(author) or "ghost",
+        "author_is_bot": is_bot(repo, author),
+        "author_is_maintainer": is_maintainer(repo, login_of(author), node["authorAssociation"]),
+        "state": node["state"].lower(),
+        "is_draft": node["isDraft"],
+        "merge_queue": repo.queue_label is not None and repo.queue_label in labels,
+        "created_at": node["createdAt"],
+        "updated_at": node["updatedAt"],
+        "closed_at": node["closedAt"],
+        "last_human_activity_at": last_human_activity(evs),
+        "last_push_at": last_push(evs),
+        "head_sha": node["headRefOid"],
+        "base_ref": node["baseRefName"],
+        "labels": labels,
+        "area": area(repo, files),
+        "assignees": [n["login"] for n in node["assignees"]["nodes"]],
+        "review_requests": [
+            r["login"] if "login" in r else r.get("slug")
+            for n in node["reviewRequests"]["nodes"]
+            if (r := n["requestedReviewer"])
+        ],
+        "approvals": [
+            {
+                "login": login_of(r["author"]),
+                "counts": r["authorAssociation"] in {"MEMBER", "OWNER"}
+                or login_of(r["author"]) in repo.extra_maintainers,
+            }
+            for r in reviews
+            if r["state"] == "APPROVED"
+        ],
+        "changes_requested": [
+            login_of(r["author"]) for r in reviews if r["state"] == "CHANGES_REQUESTED"
+        ],
+        "review_decision": node["reviewDecision"],
+        "loc": loc(repo, files),
+        "files_changed": node["changedFiles"],
+        "mergeable": node["mergeable"].lower(),
+        "ci": ci(rollup),
+        "agent_disclosure": agent_disclosure(node["body"]),
+        "wait_since": since,
+        "wait_rule": rule,
+        "mech_waiting": mech,
+    }

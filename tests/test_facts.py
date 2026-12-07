@@ -1,0 +1,258 @@
+"""Tests of the derived facts: wait rules, LOC classes, area, merge queue, CI, agent disclosure."""
+
+from conftest import comment, commit, force_push, node, ready, review
+
+from pr_triage import facts
+
+
+def wait(repo, n):
+    return facts.wait(repo, n, facts.events(repo, n))
+
+
+def test_draft_has_no_wait(repo):
+    assert wait(repo, node(draft=True)) == (None, None, "none")
+
+
+def test_no_contact_starts_at_open(repo):
+    n = node([comment("2026-01-05T00:00:00Z", "alice")])
+    assert wait(repo, n) == ("2026-01-01T00:00:00Z", "opened", "maintainer")
+
+
+def test_no_contact_starts_at_last_ready(repo):
+    n = node([ready("2026-01-03T00:00:00Z", "alice"), ready("2026-01-04T00:00:00Z", "alice")])
+    assert wait(repo, n) == ("2026-01-04T00:00:00Z", "ready", "maintainer")
+
+
+def test_contact_without_author_action(repo):
+    n = node(
+        [commit("2026-01-02T00:00:00Z", "alice")],
+        [review("2026-01-03T00:00:00Z", "bob", state="CHANGES_REQUESTED")],
+    )
+    assert wait(repo, n) == ("2026-01-03T00:00:00Z", "contact", "author")
+
+
+def test_author_acted_starts_at_first_action(repo):
+    n = node(
+        [
+            comment("2026-01-02T00:00:00Z", "bob", "MEMBER"),
+            commit("2026-01-03T00:00:00Z", "alice"),
+            comment("2026-01-04T00:00:00Z", "alice"),
+        ]
+    )
+    assert wait(repo, n) == ("2026-01-03T00:00:00Z", "author_acted", "maintainer")
+
+
+def test_approved_waits_on_maintainer(repo):
+    n = node([], [review("2026-01-03T00:00:00Z", "bob", state="APPROVED")])
+    assert wait(repo, n | {"reviewDecision": "APPROVED"}) == (
+        "2026-01-03T00:00:00Z",
+        "contact",
+        "maintainer",
+    )
+
+
+def test_last_push_skips_merges(repo):
+    evs = facts.events(
+        repo,
+        node([commit("2026-01-02T00:00:00Z", "alice"), commit("2026-01-03T00:00:00Z", "x", True)]),
+    )
+    assert facts.last_push(evs) == "2026-01-02T00:00:00Z"
+
+
+def test_last_contact_counts(repo):
+    n = node(
+        [commit("2026-01-03T00:00:00Z", "alice")],
+        [review("2026-01-02T00:00:00Z", "bob"), review("2026-01-04T00:00:00Z", "bob")],
+    )
+    assert wait(repo, n) == ("2026-01-04T00:00:00Z", "contact", "author")
+
+
+def test_not_contact(repo):
+    """Bots, Mergify commands, non-maintainers and the author are not review contact."""
+    n = node(
+        [
+            comment("2026-01-02T00:00:00Z", "renovate", "MEMBER", bot=True),
+            comment("2026-01-03T00:00:00Z", "bob", "MEMBER", body="@mergifyio queue"),
+            comment("2026-01-04T00:00:00Z", "carol", "CONTRIBUTOR"),
+            comment("2026-01-05T00:00:00Z", "alice", "MEMBER"),
+        ]
+    )
+    assert wait(repo, n)[1] == "opened"
+
+
+def test_extra_maintainer_is_contact(repo):
+    n = node([comment("2026-01-02T00:00:00Z", "privmember", "CONTRIBUTOR")])
+    assert wait(repo, n) == ("2026-01-02T00:00:00Z", "contact", "author")
+
+
+def test_merge_commit_is_not_action(repo):
+    n = node(
+        [
+            comment("2026-01-02T00:00:00Z", "bob", "COLLABORATOR"),
+            commit("2026-01-03T00:00:00Z", "alice", merge=True),
+        ]
+    )
+    assert wait(repo, n)[1] == "contact"
+
+
+def test_force_push_and_ready_are_actions(repo):
+    contact = comment("2026-01-02T00:00:00Z", "bob", "OWNER")
+    n = node([contact, force_push("2026-01-03T00:00:00Z", "alice")])
+    assert wait(repo, n) == ("2026-01-03T00:00:00Z", "author_acted", "maintainer")
+    n = node([contact, ready("2026-01-04T00:00:00Z", "bob")])
+    assert wait(repo, n) == ("2026-01-04T00:00:00Z", "author_acted", "maintainer")
+
+
+def test_push_by_other_user_is_not_action(repo):
+    contact = comment("2026-01-02T00:00:00Z", "bob", "MEMBER")
+    n = node([contact, force_push("2026-01-03T00:00:00Z", "bob")])
+    assert wait(repo, n)[1] == "contact"
+
+
+def test_loc_classes_and_area(repo):
+    files = [
+        {"path": "naga/src/a.rs", "additions": 10, "deletions": 2},
+        {"path": "naga/tests/out/x.spvasm", "additions": 400, "deletions": 12},
+        {"path": "Cargo.lock", "additions": 5, "deletions": 5},
+        {"path": "tests/foo.rs", "additions": 30, "deletions": 0},
+        {"path": "wgpu-core/tests/b.rs", "additions": 1, "deletions": 1},
+        {"path": "wgpu-core/src/c.rs", "additions": 20, "deletions": 0},
+    ]
+    assert facts.loc(repo, files) == {
+        "source": {"add": 30, "del": 2},
+        "test": {"add": 31, "del": 1},
+        "generated": {"add": 405, "del": 17},
+    }
+    # Only source files count: 20 lines in core against 12 in naga.
+    assert facts.area(repo, files) == "core"
+
+
+def test_area_counts_source_then_test_then_all(repo):
+    big_test = {"path": "wgpu-core/tests/b.rs", "additions": 500, "deletions": 0}
+    big_gen = {"path": "naga/tests/out/x.spvasm", "additions": 900, "deletions": 0}
+    src = {"path": "wgpu-core/src/a.rs", "additions": 1, "deletions": 0}
+    assert facts.area(repo, [big_gen, big_test, src]) == "core"
+    assert facts.area(repo, [big_gen, big_test]) == "core"
+    assert facts.area(repo, [big_gen]) == "naga"
+    assert facts.area(repo, [{"path": "README.md", "additions": 1, "deletions": 0}]) is None
+
+
+def test_merge_queue_label(repo):
+    queued = node(labels={"nodes": [{"name": "queue: queued"}]})
+    assert facts.build(repo, queued)["merge_queue"] is False
+    repo.queue_label = "queue: queued"
+    assert facts.build(repo, queued)["merge_queue"] is True
+    assert facts.build(repo, node())["merge_queue"] is False
+
+
+def test_ci():
+    assert facts.ci(None) == {"state": "none", "failed": 0}
+    rollup = {
+        "state": "FAILURE",
+        "contexts": {
+            "checkRunCountsByState": [
+                {"state": "SUCCESS", "count": 60},
+                {"state": "FAILURE", "count": 2},
+                {"state": "CANCELLED", "count": 1},
+            ],
+            "statusContextCountsByState": [{"state": "ERROR", "count": 1}],
+        },
+    }
+    assert facts.ci(rollup) == {"state": "red", "failed": 3}
+
+
+def test_last_human_activity_skips_bots(repo):
+    n = node(
+        [
+            commit("2026-01-02T00:00:00Z", "alice"),
+            comment("2026-01-05T00:00:00Z", "mergify", bot=True),
+        ],
+        [review("2026-01-03T00:00:00Z", "bob")],
+    )
+    assert facts.last_human_activity(facts.events(repo, n)) == "2026-01-03T00:00:00Z"
+
+
+BOXES = """## Checklist
+- [x] I self-reviewed.
+- [{a}] This PR was automatically created by an Agent.
+- [{b}] The description was automatically written by an Agent.
+"""
+
+
+def test_agent_disclosure_boxes():
+    assert facts.agent_disclosure(BOXES.format(a="x", b="x")) == "authored"
+    assert facts.agent_disclosure(BOXES.format(a=" ", b="x")) == "assisted"
+    assert facts.agent_disclosure(BOXES.format(a=" ", b=" ")) == "none"
+    # The template keeps the boxes in an HTML comment. Boxes there do not count.
+    assert facts.agent_disclosure("<!--" + BOXES.format(a="x", b="x") + "-->") == "unknown"
+
+
+def test_agent_disclosure_llm_section():
+    template = "## LLM Use?\n\n_Let us know how you used LLMs._\n\n{answer}\n\n## Checklist\n"
+    assert facts.agent_disclosure(template.format(answer="")) == "unknown"
+    assert facts.agent_disclosure(template.format(answer="None.")) == "none"
+    assert facts.agent_disclosure(template.format(answer="No LLMs were used.")) == "none"
+    assert facts.agent_disclosure(template.format(answer="Claude wrote tests.")) == "assisted"
+    assert facts.agent_disclosure("Fixes a bug.") == "unknown"
+
+
+# The "LLM Use?" section of the wgpu PR template, unchanged.
+WGPU_TEMPLATE = """## Testing
+
+_Explain what you have done to ensure this change is adequately tested
+(e.g. adding test cases, running tests on an unusual platform, or
+manually checking visual results)._
+
+## LLM Use?
+
+_Let us know how you used LLMs for this PR. This helps us understand
+the classes of issues we should look for. LLM use is allowed, but we
+ask that you understand all the code you submit and treat it as your own.
+We do ask that any significant descriptions be written by hand._
+
+<!--
+Thanks for filing!
+-->
+
+## Checklist
+
+- [ ] I self-reviewed and fully understand this PR.
+
+<!-- Agentic agents creating a PR, please add the following to the list and fill it out accurately.
+- [ ] This PR was automatically created by an Agent.
+- [ ] The description was automatically written by an Agent.
+      -->
+"""
+
+
+def test_agent_disclosure_multiline_placeholder():
+    assert facts.agent_disclosure(WGPU_TEMPLATE) == "unknown"
+    answered = WGPU_TEMPLATE.replace("by hand._\n", "by hand._\n\nNo LLMs.\n")
+    assert facts.agent_disclosure(answered) == "none"
+    snake = WGPU_TEMPLATE.replace("by hand._\n", "by hand._\n\nClaude wrote `snake_case_fn`.\n")
+    assert facts.agent_disclosure(snake) == "assisted"
+
+
+def test_build_skips_pending_reviews_and_counts_approvals(repo):
+    n = node(
+        reviews=[review("2026-01-03T00:00:00Z", "bob", state="PENDING")],
+        latestOpinionatedReviews={
+            "nodes": [
+                {"author": {"login": "bob"}, "authorAssociation": "MEMBER", "state": "APPROVED"},
+                {
+                    "author": {"login": "c"},
+                    "authorAssociation": "COLLABORATOR",
+                    "state": "APPROVED",
+                },
+                {
+                    "author": {"login": "d"},
+                    "authorAssociation": "MEMBER",
+                    "state": "CHANGES_REQUESTED",
+                },
+            ]
+        },
+    )
+    f = facts.build(repo, n)
+    assert f["wait_rule"] == "opened"
+    assert f["approvals"] == [{"login": "bob", "counts": True}, {"login": "c", "counts": False}]
+    assert f["changes_requested"] == ["d"]

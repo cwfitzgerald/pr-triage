@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>pr-triage</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header id="toolbar">
+  <div class="bar">
+    <strong class="brand">pr-triage</strong>
+    <select id="view" title="View"></select>
+    <button id="save-view" title="Save the current state as a named view">Save</button>
+    <button id="delete-view" title="Delete the saved view">Delete</button>
+    <input id="search" type="search" placeholder="Search ( / )" autocomplete="off" spellcheck="false">
+    <label>Group <select id="group"></select></label>
+    <details class="menu" id="filters"><summary>Filters</summary><div class="panel" id="filter-panel"></div></details>
+    <details class="menu" id="columns"><summary>Columns</summary><div class="panel" id="column-panel"></div></details>
+    <span id="toggles"></span>
+    <span id="count" class="muted"></span>
+    <span class="spacer"></span>
+    <span id="status" role="status"></span>
+    <span class="nowrap"><button id="sync">Sync</button> <span id="sync-info" class="muted"></span> <span id="sync-error" class="bad"></span></span>
+  </div>
+  <div class="bar" id="chips" hidden></div>
+</header>
+<main id="scroll">
+  <table id="table">
+    <thead></thead>
+    <tbody><tr><td class="muted">Loading.</td></tr></tbody>
+  </table>
+</main>
+</body>
+</html>

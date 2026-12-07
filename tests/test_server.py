@@ -1,0 +1,71 @@
+"""Tests of the HTTP API against the requests that the frontend sends."""
+
+import json
+
+import pytest
+from starlette.testclient import TestClient
+
+from pr_triage import db, server
+from pr_triage.config import Config, Repo
+
+
+@pytest.fixture
+def client(tmp_path):
+    cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[Repo(slug="o/r")])
+    conn = db.connect(cfg.db_path)
+    f = {"head_sha": "a" * 40, "last_human_activity_at": None, "last_push_at": None}
+    conn.execute("INSERT INTO prs VALUES ('o/r', 1, 'id', 'open', NULL, ?)", (json.dumps(f),))
+    conn.commit()
+    return TestClient(server.app(cfg), base_url="http://127.0.0.1")
+
+
+def test_user_state_patch_and_clear(client):
+    url = "/api/user-state/o/r/1"
+    w = {"kind": "author", "who": ["a"], "why": "x"}
+    body = {"override_waiting_on": w, "snoozed_until": "2026-12-10", "snooze_until_change": True}
+    user = client.patch(url, json=body).json()["user"]
+    assert user["override_waiting_on"] == w
+    assert user["snoozed_until"] == "2026-12-10"
+    user = client.patch(url, json={"pinned": True}).json()["user"]
+    assert user["override_waiting_on"] == w and user["pinned"]
+    clear = {"override_waiting_on": None, "snoozed_until": None, "snooze_until_change": False}
+    user = client.patch(url, json=clear).json()["user"]
+    assert user["override_waiting_on"] is None
+    assert user["snoozed_until"] is None and user["snooze_until_change"] is False
+    assert client.patch(url, json={"snoozed_until": "soon"}).status_code == 400
+    assert client.patch("/api/user-state/o/r/2", json={}).status_code == 404
+
+
+def test_views_with_encoded_names(client):
+    assert client.put("/api/views/a%2Fb%20c", json={"state": {"x": 1}}).is_success
+    assert client.get("/api/views").json() == {"views": [{"name": "a/b c", "state": {"x": 1}}]}
+    assert client.delete("/api/views/a%2Fb%20c").is_success
+    assert client.get("/api/views").json() == {"views": []}
+
+
+def test_sync_rejects_unknown_repo(client):
+    assert client.post("/api/sync", json={"slug": "x/y"}).status_code == 404
+
+
+def test_meta_has_no_enums(client):
+    meta = client.get("/api/meta").json()
+    assert meta == {
+        "me": "me",
+        "repos": [{"slug": "o/r", "last_sync_at": None, "syncing": False, "last_error": None}],
+    }
+
+
+def test_rejects_other_hosts(client):
+    assert client.get("/api/meta", headers={"host": "evil.example"}).status_code == 400
+    assert client.get("/api/meta", headers={"host": "localhost:8765"}).is_success
+
+
+def test_rejects_bad_bodies(client):
+    url = "/api/user-state/o/r/1"
+    plain = {"content-type": "text/plain"}
+    assert client.patch(url, content='{"note": "x"}', headers=plain).status_code == 415
+    assert client.post("/api/sync", content="{}", headers=plain).status_code == 415
+    assert client.put("/api/views/v", content="{}", headers=plain).status_code == 415
+    as_json = {"content-type": "application/json"}
+    assert client.patch(url, content="{", headers=as_json).status_code == 400
+    assert client.post("/api/sync", content="[]", headers=as_json).status_code == 400

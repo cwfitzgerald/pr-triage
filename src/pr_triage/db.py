@@ -1,0 +1,259 @@
+"""SQLite storage, and the assembly of rows from facts, assessments and user state."""
+
+import json
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS repos (
+    slug TEXT PRIMARY KEY,
+    last_sync_at TEXT
+);
+CREATE TABLE IF NOT EXISTS prs (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    closed_at TEXT,
+    facts TEXT NOT NULL,
+    PRIMARY KEY (repo, number)
+);
+CREATE TABLE IF NOT EXISTS assessments (
+    id INTEGER PRIMARY KEY,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    assessed_at TEXT NOT NULL,
+    head_sha TEXT,
+    imported INTEGER NOT NULL DEFAULT 0,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS assessments_pr ON assessments (repo, number, assessed_at);
+CREATE TABLE IF NOT EXISTS user_state (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    override_classification TEXT,
+    override_waiting_on TEXT,
+    snoozed_until TEXT,
+    snooze_until_change INTEGER NOT NULL DEFAULT 0,
+    deep_requested INTEGER NOT NULL DEFAULT 0,
+    -- Head and last human activity when the snooze was set, for snooze_until_change.
+    snooze_head_sha TEXT,
+    snooze_activity_at TEXT,
+    PRIMARY KEY (repo, number)
+);
+CREATE TABLE IF NOT EXISTS views (
+    name TEXT PRIMARY KEY,
+    state TEXT NOT NULL
+);
+"""
+
+USER_DEFAULTS = {
+    "note": "",
+    "pinned": False,
+    "override_classification": None,
+    "override_waiting_on": None,
+    "snoozed_until": None,
+    "snooze_until_change": False,
+    "deep_requested": False,
+}
+
+
+def now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def user_state(row: sqlite3.Row | None) -> dict:
+    if row is None:
+        return dict(USER_DEFAULTS)
+    out = {k: row[k] for k in USER_DEFAULTS}
+    for k in ("pinned", "snooze_until_change", "deep_requested"):
+        out[k] = bool(out[k])
+    if out["override_waiting_on"] is not None:
+        out["override_waiting_on"] = json.loads(out["override_waiting_on"])
+    return out
+
+
+def assessment(row: sqlite3.Row) -> dict:
+    return {
+        "repo": row["repo"],
+        "number": row["number"],
+        **json.loads(row["data"]),
+        "head_sha": row["head_sha"],
+        "assessed_at": row["assessed_at"],
+        "imported": bool(row["imported"]),
+    }
+
+
+def stale(facts: dict, current: dict | None) -> str:
+    """Return `new`, `code`, `conversation` or `fresh` (see DESIGN.md, Staleness)."""
+    if current is None:
+        return "new"
+    at = current["assessed_at"]
+    if current["head_sha"] is None:
+        if (facts.get("last_push_at") or "") > at:
+            return "code"
+    elif current["head_sha"] != facts["head_sha"]:
+        return "code"
+    if (facts["last_human_activity_at"] or "") > at:
+        return "conversation"
+    return "fresh"
+
+
+def tier(row: dict) -> str:
+    if row["user"]["deep_requested"]:
+        return "deep"
+    if row["is_draft"] or row["author_is_bot"]:
+        return "status"
+    if row["mech_waiting"] == "maintainer":
+        return "deep"
+    return "light"
+
+
+def worklist(conn: sqlite3.Connection, repo: str, include_fresh: bool = False) -> list[dict]:
+    """Return the open PRs to assess, with their tier. PRs in the merge queue are left out."""
+    out = []
+    for row in rows(conn, repo):
+        if row["state"] != "open" or row["merge_queue"]:
+            continue
+        if row["stale"] == "fresh" and not include_fresh:
+            continue
+        a = row["assessment"]
+        out.append(
+            {
+                "repo": repo,
+                "number": row["number"],
+                "title": row["title"],
+                "author": row["author"],
+                "area": row["area"],
+                "tier": tier(row),
+                "stale": row["stale"],
+                # A requested deep pass reviews the code again.
+                "conversation_only": row["stale"] == "conversation"
+                and a is not None
+                and a["depth"] == "deep"
+                and not row["user"]["deep_requested"],
+                "loc": row["loc"],
+                "head_sha": row["head_sha"],
+            }
+        )
+    return out
+
+
+def rows(
+    conn: sqlite3.Connection, repo: str | None = None, number: int | None = None
+) -> list[dict]:
+    """Return the rows of the stored PRs, optionally of one repository or one PR."""
+    where, args = "", []
+    if repo is not None:
+        where, args = "WHERE repo = ?", [repo]
+        if number is not None:
+            where, args = where + " AND number = ?", [repo, number]
+    users = {
+        (r["repo"], r["number"]): r for r in conn.execute(f"SELECT * FROM user_state {where}", args)
+    }
+    # The newest assessment of each PR. Rows come in ascending order, so the last one wins.
+    current = {
+        (r["repo"], r["number"]): assessment(r)
+        for r in conn.execute(f"SELECT * FROM assessments {where} ORDER BY assessed_at, id", args)
+    }
+    out = []
+    for r in conn.execute(f"SELECT * FROM prs {where} ORDER BY repo, number", args):
+        key = (r["repo"], r["number"])
+        facts = json.loads(r["facts"])
+        a = current.get(key)
+        out.append(
+            {
+                "repo": r["repo"],
+                "number": r["number"],
+                **facts,
+                "stale": stale(facts, a),
+                "assessment": a,
+                "user": user_state(users.get(key)),
+            }
+        )
+    return out
+
+
+def row(conn: sqlite3.Connection, repo: str, number: int) -> dict | None:
+    found = rows(conn, repo, number)
+    return found[0] if found else None
+
+
+def history(conn: sqlite3.Connection, repo: str, number: int) -> list[dict]:
+    cur = conn.execute(
+        "SELECT * FROM assessments WHERE repo = ? AND number = ? "
+        "ORDER BY assessed_at DESC, id DESC",
+        (repo, number),
+    )
+    return [assessment(r) for r in cur]
+
+
+def update_user_state(conn: sqlite3.Connection, repo: str, number: int, patch: dict) -> None:
+    """Apply a validated part of the user state. Setting a snooze records its basis."""
+    old = conn.execute(
+        "SELECT * FROM user_state WHERE repo = ? AND number = ?", (repo, number)
+    ).fetchone()
+    state = user_state(old) | patch
+    basis = (old["snooze_head_sha"], old["snooze_activity_at"]) if old else (None, None)
+    if "snoozed_until" in patch or "snooze_until_change" in patch:
+        facts = json.loads(
+            conn.execute(
+                "SELECT facts FROM prs WHERE repo = ? AND number = ?", (repo, number)
+            ).fetchone()["facts"]
+        )
+        basis = (facts["head_sha"], facts["last_human_activity_at"])
+    waiting = state["override_waiting_on"]
+    conn.execute(
+        """INSERT OR REPLACE INTO user_state VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            repo,
+            number,
+            state["note"],
+            state["pinned"],
+            state["override_classification"],
+            json.dumps(waiting) if waiting is not None else None,
+            state["snoozed_until"],
+            state["snooze_until_change"],
+            state["deep_requested"],
+            *basis,
+        ),
+    )
+    conn.commit()
+
+
+def snooze_expired(user: sqlite3.Row, facts: dict, today: str) -> bool:
+    """True if the snooze of `user` ends: its date passed, or the PR changed after it was set."""
+    if user["snoozed_until"] and user["snoozed_until"] < today:
+        return True
+    return bool(user["snooze_until_change"]) and (
+        facts["head_sha"] != user["snooze_head_sha"]
+        or facts["last_human_activity_at"] != user["snooze_activity_at"]
+    )
+
+
+def clear_snoozes(conn: sqlite3.Connection, repo: str, today: str) -> int:
+    """Clear the snoozes that ended. Return their count."""
+    snoozed = conn.execute(
+        """SELECT u.*, p.facts FROM user_state u JOIN prs p USING (repo, number)
+        WHERE u.repo = ? AND (u.snoozed_until IS NOT NULL OR u.snooze_until_change)""",
+        (repo,),
+    ).fetchall()
+    ended = [u for u in snoozed if snooze_expired(u, json.loads(u["facts"]), today)]
+    conn.executemany(
+        """UPDATE user_state SET snoozed_until = NULL, snooze_until_change = 0,
+        snooze_head_sha = NULL, snooze_activity_at = NULL WHERE repo = ? AND number = ?""",
+        [(u["repo"], u["number"]) for u in ended],
+    )
+    return len(ended)

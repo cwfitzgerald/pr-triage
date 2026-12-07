@@ -1,0 +1,351 @@
+// Pure table logic: columns, effective values, filter, sort, group, views and the URL form of a view state.
+//
+// This module does not touch the DOM, so `dev/test.mjs` can test it in Node. Functions that need
+// the user login or the current time take a context `ctx = {me, now}` (`now` in milliseconds).
+
+const DAY_MS = 86400000;
+
+/** Display labels for discrete values, by vocabulary. */
+export const LABELS = {
+  classification: {
+    ready: 'Ready to land', mechanical: 'Mechanical fix', minor_work: 'A bit of work',
+    major_work: 'A lot of work', needs_decision: 'Needs decision', close: 'Close', status_only: 'Status only',
+  },
+  waiting: {
+    me: 'you', maintainer: 'maintainer', author: 'author', ci: 'CI', external: 'external',
+    nobody: 'nobody', none: 'none',
+  },
+  wait: { '30+': '30d or more', '14-29': '14 to 29d', '7-13': '7 to 13d', '0-6': 'under 7d', none: 'no wait' },
+  impact: { high: 'high', medium: 'medium', low: 'low' },
+  effort: { small: 'small', medium: 'medium', large: 'large' },
+  stale: { new: 'new', code: 'code changed', conversation: 'new activity', fresh: 'fresh' },
+  ci: { red: 'red', pending: 'pending', green: 'green', none: 'none' },
+  mergeable: { conflicting: 'conflict', unknown: 'unknown', mergeable: 'mergeable' },
+  decision: {
+    APPROVED: 'approved', CHANGES_REQUESTED: 'changes requested', REVIEW_REQUIRED: 'review required',
+  },
+  agent: { none: 'none', assisted: 'assisted', authored: 'authored', unknown: 'unknown' },
+  state: { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' },
+  pin: { pinned: 'pinned' },
+  serious: { yes: 'serious fix' },
+};
+
+// Effective values.
+
+/** The user override if set, else the assessment. */
+export function effClass(row) {
+  return row.user?.override_classification ?? row.assessment?.classification ?? null;
+}
+
+/** The user override if set, else the assessment. */
+export function effWaiting(row) {
+  return row.user?.override_waiting_on ?? row.assessment?.waiting_on ?? null;
+}
+
+/** True if the user override is set and the assessment does not agree with it. */
+export function classOverridden(row) {
+  const o = row.user?.override_classification;
+  return o != null && o !== row.assessment?.classification;
+}
+
+/** True if the user override is set and the assessment does not agree with it. */
+export function waitingOverridden(row) {
+  const o = row.user?.override_waiting_on;
+  const a = row.assessment?.waiting_on;
+  if (o == null) return false;
+  if (a == null || o.kind !== a.kind) return true;
+  return [...(o.who ?? [])].sort().join() !== [...(a.who ?? [])].sort().join();
+}
+
+/**
+ * The waiting-on bucket: `me` if the effective waiting-on is a maintainer and names the user, else its kind.
+ * With no assessment and no override, it comes from `mech_waiting`, and is `me` if the user is assigned or requested.
+ */
+export function waitingKey(row, ctx) {
+  const w = effWaiting(row);
+  if (w) return w.kind === 'maintainer' && (w.who ?? []).includes(ctx.me) ? 'me' : w.kind;
+  const mine = (row.assignees ?? []).includes(ctx.me) || (row.review_requests ?? []).includes(ctx.me);
+  if (row.mech_waiting === 'maintainer' && mine) return 'me';
+  return row.mech_waiting ?? 'none';
+}
+
+/** Whole days since `wait_since`, or null for a PR that has no wait or is not open. */
+export function waitDays(row, ctx) {
+  if (!row.wait_since || row.state !== 'open') return null;
+  return Math.max(0, Math.floor((ctx.now - Date.parse(row.wait_since)) / DAY_MS));
+}
+
+function waitBucket(days) {
+  if (days == null) return 'none';
+  return days >= 30 ? '30+' : days >= 14 ? '14-29' : days >= 7 ? '7-13' : '0-6';
+}
+
+/** `open`, `draft`, `merged` or `closed`. */
+export function rowState(row) {
+  return row.state === 'open' && row.is_draft ? 'draft' : row.state;
+}
+
+/** Added and deleted lines of source plus test. */
+export function locTotal(row) {
+  const s = row.loc?.source ?? {}, t = row.loc?.test ?? {};
+  return (s.add ?? 0) + (s.del ?? 0) + (t.add ?? 0) + (t.del ?? 0);
+}
+
+/** True if the PR is snoozed today. `today` is a local `YYYY-MM-DD` date. */
+export function isSnoozed(row, today) {
+  const u = row.user ?? {};
+  return !!u.snooze_until_change || (!!u.snoozed_until && u.snoozed_until.slice(0, 10) >= today);
+}
+
+/** The local date of `now` as `YYYY-MM-DD`. */
+export function localDate(now) {
+  const d = new Date(now);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function rowKey(row) {
+  return `${row.repo}#${row.number}`;
+}
+
+// Columns.
+//
+// A column has an `id` and a header `label`. A column with `key` is discrete: `key(row, ctx)` gives
+// a string or an array of strings, used to filter and group. `vocab` names its `LABELS` entry, and
+// `order` gives the rank of its values; ranked values sort by rank. `sort(row, ctx)` gives the sort
+// value when it is not the rank. `firstDir` is the direction of the first click (1 ascending, -1 descending).
+// `llm` marks columns that come from the assessment.
+
+const enumOrder = (vocab) => Object.keys(LABELS[vocab]);
+
+export const COLUMNS = [
+  { id: 'pin', label: 'Pin', key: (r) => (r.user?.pinned ? 'pinned' : ''), vocab: 'pin', order: ['pinned'] },
+  { id: 'number', label: '#', sort: (r) => r.number, firstDir: -1 },
+  { id: 'title', label: 'Title', sort: (r) => r.title.toLowerCase() },
+  { id: 'author', label: 'Author', key: (r) => r.author },
+  { id: 'loc', label: 'LOC (test)', sort: locTotal },
+  { id: 'waiting', label: 'Waiting on', key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true },
+  { id: 'wait', label: 'Wait', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1 },
+  { id: 'assignees', label: 'Assignees', key: (r) => r.assignees ?? [] },
+  { id: 'class', label: 'Class', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), llm: true },
+  { id: 'impact', label: 'Impact', key: (r) => r.assessment?.impact ?? '', vocab: 'impact', order: enumOrder('impact'), llm: true },
+  { id: 'effort', label: 'Effort', key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true },
+  { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true },
+  { id: 'area', label: 'Area', key: (r) => r.area ?? '' },
+  { id: 'ci', label: 'CI', key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci') },
+  { id: 'mergeable', label: 'Merge', key: (r) => r.mergeable ?? '', vocab: 'mergeable', order: enumOrder('mergeable') },
+  { id: 'approvals', label: 'Approvals', key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1 },
+  { id: 'agent', label: 'Agent', key: (r) => r.agent_disclosure ?? '', vocab: 'agent', order: enumOrder('agent') },
+  { id: 'stale', label: 'Stale', key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale') },
+  { id: 'opened', label: 'Opened', sort: (r) => r.created_at },
+  { id: 'updated', label: 'Updated', sort: (r) => r.updated_at, firstDir: -1 },
+  { id: 'state', label: 'State', key: rowState, vocab: 'state', order: enumOrder('state') },
+  { id: 'serious', label: 'Serious fix', key: (r) => (r.assessment?.serious_fix ? 'yes' : ''), vocab: 'serious', order: ['yes'], llm: true },
+  { id: 'labels', label: 'Labels', key: (r) => r.labels ?? [] },
+  { id: 'repo', label: 'Repo', key: (r) => r.repo },
+  { id: 'closed', label: 'Closed', sort: (r) => r.closed_at, firstDir: -1 },
+];
+
+export const COL = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
+
+export const DEFAULT_COLS = [
+  'pin', 'number', 'title', 'author', 'loc', 'waiting', 'wait', 'assignees', 'class', 'impact',
+  'effort', 'next', 'area', 'ci', 'mergeable', 'stale',
+];
+
+/** The label of a discrete value of a column. */
+export function valueLabel(col, value) {
+  if (value === '') return '(none)';
+  return (col.vocab && LABELS[col.vocab]?.[value]) ?? value;
+}
+
+/** The values of a discrete column for a row, as a non-empty array of strings. */
+export function keysOf(col, row, ctx) {
+  const v = col.key(row, ctx);
+  if (Array.isArray(v)) return v.length ? v.map(String) : [''];
+  return [v == null ? '' : String(v)];
+}
+
+/** The rank of a value: its index in `order`, after all others if absent, null if empty. */
+function rank(col, value) {
+  if (value === '' || value == null) return null;
+  const i = col.order?.indexOf(value) ?? -1;
+  return i < 0 ? (col.order?.length ?? 0) : i;
+}
+
+function sortValue(col, row, ctx) {
+  if (col.sort) return col.sort(row, ctx);
+  const v = col.key(row, ctx);
+  if (col.order) return rank(col, v);
+  return Array.isArray(v) ? v.join(', ').toLowerCase() || null : v?.toLowerCase?.() ?? v;
+}
+
+// View state.
+
+/** Show toggles. `true` shows the PRs of that kind. */
+export const TOGGLES = { drafts: 'Drafts', bots: 'Bots', queue: 'Merge queue', snoozed: 'Snoozed', closed: 'Closed' };
+const DEFAULT_TOGGLES = { drafts: true, bots: true, queue: false, snoozed: false, closed: false };
+const DEFAULT_SORT = [{ col: 'wait', dir: -1 }];
+
+/**
+ * Returns a complete, canonical view state from a partial one.
+ * Unknown columns are dropped, filter values are sorted and columns are in table order.
+ */
+export function makeState(p = {}) {
+  const filters = {};
+  for (const [c, vals] of Object.entries(p.filters ?? {})) {
+    if (COL[c]?.key && Array.isArray(vals) && vals.length) filters[c] = [...new Set(vals.map(String))].sort();
+  }
+  const cols = new Set((Array.isArray(p.cols) ? p.cols : DEFAULT_COLS).filter((c) => COL[c]));
+  return {
+    sort: (Array.isArray(p.sort) ? p.sort : DEFAULT_SORT).filter((k) => COL[k?.col]).map((k) => ({ col: k.col, dir: k.dir < 0 ? -1 : 1 })),
+    group: COL[p.group]?.key ? p.group : null,
+    filters,
+    search: typeof p.search === 'string' ? p.search : '',
+    cols: COLUMNS.map((c) => c.id).filter((c) => cols.has(c)),
+    toggles: Object.fromEntries(Object.keys(TOGGLES).map((t) => [t, !!(p.toggles?.[t] ?? DEFAULT_TOGGLES[t])])),
+  };
+}
+
+const sortParam = (sort) => sort.map((k) => (k.dir < 0 ? '-' : '') + k.col).join(',');
+
+/** Encodes a state as a query string. Parts equal to the default are left out, so the default state is ''. */
+export function encodeState(state) {
+  const s = makeState(state);
+  const p = new URLSearchParams();
+  if (s.search) p.set('q', s.search);
+  if (sortParam(s.sort) !== sortParam(DEFAULT_SORT)) p.set('sort', sortParam(s.sort));
+  if (s.group) p.set('group', s.group);
+  for (const c of Object.keys(s.filters).sort()) for (const v of s.filters[c]) p.append(`f.${c}`, v);
+  const shown = Object.keys(TOGGLES).filter((t) => s.toggles[t]).join(',');
+  if (shown !== Object.keys(TOGGLES).filter((t) => DEFAULT_TOGGLES[t]).join(',')) p.set('show', shown);
+  if (s.cols.join() !== makeState().cols.join()) p.set('cols', s.cols.join(','));
+  return p.toString();
+}
+
+/** Decodes a query string made by `encodeState`. Unknown parts are ignored. */
+export function decodeState(query) {
+  const p = new URLSearchParams(query);
+  const s = { filters: {} };
+  if (p.has('q')) s.search = p.get('q');
+  if (p.has('sort')) {
+    s.sort = p.get('sort').split(',').filter(Boolean)
+      .map((t) => (t.startsWith('-') ? { col: t.slice(1), dir: -1 } : { col: t, dir: 1 }));
+  }
+  if (p.has('group')) s.group = p.get('group');
+  for (const [k, v] of p) if (k.startsWith('f.')) (s.filters[k.slice(2)] ??= []).push(v);
+  if (p.has('show')) {
+    const shown = new Set(p.get('show').split(','));
+    s.toggles = Object.fromEntries(Object.keys(TOGGLES).map((t) => [t, shown.has(t)]));
+  }
+  if (p.has('cols')) s.cols = p.get('cols').split(',');
+  return makeState(s);
+}
+
+/** True if two states are the same view. */
+export function sameState(a, b) {
+  return encodeState(a) === encodeState(b);
+}
+
+/** The built-in views. They depend on the user login. */
+export function builtinViews(me) {
+  const views = [
+    ['All', {}],
+    ['Waiting on me', { filters: { waiting: ['me'] } }],
+    ['Quick wins', {
+      filters: { class: ['ready', 'mechanical'] }, toggles: { drafts: false },
+      sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }],
+    }],
+    ['Serious fixes', { filters: { serious: ['yes'] }, sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }] }],
+    ['Long waits', { filters: { waiting: ['me', 'maintainer'], wait: ['14-29', '30+'] } }],
+    ['Waiting on author', { filters: { waiting: ['author'] } }],
+    ['Drafts', { filters: { state: ['draft'] }, sort: [{ col: 'updated', dir: -1 }] }],
+    ['Mine', { filters: { author: [me] }, sort: [{ col: 'updated', dir: -1 }] }],
+    ['Needs assessment', { filters: { stale: ['new', 'code', 'conversation'] }, group: 'stale' }],
+    ['Recently closed', {
+      filters: { state: ['merged', 'closed'] }, toggles: { closed: true },
+      sort: [{ col: 'closed', dir: -1 }], cols: [...DEFAULT_COLS, 'closed'],
+    }],
+  ];
+  return views.map(([name, state]) => ({ name, state: makeState(state) }));
+}
+
+// Pipeline.
+
+const haystacks = new WeakMap();
+
+function haystack(row) {
+  let s = haystacks.get(row);
+  if (s === undefined) {
+    const a = row.assessment ?? {};
+    s = [`#${row.number}`, row.title, row.author, ...(row.labels ?? []), a.summary, a.next_action]
+      .filter(Boolean).join('\n').toLowerCase();
+    haystacks.set(row, s);
+  }
+  return s;
+}
+
+/** True if the row passes the show toggles. */
+export function passToggles(row, toggles, ctx) {
+  if (!toggles.closed && row.state !== 'open') return false;
+  if (!toggles.drafts && row.is_draft && row.state === 'open') return false;
+  if (!toggles.bots && row.author_is_bot) return false;
+  if (!toggles.queue && row.merge_queue) return false;
+  if (!toggles.snoozed && isSnoozed(row, ctx.today ?? localDate(ctx.now))) return false;
+  return true;
+}
+
+/** Filters and sorts the rows. Pinned rows come first. The search matches all words, without case. */
+export function filterSort(rows, state, ctx) {
+  ctx = { ...ctx, today: localDate(ctx.now) };
+  const words = state.search.toLowerCase().split(/\s+/).filter(Boolean);
+  const filters = Object.entries(state.filters).map(([c, vals]) => [COL[c], new Set(vals)]);
+  const out = rows.filter((r) =>
+    passToggles(r, state.toggles, ctx)
+    && filters.every(([col, set]) => keysOf(col, r, ctx).some((k) => set.has(k)))
+    && (!words.length || words.every((w) => haystack(r).includes(w))));
+
+  const keys = state.sort.map((k) => ({ col: COL[k.col], dir: k.dir }));
+  const decorated = out.map((r) => ({ r, v: keys.map((k) => sortValue(k.col, r, ctx)) }));
+  decorated.sort((a, b) => {
+    const pa = a.r.user?.pinned ? 0 : 1, pb = b.r.user?.pinned ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    for (let i = 0; i < keys.length; i++) {
+      const c = compare(a.v[i], b.v[i], keys[i].dir);
+      if (c) return c;
+    }
+    return a.r.repo < b.r.repo ? -1 : a.r.repo > b.r.repo ? 1 : b.r.number - a.r.number;
+  });
+  return decorated.map((d) => d.r);
+}
+
+/** Compares two sort values. Empty values come last in both directions. */
+function compare(a, b, dir) {
+  const ea = a == null || a === '', eb = b == null || b === '';
+  if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;
+  return (a < b ? -1 : a > b ? 1 : 0) * dir;
+}
+
+/**
+ * Splits sorted rows into groups by a discrete column, as `[{key, label, rows}]`.
+ * A row with more than one value (for example two assignees) is in the group of the joined values.
+ */
+export function groupRows(rows, colId, ctx) {
+  const col = COL[colId];
+  const groups = new Map();
+  for (const r of rows) {
+    const key = keysOf(col, r, ctx).join(', ');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  return [...groups.entries()]
+    .map(([key, rs]) => ({ key, label: key.split(', ').map((v) => valueLabel(col, v)).join(', '), rows: rs }))
+    .sort((a, b) => compare(rank(col, a.key), rank(col, b.key), 1) || (a.key < b.key ? -1 : 1));
+}
+
+/** Counts each value of a discrete column over the rows, as `[[value, count]]` in sort order. */
+export function valueCounts(rows, colId, ctx) {
+  const col = COL[colId];
+  const counts = new Map();
+  for (const r of rows) for (const k of keysOf(col, r, ctx)) counts.set(k, (counts.get(k) ?? 0) + 1);
+  return [...counts.entries()].sort(([a], [b]) => compare(rank(col, a), rank(col, b), 1) || (a < b ? -1 : 1));
+}

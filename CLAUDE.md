@@ -1,0 +1,16 @@
+# pr-triage
+
+`DESIGN.md` is the contract between the backend (`src/pr_triage/`), the frontend (`web/`) and the
+skill (`.claude/skills/triage-update/`). Keep the three in step with it.
+
+## Checks
+
+- Tests: `uv run pytest`. They use fixtures and do not touch the network.
+- Lint: `uv run ruff check`.
+- Format: `uv run ruff format`. CI-style check: `uv run ruff format --check`.
+
+## Rules
+
+- GitHub access is read only, and GraphQL only. `triage sync` prints the query cost; keep it low.
+- The checkout in `triage.toml` is a working repository of the user. `triage fetch` writes only
+  `refs/triage/*` there. Do not write anything else to it.

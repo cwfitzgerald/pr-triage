@@ -1,0 +1,310 @@
+# pr-triage
+
+A local database of the open pull requests of one or more GitHub repositories, with a table UI.
+GitHub supplies the facts. An LLM supplies the judgments. The user supplies notes and overrides.
+
+The purpose is faster triage: find the PRs that one short action lands, find the PRs that wait too
+long, and give the maintainer a head start on each review.
+
+## Non-goals
+
+- The tool does not write to GitHub. All GitHub access is read only.
+- The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
+- The frontend has no build step. Libraries are vendored files under `web/vendor/`.
+
+## Parts
+
+| Part | Location | Function |
+| --- | --- | --- |
+| Config | `triage.toml` | Repositories, the user login, maintainers, path rules. |
+| Database | `var/triage.db` (SQLite) | PR facts, assessments, user state, saved views. |
+| Sync | `src/pr_triage/sync.py` | Reads GitHub with batched GraphQL and writes PR facts. No LLM. |
+| CLI | `uv run triage <command>` | Interface for the user and for the LLM skill. |
+| Server | `src/pr_triage/server.py` | JSON API and static files. |
+| Frontend | `web/` | The table UI. |
+| Skill | `.claude/skills/triage-update/` | Procedure and guidance for the LLM pass. |
+
+Three sources write to the database, and each owns its tables:
+
+- **Sync** owns `prs`. It replaces the facts of a PR at each sync.
+- **The skill** owns `assessments`, through `triage submit` only. Each submit adds a row; history is kept.
+- **The user** owns `user_state` and `views`, through the UI.
+
+## Config
+
+```toml
+me = "cwfitzgerald"
+closed_retention_days = 30
+
+[[repo]]
+slug = "gfx-rs/wgpu"
+checkout = "../wgpu"            # local clone, used to fetch PR heads for review
+remote = "upstream"             # remote of the checkout that points at the slug
+guidance = "gfx-rs-wgpu.md"     # file in the skill's repos/ directory
+extra_maintainers = ["andyleiserson", "Vecvec"]   # maintainers that GitHub reports as CONTRIBUTOR
+bots = ["renovate", "mergify"]
+queue_label = "queue: queued"   # optional; the label that the merge queue sets on a queued PR
+test_paths = ["tests/**", "**/tests/**", "cts_runner/**"]
+generated_paths = ["naga/tests/out/**", "**/Cargo.lock", "**/*.snap"]
+
+[[repo.area]]                   # first match wins, per file; the area of a PR is the area with most changed lines
+name = "naga"
+paths = ["naga/**"]
+```
+
+## GitHub facts
+
+One paged GraphQL query reads all open PRs of a repository: metadata, labels, assignees, review
+requests, changed files, reviews, comments, the check rollup of the head commit, and the timeline
+items that the wait rules need. Reviews come from the `reviews` connection, because the timeline
+leaves out reviews that only reply to a thread. A PR with more nested items than one page holds
+gets follow-up pages, batched as aliases. GitHub computes `mergeable` lazily, so sync asks once
+more for the PRs where it is unknown. PRs that are in the database as open but absent from the
+result are read by node ID in one query and marked merged or closed. Closed PRs are deleted, with
+their assessments and user state, `closed_retention_days` after they close. `triage sync` prints
+the GraphQL cost.
+
+The token comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
+
+### Lines of code
+
+Each changed file is in one class: `generated` if a `generated_paths` rule matches, else `test` if
+a `test_paths` rule matches, else `source`. The `loc` object holds additions and deletions for each
+class. The UI shows source plus test as the LOC and shows the test part in parentheses.
+
+The `area` of a PR is the area with most changed lines. Only source files count. If the PR has no
+source files, test files count; if it has none of those either, all files count. A PR with no
+counted file in an area has area null.
+
+### Wait
+
+A **maintainer** is a user whose author association is `MEMBER`, `OWNER` or `COLLABORATOR`, or who
+is in `extra_maintainers`. A **review contact** is a review, a comment or an inline comment by a
+maintainer who is not the PR author. Bot comments, `@mergifyio` commands, assignments, labels and
+merges of the base branch are not contact.
+
+- A draft has no wait.
+- No review contact: the wait starts at the last `ready_for_review` event, else when the PR opened.
+- The author acted after the last review contact: the wait starts at the first such action. An
+  action is a force push, a commit that is not a merge, a comment or a review by the PR author, or
+  a `ready_for_review` event by anyone. The author of a commit is its commit author login.
+  `@mergifyio` commands are not actions. Pending reviews are ignored.
+- Otherwise: the wait starts at the last review contact.
+
+Sync stores `wait_since` and `wait_rule` (`opened`, `ready`, `author_acted`, `contact`). Sync also
+stores `mech_waiting` (`maintainer`, `author`, `none`) for PRs with no assessment: `none` for a
+draft, `author` for `contact`, else `maintainer`. An approved ready PR is `maintainer`, because it
+needs the queue command.
+
+### Other derived facts
+
+- `ci`: `green`, `red`, `pending` or `none`, with the count of failed checks.
+- `merge_queue`: true if the PR has the `queue_label` of the repository; false if the repository
+  has no `queue_label`. PRs by the Mergify app are not stored.
+- `agent_disclosure`: `authored` if the "created by an Agent" box of the PR template is checked;
+  `assisted` if only the "description was automatically written" box is checked; `none` if the
+  boxes are visible and not checked. Boxes in an HTML comment do not count. With no boxes, the
+  "LLM Use?" section decides, without the italic `_..._` placeholder of the template: no text gives
+  `unknown`, an answer such as "no" or "none" gives `none`, other text gives `assisted`.
+- `last_human_activity_at`: the last commit, force push, review or comment that is not from a bot.
+- `last_push_at`: the last force push or commit that is not a merge.
+- `approvals`: the latest approval of each reviewer. `counts` is true for a `MEMBER` or `OWNER`,
+  or a user in `extra_maintainers`.
+
+## Assessments
+
+An assessment is the judgment of the LLM on one PR at one time. `triage submit FILE...` reads JSON
+files, each an array of assessments, and validates each against the schema. A file with an invalid
+assessment is rejected as a whole, with a message for each error. `triage schema` prints the JSON Schema.
+
+```json
+{
+  "repo": "gfx-rs/wgpu",
+  "number": 11205,
+  "head_sha": "0123abcd...",
+  "depth": "deep",
+  "classification": "ready",
+  "waiting_on": {"kind": "maintainer", "who": ["cwfitzgerald"], "why": "Needs a member approval."},
+  "impact": "medium",
+  "serious_fix": false,
+  "review_effort": "small",
+  "next_action": "Approve and queue.",
+  "summary": "Two to four sentences on what the PR does and why.",
+  "discussion": "Markdown. Free form.",
+  "findings": [
+    {"severity": "medium", "path": "wgpu-hal/src/gles/queue.rs", "line": 412, "text": "...", "basis": "code"}
+  ],
+  "related": [{"number": 11051, "relation": "competes", "note": "Both add layer tracking."}],
+  "model": "opus"
+}
+```
+
+| Field | Values |
+| --- | --- |
+| `depth` | `deep` (code review with findings), `light` (diff and conversation read, no line findings), `status` (state only) |
+| `classification` | `ready`, `mechanical`, `minor_work`, `major_work`, `needs_decision`, `close`, `status_only` |
+| `waiting_on.kind` | `maintainer`, `author`, `ci`, `external`, `nobody` |
+| `waiting_on.who` | GitHub logins. Required for `maintainer` if a person is known. |
+| `impact` | `high`, `medium`, `low`, or null |
+| `review_effort` | `small`, `medium`, `large`, or null |
+| `findings[].severity` | `high`, `medium`, `low` |
+| `findings[].basis` | `code` (reasoned from code), `ci` (seen in a CI log), `conversation` |
+| `related[].relation` | `duplicates`, `competes`, `depends_on`, `blocks`, `related` |
+| `model` | `opus`, `sonnet`, `haiku`, `other`; optional |
+
+Required: `repo`, `number`, `head_sha`, `depth`, `classification`, `waiting_on`, `next_action`,
+`summary`; `summary` and `next_action` are not empty. If `serious_fix` is true, `impact` is `high`.
+`head_sha` must be the head that the assessment read; submit rejects an unknown PR.
+Submit stores an assessment of a head that is not the stored head, with a warning; that assessment
+is `code`-stale at once.
+
+The display names of the classes are:
+
+- `ready`: Ready to land
+- `mechanical`: Mechanical fix
+- `minor_work`: A bit of work
+- `major_work`: A lot of work
+- `needs_decision`: Needs decision
+- `close`: Close
+- `status_only`: Status only
+
+The frontend owns all display labels.
+
+### Staleness
+
+The current assessment of a PR is the newest one. `stale` is one of:
+
+- `new`: no assessment.
+- `code`: the head changed after the assessment.
+- `conversation`: the head is the same and `last_human_activity_at` is after the assessment.
+- `fresh`: none of the above.
+
+An imported assessment has no `head_sha`. For it, `code` is true if `last_push_at` is after the
+assessment time, so a merge of the base branch does not make it stale.
+
+### Tier
+
+`triage worklist` gives the depth that each stale open PR needs. It skips PRs in the merge queue.
+
+- `status`: drafts and bot PRs.
+- `deep`: ready PRs with `mech_waiting = maintainer`, and PRs for which the user requested a deep pass.
+- `light`: other ready PRs.
+
+A PR with `stale = conversation` and a current `deep` assessment keeps its findings; the worklist
+marks it `conversation_only` so the skill updates the status fields and does not review the code again.
+
+## User state
+
+One row for each PR: `note`, `pinned`, `override_classification`, `override_waiting_on` (same shape
+as `waiting_on`), `snoozed_until` (date), `snooze_until_change` (bool), `deep_requested` (bool).
+A PR is snoozed until the end of the `snoozed_until` date in local time. Sync clears a snooze when
+that date has passed on the local clock, as the UI computes it, or when `snooze_until_change` is set and the head or `last_human_activity_at` differs from
+its value when the snooze was set. `triage submit` clears `deep_requested` when it stores a `deep` assessment.
+The effective classification and waiting-on are the override if set, else the assessment. The row
+keeps both, so the UI can show that the LLM disagrees with an override.
+
+## CLI
+
+| Command | Function |
+| --- | --- |
+| `triage serve [--port N]` | Start the server and print the URL. |
+| `triage sync [SLUG]` | Sync one repository or all. |
+| `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, area, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
+| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads), failed checks, user note, current assessment. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
+| `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/base-<branch>`, in one `git fetch` that writes no other ref. Prints the diff command for each PR. |
+| `triage submit FILE...` | Validate and store assessments. |
+| `triage schema` | Print the assessment JSON Schema. |
+| `triage import-markdown SLUG FILE` | Import a `triage.md` file as assessments. See "Import". |
+
+## HTTP API
+
+All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other than `127.0.0.1` or
+`localhost` get 400. A POST, PATCH or PUT body with a Content-Type other than `application/json` gets
+415; invalid JSON gets 400. API errors have the body `{error}`.
+
+- `GET /api/meta` → `{me, repos: [{slug, last_sync_at, syncing, last_error}]}`. `last_error` is the error of the last sync, or null.
+- `GET /api/rows` → `{rows: [Row]}`: all stored PRs of all repositories. The client sorts, groups, filters and searches.
+- `GET /api/history/{slug}/{number}` → `{assessments: [Assessment]}`, newest first.
+- `PATCH /api/user-state/{slug}/{number}` with the changed fields of the user state → the new `Row`.
+  Null clears an override or `snoozed_until`. `snoozed_until` is `YYYY-MM-DD`.
+- `POST /api/sync` with `{slug?}` → starts a sync in the background; without `slug`, of all
+  repositories. One sync runs at a time; a second request gets 409. `GET /api/meta` reports progress.
+- `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server.
+
+### Row
+
+```json
+{
+  "repo": "gfx-rs/wgpu", "number": 11205, "url": "https://github.com/gfx-rs/wgpu/pull/11205",
+  "title": "...", "author": "someone", "author_is_bot": false, "author_is_maintainer": false,
+  "state": "open", "is_draft": false, "merge_queue": false,
+  "created_at": "...", "updated_at": "...", "closed_at": null, "last_human_activity_at": "...",
+  "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",
+  "labels": ["area: naga"], "area": "naga",
+  "assignees": ["cwfitzgerald"], "review_requests": ["cwfitzgerald"],
+  "approvals": [{"login": "x", "counts": true}], "changes_requested": ["y"], "review_decision": "REVIEW_REQUIRED",
+  "loc": {"source": {"add": 10, "del": 2}, "test": {"add": 30, "del": 0}, "generated": {"add": 400, "del": 12}},
+  "files_changed": 7,
+  "mergeable": "mergeable", "ci": {"state": "red", "failed": 2},
+  "agent_disclosure": "assisted",
+  "wait_since": "...", "wait_rule": "author_acted", "mech_waiting": "maintainer",
+  "stale": "fresh",
+  "assessment": { "...the current Assessment, plus": "", "assessed_at": "...", "imported": false },
+  "user": {"note": "", "pinned": false, "override_classification": null, "override_waiting_on": null,
+           "snoozed_until": null, "snooze_until_change": false, "deep_requested": false}
+}
+```
+
+Times are ISO 8601 in UTC. `mergeable` is `mergeable`, `conflicting` or `unknown`. `assessment` is
+null for a PR with none. An Assessment in a Row or in the history holds all submitted fields, with
+`head_sha` (null if imported), `assessed_at` and `imported`.
+
+## Import
+
+`triage import-markdown` reads a `triage.md` file and replaces the imported assessments of the
+repository. The file has a "Last update: YYYY-MM-DD" line, summary tables under the top-level
+headings "Yours" and "By other people", and, under "Details", one entry for each PR or issue: a
+heading `#### #N: <title> (@<author>)`, with ` [draft]` or ` [issue]` at the end if it applies,
+then lines `- **<Label>:** <value>`. The table below gives the labels. Entries for issues, and for PRs that are
+not in the database, are skipped and reported. Each imported assessment has `imported: true`, no
+`head_sha`, and `assessed_at` at the end of the day of the "Last update:" line of the file.
+
+| Entry line | Assessment field |
+| --- | --- |
+| Verdict "Land as is", "Needs a bit of work", "Needs a lot of work", "Close", "Status note" (prefix match) | `classification` `ready`, `minor_work`, `major_work`, `close`, `status_only`; no or other verdict gives `status_only` |
+| Depth "full", "targeted", "status only" | `depth` `deep`, `light`, `status`; no depth gives `status` |
+| Effort low, medium, high | `review_effort` `small`, `medium`, `large` |
+| Attention | `serious_fix` true, `impact` high |
+| Findings | `findings`, with severity, `path:line` when the entry gives it, and basis `code`; `[info]` and untagged findings are `low` |
+| Move-along action | `next_action` |
+| Summary | `summary` |
+| All other lines, and text after the line list | `discussion` |
+
+`waiting_on.kind` comes from the summary table of the PR: "Waiting on you" (`maintainer`, `who` is
+`me`), "Waiting on a different maintainer" and "Waiting on a maintainer" (`maintainer`), "Waiting on
+the author" (`author`, `who` is the PR author), drafts (`nobody`), Renovate PRs (`maintainer`). For
+`maintainer`, `who` holds the requested reviewers and assignees that the "Waiting on" text names.
+`why` is the "Waiting on" text.
+
+## Frontend
+
+A full-page table with no outer padding. The header row and the toolbar stay in place when the
+page scrolls. The table has a minimum width; on a narrow screen it scrolls to the right.
+
+- **Columns.** Pin, number, title, author, LOC (test LOC), waiting on, wait (days), assignees,
+  class, impact, review effort, next action, area, CI, mergeable, approvals, agent disclosure,
+  stale, opened, updated. The title column takes the free width. A dropdown shows and hides columns.
+- **Sort.** Click a header; shift-click adds a second key.
+- **Group.** By any column with discrete values. Group headers show a count and can collapse.
+- **Search and filter.** A text search over number, title, author, labels, summary and next action.
+  Filters for each discrete column. Toggles for drafts, bots, merge queue, snoozed and closed PRs; the last three are off by default.
+- **Views.** A named view holds sort, group, filters, search and visible columns. The current state
+  is also in the URL. Built-in views: All, Waiting on me, Quick wins, Serious fixes, Long waits,
+  Waiting on author, Drafts, Mine, Needs assessment, Recently closed.
+- **Row.** The number and the title link to the PR on GitHub in a new tab. A click on the rest of
+  the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
+  that have no column, the assessment history, and the user controls (note, overrides, snooze, pin,
+  request deep pass).
+- **Sync.** A button starts a sync and shows the time of the last one.
+
+Text from GitHub and from the LLM is untrusted. The frontend escapes it, and sanitizes rendered markdown.

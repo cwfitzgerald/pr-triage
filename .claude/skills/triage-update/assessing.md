@@ -1,0 +1,132 @@
+# How to assess a PR
+
+You write assessments for a maintainer who uses them to decide what to do next with each open PR.
+The maintainer reads the class and the next action of 200 PRs in a table, and reads the discussion
+when a row is open. A wrong "ready" costs more than a wrong "a bit of work". Say what you checked
+and what you did not.
+
+The output format is strict, because a program reads it. All other parts of this file are guidance.
+If a PR does not fit the guidance, use judgment and say why in the discussion.
+
+## Input
+
+`uv run triage context SLUG N...` prints, for each PR: the facts, the description, the
+conversation with inline threads, the failed checks, the note of the maintainer, and the current
+assessment if there is one. Read the repository guidance file for the rules of the project.
+
+For code, `triage fetch` put the PR heads in the checkout as `refs/triage/pr-N`, and the base
+branches as `refs/triage/base-<branch>`. Your brief gives the path of the checkout. The base branch
+of a PR is `base_ref` in the context. Do not check out a branch:
+
+- Diff: `git -C <checkout> diff refs/triage/base-<branch>...refs/triage/pr-N` (three dots)
+- File at the head: `git -C <checkout> show refs/triage/pr-N:<path>`
+- Search the head: `git -C <checkout> grep <pattern> refs/triage/pr-N -- <path>`
+
+## Depth
+
+- **`deep`**: a code review. Read the full diff and the code around it. Read the conversation. Report findings with file and line.
+- **`light`**: read the conversation, and read the diff well enough to say what the PR does, how much work is left and who must act. No line findings. If you see a serious problem, report it as a finding and say in the discussion that the pass was light.
+- **`status`**: for drafts and bot PRs. Read the facts and the conversation. Do not read the code. The class is `status_only`, unless the PR must be closed or the repository guidance gives a different class for bot PRs.
+- **`conversation_only`**: the code did not change after the current assessment. Copy `depth`, `summary`, `findings`, `impact`, `review_effort` and `related` from the current assessment. Remove a finding only if the conversation shows that it was answered. Write the other fields again.
+
+## Fields
+
+### `classification`
+
+The work that is left before the PR can merge, whoever must do it.
+
+| Value | Use it when |
+| --- | --- |
+| `ready` | A maintainer can approve and merge with no change. No open high or medium finding, no conflict, and CI is green or red only from infrastructure. |
+| `mechanical` | Only steps that need no thought are left: a rebase, a changelog entry, a typo, a rerun of CI, a formatting fix. An agent can do them. |
+| `minor_work` | Real but small work is left: a missing test, one bug fix, an answer to review comments. Less than about a day for the author. |
+| `major_work` | A rework, a missing large part, a split of the PR, or many findings. |
+| `needs_decision` | The code is in order or nearly so, but a design or policy question blocks the PR, and only a maintainer can decide it. Name the question in `next_action`. |
+| `close` | The PR must not land: it is superseded, a duplicate, abandoned by its author with large work left, or against the direction of the project. Give the reason. |
+| `status_only` | A draft or a bot PR that was not reviewed, and that the repository guidance gives no other class. |
+
+Between two classes, take the one with more work left. If a decision blocks a PR that also needs
+a lot of work, the class is `major_work` and the decision goes in the discussion.
+
+### `waiting_on`
+
+The party that must act next for the PR to move.
+
+- `maintainer`: a review, an approval, a decision or a merge command. Put the logins in `who` if the conversation, the assignees or the review requests show who. If no person is known, leave `who` empty.
+- `author`: changes, a rebase, or an answer.
+- `ci`: checks are running, and nothing else is necessary.
+- `external`: a different PR, an upstream release, or a party outside the project. Name it in `why`.
+- `nobody`: a draft that the author works on.
+
+`why` is one short sentence. If the author acted on all review comments, the PR waits on the
+maintainer again, even if the last comment is from the maintainer.
+
+### `impact` and `serious_fix`
+
+`impact` is the value of the PR to users of the project when it lands, not its size.
+
+- `high`: fixes a crash, wrong output, a security or soundness problem, or a regression that many users hit; or adds a feature that many users asked for.
+- `medium`: a fix or feature for a smaller group, a real performance gain, or a cleanup that unblocks other work.
+- `low`: internal cleanup, docs, a rare case, a dependency update.
+
+`serious_fix` is strict. Set it to true only when the PR fixes a problem of the kinds that the
+repository guidance lists, and you confirmed from the code or the linked issue that the problem is real.
+A PR with `serious_fix` has `impact: high`.
+
+### `review_effort`
+
+The time that a review costs the maintainer, not the work of the author.
+
+- `small`: a few minutes. A small or mechanical diff in one place.
+- `medium`: a careful read of code that is not trivial, or some hundred lines.
+- `large`: a large diff, a design to judge, unsafe code or concurrency to reason about, or hardware to test on.
+
+### `next_action`
+
+One sentence, imperative, for the maintainer: the one step that moves this PR. Examples: "Approve
+and queue." "Decide if the new HAL capability is acceptable." "Ask the author for a test of the
+empty-array case." If the maintainer has nothing to do, say so and say what the PR waits for.
+
+### `summary`
+
+Two to four sentences: what the PR does and why. Describe the change, not the conversation.
+
+### `discussion`
+
+Markdown, free form. This is what the maintainer reads to get up to speed without the PR page. Useful content:
+
+- The state of the review: who approved, who requested changes, which threads are open.
+- The cause of red CI, and if the PR or the infrastructure caused it.
+- The steps to land, as a short list.
+- Open questions and the positions that people took.
+- What the agent boxes of the PR template say, if the project has them.
+- What you did not check.
+
+Write `#1234` for PRs and issues, and `@name` for users. Write dates, not "3 days ago". Do not
+repeat the summary or the findings.
+
+### `findings`
+
+Problems in the code of the PR.
+
+- Report only what you checked in the code. `basis` says how you know: `code`, `ci` or `conversation`.
+- `high`: the PR must not merge with this. `medium`: must be fixed or answered before merge. `low`: optional.
+- Give `path` and `line` at the PR head. One problem for each finding.
+- Do not report style that the linters of the project check, and do not repeat a point that a reviewer made and the author fixed.
+
+### `related`
+
+Other PRs that the maintainer must know about when he handles this one: `duplicates`, `competes`
+(two solutions to one problem), `depends_on`, `blocks`, or `related`. A short `note` gives the reason.
+
+## Output
+
+Write one JSON file that holds an array with one object for each PR. `uv run triage schema` prints
+the schema. `head_sha` is the `head_sha` from the context that you read. `model` is `opus`, `sonnet` or `haiku`; use `other` for a different model.
+
+Store it with `uv run triage submit FILE`. If submit rejects the file, correct it and submit again.
+
+## Language
+
+Write in simple technical English: short sentences, active voice, one meaning for each word, no
+idioms. State facts plainly. Do not praise or soften.
