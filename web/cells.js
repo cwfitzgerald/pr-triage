@@ -76,7 +76,7 @@ export function people(list, ctx, repo, extra = () => ({})) {
 function authorCell(row, ctx) {
   const t = authorType(row);
   const tag = t === 'bot' ? h('span', { class: 'chip at-bot tag' }, 'bot')
-    : (t === 'first_timer' || t === 'first_pr') && h('span', { class: 'first', title: LABELS.authorType[t] }, '\u2726');
+    : (t === 'first_timer' || t === 'first_pr') && h('span', { class: 'first', title: LABELS.authorType[t] }, t === 'first_timer' ? '\u{1F331}' : '\u2726');
   return person(row.author, {
     me: ctx.me, tier: t === 'write' || t === 'triage' ? t : null, url: safeUrl(row.author_avatar_url), tag,
   });

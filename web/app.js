@@ -143,7 +143,7 @@ const visibleCols = () => app.layout.order.filter((id) => app.state.cols.include
 const colWidth = (id) => app.layout.widths[id] ?? COL[id].width;
 
 /** The least width of a column, and of a people column (one picture and the padding). */
-const MIN_WIDTH = 16, MIN_PEOPLE_WIDTH = 34;
+const MIN_WIDTH = 16, MIN_PEOPLE_WIDTH = 42;
 
 function render() {
   const c = ctx();

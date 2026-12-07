@@ -194,12 +194,12 @@ td {
   vertical-align: top;
   color: var(--fg2);
   font-size: 12.5px;
-  /* All cell content fits in one 20px line, so every row has the same height in every column form. */
-  line-height: 20px;
+  /* All cell content fits in one 24px line, so every row has the same height in every column form. */
+  line-height: 24px;
 }
 td.col-title { color: var(--fg); font-size: 13.5px; }
 /* A long title is cut. On hover it shows in full, over the cells to its right. */
-.title-cell { display: inline-flex; gap: 5px; align-items: center; height: 20px; max-width: 100%; vertical-align: top; }
+.title-cell { display: inline-flex; gap: 5px; align-items: center; height: 24px; max-width: 100%; vertical-align: top; }
 .title { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .title-cell .chip { flex: none; margin-top: 0; }
 td.col-title:hover { overflow: visible; }
@@ -249,13 +249,13 @@ th.col-pin, td.col-pin { padding-left: 4px; padding-right: 4px; text-align: cent
 
 /* People: a picture then the login. In the expanded area, one person per line. */
 .people { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; max-width: 100%; vertical-align: top; }
-tr.row :is(.people, .person) { height: 20px; vertical-align: top; }
-tr.row .people { flex-direction: row; align-items: center; overflow: hidden; }
+tr.row :is(.people, .person) { height: 24px; vertical-align: top; }
+tr.row .people { flex-direction: row; align-items: center; gap: 5px; padding: 0 2px; overflow: hidden; }
 .person { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; white-space: nowrap; }
 .person .login { overflow: hidden; text-overflow: ellipsis; }
 .person .tag { padding: 0 5px; font-size: 10.5px; line-height: 15px; }
-.av { flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--grid); }
-.av-ph { display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; color: var(--muted); }
+.av { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--grid); }
+.av-ph { display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: var(--muted); }
 .person.weak .av { opacity: 0.45; }
 .person.changes .av { box-shadow: 0 0 0 2px var(--red); }
 .more { color: var(--muted); font-size: 11.5px; }
@@ -290,16 +290,17 @@ td.compact .chip.letter { width: 18px; padding: 0; text-align: center; }
 td .chip + .chip, .title + .chip { margin-left: 5px; }
 .cls-ready { --c: var(--green); }
 .cls-mechanical { --c: var(--teal); }
-.cls-minor_work { --c: var(--blue); }
+.cls-minor_work { --c: var(--gray); }
 .cls-major_work { --c: var(--orange); }
 .cls-needs_decision { --c: var(--purple); }
 .cls-close { --c: var(--red); }
-.cls-status_only { --c: var(--gray); }
+.cls-status_only { --c: var(--gray); background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent); }
 .imp-critical { --c: var(--red); }
 .imp-high { --c: var(--orange); }
 .imp-medium { --c: var(--blue); }
 .imp-low { --c: var(--gray); }
-.eff-small { --c: var(--green); }
+/* Light, Low and Small share a color, as do Heavy, High and Large. */
+.eff-small { --c: var(--gray); }
 .eff-medium { --c: var(--blue); }
 .eff-large { --c: var(--orange); }
 /* Areas and labels stay on one line and are cut at the cell edge. */
@@ -440,7 +441,7 @@ span.md p { display: inline; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; align-items: baseline; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
-.facts code.block { display: block; }
+.facts code.block { display: block; white-space: nowrap; overflow-wrap: normal; }
 .facts .people { gap: 4px; }
 .history li + li { margin-top: 4px; }
 .history summary { cursor: pointer; }
