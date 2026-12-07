@@ -221,8 +221,9 @@ The current assessment of a PR is the newest one. `stale` is one of:
 - `conversation`: the head is the same and `last_human_activity_at` is after the assessment.
 - `fresh`: none of the above.
 
-An imported assessment has no `head_sha`. For it, `code` is true if `last_push_at` is after the
-assessment time, so a merge of the base branch does not make it stale.
+An assessment with `imported` set came from a one-time import of an older triage file and has no
+`head_sha`. For it, `code` is true if `last_push_at` is after the assessment time, so a merge of the
+base branch does not make it stale.
 
 ### Tier
 
@@ -256,7 +257,6 @@ keeps both, so the UI can show that the LLM disagrees with an override.
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/base-<branch>`, in one `git fetch` that writes no other ref. Prints the diff command for each PR. |
 | `triage submit FILE...` | Validate and store assessments. |
 | `triage schema` | Print the assessment JSON Schema. |
-| `triage import-markdown SLUG FILE` | Import a `triage.md` file as assessments. See "Import". |
 
 ## HTTP API
 
@@ -307,33 +307,6 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 Times are ISO 8601 in UTC. `mergeable` is `mergeable`, `conflicting` or `unknown`. `assessment` is
 null for a PR with none. An Assessment in a Row or in the history holds all submitted fields, with
 `head_sha` (null if imported), `assessed_at` and `imported`.
-
-## Import
-
-`triage import-markdown` reads a `triage.md` file and replaces the imported assessments of the
-repository. The file has a "Last update: YYYY-MM-DD" line, summary tables under the top-level
-headings "Yours" and "By other people", and, under "Details", one entry for each PR or issue: a
-heading `#### #N: <title> (@<author>)`, with ` [draft]` or ` [issue]` at the end if it applies,
-then lines `- **<Label>:** <value>`. The table below gives the labels. Entries for issues, and for PRs that are
-not in the database, are skipped and reported. Each imported assessment has `imported: true`, no
-`head_sha`, and `assessed_at` at the end of the day of the "Last update:" line of the file.
-
-| Entry line | Assessment field |
-| --- | --- |
-| Verdict "Land as is", "Needs a bit of work", "Needs a lot of work", "Close", "Status note" (prefix match) | `classification` `ready`, `minor_work`, `major_work`, `close`, `status_only`; no or other verdict gives `status_only` |
-| Depth "full", "targeted", "status only" | `depth` `deep`, `light`, `status`; no depth gives `status` |
-| Effort low, medium, high | `review_effort` `small`, `medium`, `large` |
-| Attention | `serious_fix` true, `impact` high |
-| Findings | `findings`, with severity, `path:line` when the entry gives it, and basis `code`; `[info]` and untagged findings are `low` |
-| Move-along action | `next_action` |
-| Summary | `summary` |
-| All other lines, and text after the line list | `discussion` |
-
-`waiting_on.kind` comes from the summary table of the PR: "Waiting on you" (`maintainer`, `who` is
-`me`), "Waiting on a different maintainer" and "Waiting on a maintainer" (`maintainer`), "Waiting on
-the author" (`author`, `who` is the PR author), drafts (`nobody`), Renovate PRs (`maintainer`). For
-`maintainer`, `who` holds the requested reviewers and assignees that the "Waiting on" text names.
-`why` is the "Waiting on" text.
 
 ## Frontend
 

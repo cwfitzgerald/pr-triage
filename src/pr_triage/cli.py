@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import assess, checkout, config, context, db, github, importmd, sync
+from . import assess, checkout, config, context, db, github, sync
 
 
 def dump(value) -> None:
@@ -106,16 +106,6 @@ def cmd_schema(cfg: config.Config, args) -> None:
     dump(assess.SCHEMA)
 
 
-def cmd_import_markdown(cfg: config.Config, args) -> None:
-    conn = db.connect(cfg.db_path)
-    report = importmd.run(conn, cfg.repo(args.slug).slug, cfg.me, Path(args.file).read_text())
-    print(f"imported {report['imported']} assessments")
-    for number, reason in report["skipped"]:
-        print(f"skipped #{number}: {reason}")
-    for note, count in sorted(report["defaults"].items()):
-        print(f"{count} x {note}")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(prog="triage", description="Triage of open GitHub PRs.")
     parser.add_argument("--config", type=Path, help="path of triage.toml (default: search up)")
@@ -150,11 +140,6 @@ def main() -> None:
 
     p = sub.add_parser("schema", help="print the assessment JSON Schema")
     p.set_defaults(func=cmd_schema)
-
-    p = sub.add_parser("import-markdown", help="import a triage.md file as assessments")
-    p.add_argument("slug")
-    p.add_argument("file")
-    p.set_defaults(func=cmd_import_markdown)
 
     args = parser.parse_args()
     cfg = config.load(args.config or config.find())

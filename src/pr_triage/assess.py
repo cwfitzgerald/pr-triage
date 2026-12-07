@@ -145,12 +145,12 @@ def check(conn: sqlite3.Connection, items, schema: dict = SCHEMA) -> list[str]:
     return out
 
 
-def store(conn: sqlite3.Connection, item: dict, assessed_at: str, imported: bool = False) -> None:
+def store(conn: sqlite3.Connection, item: dict, assessed_at: str) -> None:
     data = {k: v for k, v in item.items() if k not in ("repo", "number", "head_sha", "read_at")}
     conn.execute(
-        """INSERT INTO assessments (repo, number, assessed_at, head_sha, imported, data)
-        VALUES (?, ?, ?, ?, ?, ?)""",
-        (item["repo"], item["number"], assessed_at, item["head_sha"], imported, json.dumps(data)),
+        """INSERT INTO assessments (repo, number, assessed_at, head_sha, data)
+        VALUES (?, ?, ?, ?, ?)""",
+        (item["repo"], item["number"], assessed_at, item["head_sha"], json.dumps(data)),
     )
     if item["depth"] == "deep":
         conn.execute(
