@@ -2,12 +2,14 @@
 
 import { marked } from './vendor/marked.esm.js';
 import DOMPurify from './vendor/purify.es.mjs';
+import { localDate } from './model.js';
 
-const PROPS = new Set(['value', 'checked', 'selected', 'disabled', 'open']);
+const PROPS = new Set(['value', 'checked', 'selected']);
 
 /**
- * Creates an element. String children become text nodes. Attributes named `on<event>` add listeners;
- * `class`, `value`, `checked`, `selected`, `disabled` and `open` set properties; null and false skip the attribute.
+ * Creates an element. String children become text nodes; null, false and '' children are skipped.
+ * Attributes named `on<event>` add listeners; `class`, `value`, `checked` and `selected` set
+ * properties; null and false skip the attribute.
  */
 export function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
@@ -18,7 +20,7 @@ export function h(tag, attrs, ...children) {
     else if (PROPS.has(k)) el[k] = v;
     else el.setAttribute(k, v === true ? '' : String(v));
   }
-  for (const c of children.flat(Infinity)) if (c != null && c !== false) el.append(c);
+  for (const c of children.flat(Infinity)) if (c != null && c !== false && c !== '') el.append(c);
   return el;
 }
 
@@ -40,11 +42,14 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 });
 
-/** An element with the markdown rendered and sanitized. `inline` renders without block elements. */
+/**
+ * An element with the markdown rendered and sanitized. `inline` renders without block elements.
+ * The text comes from an LLM that read untrusted PR text, so images and inline styles are removed.
+ */
 export function markdown(text, inline = false) {
   const el = h(inline ? 'span' : 'div', { class: 'md' });
   const html = inline ? marked.parseInline(text ?? '') : marked.parse(text ?? '');
-  el.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'input', 'button'] });
+  el.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'input', 'button', 'img'], FORBID_ATTR: ['style'] });
   return el;
 }
 
@@ -65,7 +70,7 @@ export function age(iso, now) {
 export function avatar(login, url) {
   const img = h('img', {
     class: 'av', src: url ?? `https://github.com/${encodeURIComponent(login)}.png?size=40`, alt: '',
-    loading: 'lazy', width: 16, height: 16,
+    loading: 'lazy', width: 20, height: 20,
     onerror: () => img.replaceWith(h('span', { class: 'av av-ph', 'aria-hidden': 'true' }, (login[0] ?? '?').toUpperCase())),
   });
   return img;
@@ -73,9 +78,7 @@ export function avatar(login, url) {
 
 /** A local date as `YYYY-MM-DD`. */
 export function shortDate(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return iso ? localDate(Date.parse(iso)) : '';
 }
 
 /** A local date and time for a tooltip. */

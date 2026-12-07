@@ -108,6 +108,10 @@ test('search for a PR reference matches only that PR', () => {
   assert.deepEqual(find('https://github.com/o/r/pull/12/changes'), ['o/r#12']);
   assert.deepEqual(find('#12').sort(), ['o/r#12', 'x/y#12']);
   assert.deepEqual(find('X/Y#12'), ['x/y#12']);
+  // A PR reference finds the PR past the toggles and filters.
+  const hidden = [row(5, { state: 'closed', merge_queue: true, is_draft: true, author_is_bot: true, user: { snooze_until_change: true } }), row(6)];
+  const s = makeState({ search: '#5', filters: { class: ['ready'] }, toggles: { drafts: false, bots: false, mine: false } });
+  assert.deepEqual(nums(filterSort(hidden, s, ctx)), [5]);
 });
 
 test('author type scale', () => {
@@ -182,22 +186,17 @@ test('serious fix shows as critical impact, ranked above high', () => {
   assert.deepEqual(nums(filterSort(rows, serious.state, ctx)), [2]);
 });
 
-test('short forms: one letter, a form for each value, distinct in a vocabulary', () => {
+test('short forms: a form for each value; one letter, distinct in a vocabulary, outside waiting, ci and merge', () => {
   for (const [vocab, short] of Object.entries(SHORT)) {
+    if (['waiting', 'ci', 'merge'].includes(vocab)) {
+      assert.ok(Object.keys(short).every((v) => v in LABELS[vocab]), vocab);
+      continue;
+    }
     const values = Object.keys(LABELS[vocab]).filter((v) => !(vocab === 'stale' && v === 'fresh'));
     assert.deepEqual(Object.keys(short).sort(), values.sort(), vocab);
     assert.ok(Object.values(short).every((x) => x.length === 1), vocab);
     assert.equal(new Set(Object.values(short)).size, values.length, vocab);
   }
-});
-
-test('an old view with a serious-fix filter or column decodes cleanly', () => {
-  const s = decodeState('f.serious=yes&cols=pin,title,serious&group=serious&sort=serious');
-  assert.deepEqual(s.filters, { impact: ['critical'] });
-  assert.deepEqual(s.cols, ['pin', 'title']);
-  assert.equal(s.group, null);
-  assert.deepEqual(s.sort, []);
-  assert.deepEqual(makeState({ filters: { serious: ['yes'], impact: ['low'] } }).filters, { impact: ['low'] });
 });
 
 test('sameState ignores filter value order', () => {
@@ -238,6 +237,26 @@ test('wait days and snooze', () => {
   assert.ok(isSnoozed(row(1, { user: { snoozed_until: '2026-12-07' } }), '2026-12-07'));
   assert.ok(!isSnoozed(row(1, { user: { snoozed_until: '2026-12-06' } }), '2026-12-07'));
   assert.ok(isSnoozed(row(1, { user: { snooze_until_change: true } }), '2026-12-07'));
+  // With a date set, the date decides, also with "until change".
+  assert.ok(!isSnoozed(row(1, { user: { snoozed_until: '2026-12-06', snooze_until_change: true } }), '2026-12-07'));
+  assert.ok(isSnoozed(row(1, { user: { snoozed_until: '2026-12-08', snooze_until_change: true } }), '2026-12-07'));
+});
+
+test('Quick wins: ready or mechanical, waiting on a maintainer, not large, not mine, not code-stale, no drafts', () => {
+  const q = builtinViews('me').find((v) => v.name === 'Quick wins').state;
+  const ok = (p = {}, a = {}) => row(p.n ?? 1, { wait_since: daysAgo(p.d ?? 1), ...p, assessment: asm(a) });
+  const rs = [
+    ok({ n: 1 }, { impact: 'low' }),
+    ok({ n: 2, d: 5 }, { impact: 'high', classification: 'mechanical', review_effort: 'medium' }),
+    ok({ n: 3 }, { waiting_on: { kind: 'maintainer', who: ['me'] }, review_effort: 'small' }),
+    ok({ n: 4 }, { classification: 'minor_work' }),
+    ok({ n: 5 }, { waiting_on: { kind: 'author', who: [] } }),
+    ok({ n: 6 }, { review_effort: 'large' }),
+    ok({ n: 7, author: 'me' }),
+    ok({ n: 8, stale: 'code' }),
+    ok({ n: 9, is_draft: true }),
+  ];
+  assert.deepEqual(nums(filterSort(rs, q, ctx)), [2, 1, 3]);
 });
 
 const rows = [
@@ -277,7 +296,7 @@ test('multi-key sort with empty values last', () => {
 
 test('built-in views', () => {
   const v = Object.fromEntries(builtinViews('me').map((x) => [x.name, x.state]));
-  assert.deepEqual(nums(filterSort(rows, v['Quick wins'], ctx)), [3, 2, 1]);
+  assert.deepEqual(nums(filterSort(rows, v['Quick wins'], ctx)), [2, 1]);
   assert.deepEqual(nums(filterSort(rows, v['Long waits'], ctx)), [1]);
   assert.deepEqual(nums(filterSort(rows, v['Waiting on author'], ctx)), [3]);
   assert.deepEqual(nums(filterSort(rows, v.Drafts, ctx)), [4]);

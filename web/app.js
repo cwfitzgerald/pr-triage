@@ -2,7 +2,7 @@
 
 import {
   COLUMNS, COL, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
-  filterSort, groupRows, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed,
+  filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed,
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
@@ -32,8 +32,11 @@ const app = {
   shown: new Set(),
   /** Loaded assessment history by row key: `{assessments}` or `{error}`. */
   history: new Map(),
-  /** Built expanded areas by row object, as `{node, cols}`, so open areas keep their input across renders. */
-  details: new WeakMap(),
+  /**
+   * Built expanded areas by row key, as `{row, node, cols}`. An area is rebuilt when its row object
+   * or the shown columns change; the rebuilt area keeps unsaved text (see `keepEdits`).
+   */
+  details: new Map(),
   /** A hue for each area, spread evenly over the sorted areas. */
   areaHues: new Map(),
 };
@@ -77,15 +80,33 @@ async function loadViews() {
   app.views = ((await api('GET', 'api/views')).views ?? []).map((v) => ({ name: v.name, state: makeState(v.state) }));
 }
 
-async function patch(row, body) {
+/**
+ * Sends a change of the user state of a row. For a change from the expanded area (`fromDetail`),
+ * the area shows "saved", and if the row leaves the list, a notice offers to undo the change.
+ */
+async function patch(row, body, fromDetail = false) {
+  const key = rowKey(row);
+  const before = Object.fromEntries(Object.keys(body).map((k) => [k, row.user?.[k] ?? null]));
+  const wasShown = app.shown.has(key);
   try {
     const next = await api('PATCH', `api/user-state/${rowPath(row)}`, body);
-    const i = app.rows.indexOf(app.byKey.get(rowKey(next)));
+    const i = app.rows.indexOf(app.byKey.get(key));
     if (i >= 0) app.rows[i] = next;
-    app.byKey.set(rowKey(next), next);
+    app.byKey.set(key, next);
     render();
   } catch (e) {
     flash(e.message);
+    return;
+  }
+  if (!fromDetail) return;
+  const saved = app.details.get(key)?.node.querySelector('.saved');
+  if (saved) {
+    saved.hidden = false;
+    setTimeout(() => { saved.hidden = true; }, 2000);
+  }
+  if (wasShown && !app.shown.has(key)) {
+    const what = 'snoozed_until' in body || 'snooze_until_change' in body ? 'Snoozed' : 'Changed';
+    notice(`${what} #${row.number}; it left the list.`, () => patch(app.byKey.get(key), before));
   }
 }
 
@@ -96,7 +117,8 @@ async function loadHistory(row) {
   } catch (e) {
     app.history.set(key, { error: e.message });
   }
-  app.details.delete(app.byKey.get(key));
+  const d = app.details.get(key);
+  if (d) d.row = null;
   render();
 }
 
@@ -113,6 +135,16 @@ function flash(msg) {
   $('status').textContent = msg;
   clearTimeout(flashTimer);
   flashTimer = setTimeout(() => { $('status').textContent = ''; }, 8000);
+}
+
+let noticeTimer;
+/** Shows a short message in the toolbar with an Undo button that calls `undo`. */
+function notice(msg, undo) {
+  const el = $('notice');
+  const clear = () => { el.replaceChildren(); clearTimeout(noticeTimer); };
+  el.replaceChildren(msg, ' ', h('button', { onclick: () => { clear(); undo(); } }, 'Undo'));
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(clear, 10000);
 }
 
 // State.
@@ -139,11 +171,14 @@ function currentView() {
 /** The shown columns in layout order. */
 const visibleCols = () => app.layout.order.filter((id) => app.state.cols.includes(id));
 
-/** The width of a column in pixels: the user's, else the default. */
-const colWidth = (id) => app.layout.widths[id] ?? COL[id].width;
-
 /** The least width of a column, and of a people column (one picture and the padding). */
 const MIN_WIDTH = 16, MIN_PEOPLE_WIDTH = 42;
+const minWidth = (id) => COL[id].minWidth ?? (COL[id].people ? MIN_PEOPLE_WIDTH : MIN_WIDTH);
+
+/** The width of a column in pixels: the user's, else the default, and not under its least width. */
+const colWidth = (id) => Math.max(minWidth(id), app.layout.widths[id] ?? COL[id].width);
+
+const HEAD_HINT = 'Click to sort. Shift-click to add a sort key. Drag to move. Drag the right edge to resize.';
 
 function render() {
   const c = ctx();
@@ -166,7 +201,7 @@ function renderHead() {
     const mark = i < 0 ? '' : (sort[i].dir < 0 ? '▼' : '▲') + (sort.length > 1 ? i + 1 : '');
     return h('th', {
       class: `col-${id}${filters[id] ? ' filtered' : ''}`, 'data-col': id, draggable: 'true',
-      title: 'Click to sort. Shift-click to add a sort key. Drag to move. Drag the right edge to resize.',
+      title: COL[id].help ? `${COL[id].help}\n${HEAD_HINT}` : HEAD_HINT,
       'aria-sort': i === 0 ? (sort[0].dir < 0 ? 'descending' : 'ascending') : null,
       'aria-label': COL[id].label,
     }, h('span', { class: 'label' }, COL[id].head ?? COL[id].label, mark && h('span', { class: 'sort' }, mark)),
@@ -201,8 +236,12 @@ function renderBody(rows, c) {
       if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: span }, detailFor(r))));
     }
   }
-  if (!out.length) out.push(h('tr', null, h('td', { colspan: span, class: 'muted' }, 'No PRs match.')));
+  $('empty').hidden = rows.length > 0;
+  // Focus in an expanded area moves to the same field of the rebuilt area.
+  const focused = document.activeElement;
+  const focusKey = focused?.name && focused.closest('tr.detail')?.previousElementSibling?.dataset.key;
   tbody.replaceChildren(...out);
+  if (focusKey && document.activeElement !== focused) app.details.get(focusKey)?.node.querySelector(`[name="${focused.name}"]`)?.focus();
   // A clamped discussion that fits needs no clamp. This needs layout, so it runs after insertion.
   for (const more of tbody.querySelectorAll('button.more:not([data-checked])')) {
     const md = more.previousElementSibling;
@@ -222,24 +261,41 @@ const detailCtx = {
   rowsByKey: app.byKey,
   cols: () => app.state.cols,
   get permissions() { return permissions(); },
-  isShown: (key) => app.shown.has(key),
   reveal,
 };
 
 function detailFor(row) {
+  const key = rowKey(row);
   const cols = app.state.cols.join();
-  let d = app.details.get(row);
-  if (d?.cols !== cols) {
-    d = { node: renderDetail(row, detailCtx), cols };
-    app.details.set(row, d);
-  }
-  return d.node;
+  const d = app.details.get(key);
+  if (d?.row === row && d.cols === cols) return d.node;
+  const node = renderDetail(row, detailCtx);
+  if (d) keepEdits(d.node, node);
+  app.details.set(key, { row, node, cols });
+  return node;
 }
 
-/** Opens the row with the key, scrolls to it and marks it for a moment. */
+/** Copies the unsaved text of the named fields of an old expanded area to its rebuilt area. */
+function keepEdits(from, to) {
+  for (const el of from.querySelectorAll('[name][data-dirty]')) {
+    const t = to.querySelector(`[name="${el.name}"]`);
+    if (!t) continue;
+    t.value = el.value;
+    t.dataset.dirty = '';
+  }
+}
+
+/**
+ * Opens the row with the key, scrolls to it and marks it for a moment. A row that the list does not
+ * show is found with a search for its reference; a collapsed group that holds it opens.
+ */
 function reveal(key) {
+  const row = app.byKey.get(key);
+  if (!row) return;
+  if (app.state.group) app.collapsed.delete(`${app.state.group}=${groupKey(row, app.state.group, ctx())}`);
   app.expanded.add(key);
-  render();
+  if (app.shown.has(key)) render();
+  else setState({ search: key });
   const tr = tbody.querySelector(`tr[data-key="${CSS.escape(key)}"]`);
   if (!tr) return;
   tr.scrollIntoView({ block: 'center' });
@@ -250,12 +306,13 @@ function reveal(key) {
 function renderToolbar(shownCount) {
   const cur = currentView();
   const sel = $('view');
-  sel.replaceChildren(
+  sel.replaceChildren(...[
     !cur && h('option', { value: '', selected: true }, 'Custom'),
     h('optgroup', { label: 'Built-in' }, app.builtins.map((v) =>
       h('option', { value: `b:${v.name}`, selected: cur?.builtin && cur.name === v.name }, v.name))),
     app.views.length > 0 && h('optgroup', { label: 'Saved' }, app.views.map((v) =>
-      h('option', { value: `s:${v.name}`, selected: cur && !cur.builtin && cur.name === v.name }, v.name))));
+      h('option', { value: `s:${v.name}`, selected: cur && !cur.builtin && cur.name === v.name }, v.name))),
+  ].filter(Boolean));
   $('delete-view').disabled = !cur || !!cur.builtin;
 
   const search = $('search');
@@ -327,7 +384,13 @@ function renderColumnPanel() {
     }), ` ${COL[id].label}`)),
   h('div', { class: 'buttons' },
     h('button', { onclick: () => { setState({ cols: undefined }); renderColumnPanel(); } }, 'Default columns'),
-    h('button', { onclick: () => { setLayout(makeLayout(null)); renderColumnPanel(); } }, 'Reset layout')));
+    h('button', {
+      onclick: () => {
+        if (!confirm('Reset the order and widths of all columns?')) return;
+        setLayout(makeLayout(null));
+        renderColumnPanel();
+      },
+    }, 'Reset layout')));
 }
 
 function setLayout(layout) {
@@ -466,7 +529,7 @@ function wireColumnResize() {
     handle.setPointerCapture(e.pointerId);
     const move = (ev) => {
       // The table grows with the column, so the other columns keep their widths.
-      width = Math.max(COL[id].people ? MIN_PEOPLE_WIDTH : MIN_WIDTH, startW + ev.clientX - start);
+      width = Math.max(minWidth(id), startW + ev.clientX - start);
       col.style.width = `${width}px`;
       table.style.width = `${tableW + width - startW}px`;
       if (compact !== width < COL[id].compactBelow) {
@@ -474,14 +537,15 @@ function wireColumnResize() {
         for (const td of tbody.querySelectorAll(`td.col-${id}`)) td.classList.toggle('compact', compact);
       }
     };
-    const up = () => {
+    // The capture ends on pointerup and on pointercancel.
+    const end = () => {
       handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('lostpointercapture', end);
       setTimeout(() => { resizing = false; });
       if (width !== startW) setLayout({ ...app.layout, widths: { ...app.layout.widths, [id]: width } });
     };
     handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', up);
+    handle.addEventListener('lostpointercapture', end);
   });
   thead.addEventListener('dblclick', (e) => {
     const handle = e.target.closest('.resizer');
@@ -503,7 +567,7 @@ function wireColumnResize() {
     }));
     // The fitted width keeps the form that was measured on the right side of the compact threshold.
     const below = COL[id].compactBelow;
-    const fitted = !below ? width : compact ? Math.min(width, below - 1) : Math.max(width, below);
+    const fitted = Math.max(minWidth(id), !below ? width : compact ? Math.min(width, below - 1) : Math.max(width, below));
     setLayout({ ...app.layout, widths: { ...app.layout.widths, [id]: fitted } });
   });
 }
@@ -590,9 +654,10 @@ function wireToolbar() {
     document.documentElement.dataset.theme = theme.value;
     localStorage.setItem('pr-triage.theme', theme.value);
   });
-  // The expanded area is as wide as the visible part of the table, so it can center in it.
+  // The expanded area and the empty-list message are as wide as the visible part of the table, so they can center in it.
   const scroll = $('scroll');
-  new ResizeObserver(() => table.style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
+  new ResizeObserver(() => scroll.style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
+  $('clear-all').addEventListener('click', () => setState({ search: '', filters: {} }));
   tbody.addEventListener('click', onBodyClick);
   // The next-action card opens to the left when it does not fit to the right.
   tbody.addEventListener('mouseover', (e) => {
@@ -613,7 +678,8 @@ function wireToolbar() {
   });
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest?.('input, textarea, select');
-    if (e.key === '/' && !typing) {
+    const text = e.target.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button])');
+    if (e.key === '/' && !text) {
       e.preventDefault();
       $('search').focus();
     } else if (e.key === 'Escape') {
@@ -643,6 +709,8 @@ async function init() {
   app.state = decodeState(location.search);
   render();
   renderSync();
+  // The sync age stays current.
+  setInterval(renderSync, 30000);
   if (app.meta.repos.some((r) => r.syncing)) pollMeta();
 }
 

@@ -1,30 +1,27 @@
 // Table cell renderers, one for each column id.
 
-import { h, extLink, age, stamp, avatar, safeUrl } from './dom.js';
+import { h, extLink, age, stamp, avatar, safeUrl, markdown } from './dom.js';
 import {
   LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, mergeKey,
   valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed, SHORT, impactKey,
 } from './model.js';
 
 const num = (n) => n ?? 0;
-const pm = (x) => `+${num(x?.add)} −${num(x?.del)}`;
 
-/** `+A −D` with the additions and deletions colored. */
+/** `+A −D` of a `{add, del}` count, with the additions and deletions colored. */
+export function plusMinus(x, attrs) {
+  return h('span', attrs, h('span', { class: 'add' }, `+${num(x?.add)}`), ' ', h('span', { class: 'del' }, `\u2212${num(x?.del)}`));
+}
+
 function locCell(row, cls) {
   const x = row.loc?.[cls];
   if (cls === 'test' && !x?.add && !x?.del) return '';
-  return h('span', { class: `loc-${cls}`, title: locDetail(row) },
-    h('span', { class: 'add' }, `+${num(x?.add)}`), ' ', h('span', { class: 'del' }, `\u2212${num(x?.del)}`));
+  return plusMinus(x, { class: `loc-${cls}`, title: locDetail(row) });
 }
 
 /** One line for each class of lines, for a tooltip. */
-export function locDetail(row) {
-  return ['source', 'test', 'generated'].map((c) => `${c}: ${pm(row.loc?.[c])}`).join('\n');
-}
-
-/** Text that is cut with an ellipsis, with the full text in the tooltip. */
-function clip(text) {
-  return text ? h('span', { class: 'clip' }, text) : '';
+function locDetail(row) {
+  return ['source', 'test', 'generated'].map((c) => `${c}: +${num(row.loc?.[c]?.add)} \u2212${num(row.loc?.[c]?.del)}`).join('\n');
 }
 
 /** A small marker that the user override differs from the assessment. */
@@ -46,9 +43,6 @@ const CLASS_HELP = {
 const SERIOUS_HELP = 'Serious fix: undefined behavior, a panic on untrusted input, a web-reachable validation hole, '
   + 'or a crash or wrong output on common hardware.';
 
-/** Short names of the waiting kinds, for a narrow column. */
-const WAITING_SHORT = { maintainer: 'mnt', author: 'auth', ci: 'CI', external: 'ext', nobody: '\u2014', none: '\u2014' };
-
 /** People in a list after the first ones show as "+N". */
 const MAX_PEOPLE = 4;
 
@@ -56,7 +50,7 @@ const MAX_PEOPLE = 4;
  * One person: the picture, then the login colored by permission tier (`write`, `triage` or none).
  * The user shows as an emphasized "you". `url` is a picture URL; `tag` follows the login.
  */
-export function person(login, { me, tier, url, title, cls = '', tag } = {}) {
+function person(login, { me, tier, url, title, cls = '', tag } = {}) {
   return h('span', { class: `person ${cls}${tier ? ` tier-${tier}` : ''}${login === me ? ' me' : ''}`, title: title ?? (tier ? `${login} (${tier})` : login) },
     avatar(login, url), login === me ? h('b', { class: 'you' }, 'you') : h('span', { class: 'login' }, login), tag);
 }
@@ -69,7 +63,7 @@ export function people(list, ctx, repo, extra = () => ({})) {
   const rest = list.slice(MAX_PEOPLE);
   return h('span', { class: list.length > 1 ? 'people many' : 'people' },
     list.slice(0, MAX_PEOPLE).map((l) => person(l, { me: ctx.me, tier: permTier(permOf(ctx, repo, l)), ...extra(l) })),
-    rest.length > 0 && h('span', { class: 'more', title: rest.join('\n') }, `+${rest.length}`));
+    rest.length > 0 && h('span', { class: 'more-people', title: rest.join('\n') }, `+${rest.length}`));
 }
 
 /** The author, with a tag for bots and first-time authors. */
@@ -88,6 +82,7 @@ function chip(vocab, value, cls, help) {
   const label = LABELS[vocab]?.[value] ?? value;
   const short = SHORT[vocab]?.[value];
   if (!short) return h('span', { class: `chip ${cls}-${value}`, title: help }, label);
+  // One-letter short forms get a chip of fixed width.
   return twoForm(`${cls}-${value} letter`, help ? `${label}\n${help}` : label, label, short);
 }
 
@@ -104,7 +99,7 @@ function waitingCell(row, ctx) {
   const a = row.assessment?.waiting_on;
   const body = who.length ? people(who, ctx, row.repo)
     : kind === 'author' ? people([row.author], ctx, row.repo)
-      : twoForm(`wk-${kind}`, null, LABELS.waiting[kind] ?? kind, WAITING_SHORT[kind] ?? kind);
+      : twoForm(`wk-${kind}`, null, LABELS.waiting[kind] ?? kind, SHORT.waiting[kind] ?? kind);
   return h('span', { class: `wk${mech}`, title },
     body, waitingOverridden(row) && overrideMark(a ? `${a.kind} ${(a.who ?? []).join(', ')}` : null));
 }
@@ -115,7 +110,7 @@ function waitCell(row, ctx) {
   const k = waitingKey(row, ctx);
   const urgent = k === 'me' || k === 'maintainer';
   const cls = !urgent ? 'wait-other' : d >= 30 ? 'wait-30' : d >= 14 ? 'wait-14' : '';
-  return h('span', { class: cls, title: `Since ${stamp(row.wait_since)} (${row.wait_rule ?? ''})` }, `${d}d`);
+  return h('span', { class: cls, title: `Since ${stamp(row.wait_since)} (${LABELS.waitRule[row.wait_rule] ?? row.wait_rule ?? ''})` }, `${d}d`);
 }
 
 /** A chip with a full and a short text; a narrow column shows the short one. */
@@ -126,21 +121,19 @@ function twoForm(cls, title, long, short) {
 function ciCell(row) {
   const c = row.ci ?? {};
   const title = `CI ${c.state}${c.failed ? `, ${c.failed} failed` : ''}`;
-  if (c.state === 'green') return twoForm('ci-green', title, '\u2713 green', '\u2713');
-  if (c.state === 'red') return twoForm('ci-red', title, c.failed ? `${c.failed} failed` : 'failed', `\u2715${c.failed || ''}`);
-  if (c.state === 'pending') return twoForm('ci-pending', title, 'pending', '\u2026');
-  return '';
+  const long = { green: '\u2713 green', red: c.failed ? `${c.failed} failed` : 'failed', pending: 'pending' }[c.state];
+  return long ? twoForm(`ci-${c.state}`, title, long, SHORT.ci[c.state] + (c.state === 'red' && c.failed ? c.failed : '')) : '';
 }
 
 function mergeCell(row) {
   const k = mergeKey(row);
   const files = row.conflict_files ?? [];
   const title = [valueLabel(COL.mergeable, k), ...files].join('\n');
-  const [long, short] = {
-    mergeable: ['\u2713 clean', '\u2713'], unknown: ['unknown', '?'], code: ['conflict', '\u2715'], conflict: ['conflict', '\u2715'],
-    trivial: [files.length === 1 ? files[0].split('/').pop() : `${files.length} files`, 'C'],
+  const long = {
+    mergeable: '\u2713 clean', unknown: 'unknown', code: 'conflict', conflict: 'conflict',
+    trivial: files.length === 1 ? files[0].split('/').pop() : `${files.length} files`,
   }[k];
-  return twoForm(`mrg-${k}`, title, long, short);
+  return twoForm(`mrg-${k}`, title, long, SHORT.merge[k]);
 }
 
 /** Approvers, then people who requested changes, in the people layout. */
@@ -170,6 +163,15 @@ export function labelPills(row) {
     const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.453;
     return h('span', { class: 'gh-label', style: `--lc:#${c};--lt:${light ? '#000' : '#fff'}` }, l);
   }));
+}
+
+/** The next action as inline markdown, cut at the cell edge. */
+function nextCell(row) {
+  const text = row.assessment?.next_action;
+  if (!text) return '';
+  const md = markdown(text, true);
+  md.classList.add('clip');
+  return md;
 }
 
 const ageCell = (field) => (r, ctx) => h('span', { title: stamp(r[field]) }, age(r[field], ctx.now));
@@ -209,7 +211,7 @@ export const CELLS = {
     classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)],
   impact: (r) => chip('impact', impactKey(r), 'imp', r.assessment?.serious_fix ? SERIOUS_HELP : undefined),
   effort: (r) => chip('effort', r.assessment?.review_effort, 'eff'),
-  next: (r) => clip(r.assessment?.next_action),
+  next: (r) => nextCell(r),
   area: (r, ctx) => r.areas?.length > 0 && h('span', { class: 'chips', title: r.areas.join(', ') },
     r.areas.map((a) => h('span', { class: 'chip area', style: `--h:${ctx.areaHue(a)}` }, a))),
   ci: ciCell,

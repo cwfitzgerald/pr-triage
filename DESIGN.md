@@ -73,7 +73,7 @@ The token comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
 
 Each changed file is in one class: `generated` if a `generated_paths` rule matches, else `test` if
 a `test_paths` rule matches, else `source`. The `loc` object holds additions and deletions for each
-class. The UI shows source plus test as the LOC and shows the test part in parentheses.
+class. The UI has one column for source lines and one for test lines; generated lines show in the expanded area.
 
 The `areas` of a PR are the areas with at least 10% of the changed lines in areas, largest share
 first; equal shares keep the config order. Only source files count. If the PR has no source files,
@@ -104,7 +104,7 @@ not contact.
 - Otherwise: the wait starts at the last review contact.
 
 Sync stores `wait_since` and `wait_rule` (`opened`, `ready`, `author_acted`, `contact`). Sync also
-stores `mech_waiting` (`maintainer`, `author`, `none`) for PRs with no assessment: `none` for a
+stores `mech_waiting` (`maintainer`, `author`, `none`), the state from GitHub events alone: `none` for a
 draft, `author` for `contact`, else `maintainer`. An approved ready PR is `maintainer`, because it
 needs the queue command.
 
@@ -194,6 +194,9 @@ assessment is rejected as a whole, with a message for each error. `triage schema
 Required: `repo`, `number`, `head_sha`, `depth`, `classification`, `waiting_on`, `next_action`,
 `summary`; `summary` and `next_action` are not empty. If `serious_fix` is true, `impact` is `high`.
 `head_sha` must be the head that the assessment read; submit rejects an unknown PR.
+`read_at` is optional: the `read_at` of the context that the assessment read. Submit stores it as
+`assessed_at`, so that activity between the read and the submit makes the assessment stale; with
+no `read_at`, `assessed_at` is the time of the submit.
 Submit stores an assessment of a head that is not the stored head, with a warning; that assessment
 is `code`-stale at once.
 
@@ -249,7 +252,7 @@ keeps both, so the UI can show that the LLM disagrees with an override.
 | `triage serve [--port N]` | Start the server and print the URL. |
 | `triage sync [SLUG]` | Sync one repository or all. |
 | `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, areas, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
-| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, current assessment. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
+| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, current assessment, and `read_at`, the time of the read. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/base-<branch>`, in one `git fetch` that writes no other ref. Prints the diff command for each PR. |
 | `triage submit FILE...` | Validate and store assessments. |
 | `triage schema` | Print the assessment JSON Schema. |
@@ -337,17 +340,28 @@ the author" (`author`, `who` is the PR author), drafts (`nobody`), Renovate PRs 
 A full-page table with no outer padding. The header row and the toolbar stay in place when the
 page scrolls. The table has a minimum width; on a narrow screen it scrolls to the right.
 
-- **Columns.** Pin, number, title, author, LOC (test LOC), waiting on, wait (days), assignees,
-  class, impact, review effort, next action, areas, CI, mergeable, approvals, agent disclosure,
-  stale, opened, updated. The title column takes the free width. A dropdown shows and hides columns.
+- **Columns.** Pin, number, title, author, author type, LOC, test LOC, waiting on, wait (days),
+  assignees, assigned, work left (the class), impact, review cost (the review effort), next action,
+  areas, CI, merge, approvals, agent disclosure, stale, opened, updated, state, labels, repo, closed.
+  Each column has a width; a filler column takes the free width, and a wider table scrolls to the
+  right. A dropdown shows and hides columns. Impact shows `Critical` for a PR with `serious_fix`.
+- **Compact forms.** Below a width that is set for each column, a chip column shows a short form
+  (one letter for most) and a people column shows pictures only. Two people or more always show
+  as pictures.
+- **Hover.** A cut cell or header shows in full on hover, over the cells to its right. The next
+  action shows as a wrapped card.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.
-  Filters for each discrete column. Toggles for drafts, bots, merge queue, snoozed and closed PRs; the last three are off by default.
+  A PR URL, `owner/repo#N` or `#N` matches only that PR, and finds it through filters and toggles.
+  Filters for each discrete column. Toggles for drafts, bots, the PRs of the user, merge queue,
+  snoozed and closed PRs; the last three are off by default.
 - **Views.** A named view holds sort, group, filters, search and visible columns. The column
   layout (order and widths) is global and is not part of a view; the server stores it. The current state
   is also in the URL. Built-in views: All, Waiting on me, Quick wins, Serious fixes, Long waits,
-  Waiting on author, Drafts, Mine, Needs assessment, Recently closed.
+  Waiting on author, Unowned, Drafts, Mine, Needs assessment, Recently closed. Quick wins holds
+  PRs of other authors with class `ready` or `mechanical` that wait on a maintainer, with a review
+  effort below `large` and no code change after the assessment.
 - **Row.** The number and the title link to the PR on GitHub in a new tab. A click on the rest of
   the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
   that have no column, the assessment history, and the user controls (note, overrides, snooze, pin,

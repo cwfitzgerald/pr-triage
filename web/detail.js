@@ -2,7 +2,7 @@
 
 import { h, extLink, markdown, shortDate } from './dom.js';
 import { LABELS, rowKey, valueLabel, COL, mergeKey } from './model.js';
-import { people, labelPills } from './cells.js';
+import { people, labelPills, plusMinus } from './cells.js';
 
 /** A titled section, or null if it has no content. */
 function section(title, ...body) {
@@ -16,7 +16,7 @@ function nextAction(row) {
   const a = row.assessment;
   if (!a) return h('section', { class: 'next' }, h('p', { class: 'muted' }, 'No assessment.'));
   return h('section', { class: 'next' },
-    a.next_action && h('p', { class: 'next-action' }, a.next_action),
+    a.next_action && h('p', { class: 'next-action' }, markdown(a.next_action, true)),
     a.waiting_on?.why && lead('Waiting:', a.waiting_on.why));
 }
 
@@ -55,10 +55,10 @@ function related(row, ctx) {
   return section('Related', h('ul', { class: 'related' }, list.map((rel) => {
     const key = `${row.repo}#${rel.number}`;
     const other = ctx.rowsByKey.get(key);
-    // Goes to the row if the current filters show it, else to GitHub.
+    // Goes to the row if the tool has it, else to GitHub. A modified click opens GitHub.
     const link = extLink(other?.url ?? `https://github.com/${row.repo}/pull/${rel.number}`, `#${rel.number}`);
     link.addEventListener('click', (e) => {
-      if (!ctx.isShown(key)) return;
+      if (!other || e.metaKey || e.ctrlKey || e.shiftKey) return;
       e.preventDefault();
       ctx.reveal(key);
     });
@@ -75,7 +75,7 @@ function history(row, ctx) {
   return section('History', h('ol', { class: 'history' }, loaded.assessments.map((a) => h('li', null,
     h('details', null,
       h('summary', null, [
-        shortDate(a.assessed_at), a.depth, LABELS.classification[a.classification] ?? a.classification,
+        shortDate(a.assessed_at), depth(a), LABELS.classification[a.classification] ?? a.classification,
         a.waiting_on && `waiting on ${a.waiting_on.kind}${a.waiting_on.who?.length ? ` (${a.waiting_on.who.join(', ')})` : ''}`,
         a.model, a.imported && 'imported',
       ].filter(Boolean).join(' · ')),
@@ -84,12 +84,15 @@ function history(row, ctx) {
       a.discussion && markdown(a.discussion))))));
 }
 
+/** The depth of an assessment, as `deep pass`, `light pass` or `status pass`. */
+const depth = (a) => a.depth && `${a.depth} pass`;
+
 /** Facts with no visible column. `col` names the column that already shows a fact. */
 function facts(row, ctx) {
   const a = row.assessment;
   const shown = new Set(ctx.cols());
   const logins = (xs) => (xs?.length ? people(xs, ctx, row.repo) : null);
-  const pm = (x) => (x && (x.add || x.del) ? `+${x.add ?? 0} −${x.del ?? 0}` : null);
+  const pm = (x) => (x && (x.add || x.del) ? plusMinus(x) : null);
   const files = row.conflict_files ?? [];
   const pairs = [
     ['Labels', labelPills(row), 'labels'],
@@ -104,16 +107,16 @@ function facts(row, ctx) {
     ['Base', row.base_ref],
     ['Merge', valueLabel(COL.mergeable, mergeKey(row)), 'mergeable'],
     ['Conflicts', files.length ? h('span', null, files.map((f) => h('code', { class: 'block' }, f))) : null],
-    ['Wait since', row.wait_since && `${shortDate(row.wait_since)} (${row.wait_rule ?? ''})`],
-    ['GitHub waits on', row.mech_waiting],
+    ['Wait since', row.wait_since && `${shortDate(row.wait_since)} (${LABELS.waitRule[row.wait_rule] ?? row.wait_rule ?? ''})`],
+    ['GitHub waits on', row.mech_waiting && (LABELS.waiting[row.mech_waiting] ?? row.mech_waiting)],
     ['CI', row.ci?.state && row.ci.state !== 'none' && `${row.ci.state}${row.ci.failed ? `, ${row.ci.failed} failed` : ''}`, 'ci'],
-    ['Agent', row.agent_disclosure, 'agent'],
+    ['Agent', row.agent_disclosure && (LABELS.agent[row.agent_disclosure] ?? row.agent_disclosure), 'agent'],
     ['Opened', shortDate(row.created_at), 'opened'],
     ['Activity', shortDate(row.last_human_activity_at)],
     ['Closed', shortDate(row.closed_at), 'closed'],
     ['Head', row.head_sha && h('code', { title: row.head_sha }, row.head_sha.slice(0, 10))],
     ['Stale', row.stale && row.stale !== 'fresh' && valueLabel(COL.stale, row.stale), 'stale'],
-    ['Assessed', a && [shortDate(a.assessed_at), a.depth, a.model, a.imported && 'imported'].filter(Boolean).join(' · ')],
+    ['Assessed', a && [shortDate(a.assessed_at), depth(a), a.model, a.imported && 'imported'].filter(Boolean).join(' · ')],
     ['Assessed head', a?.head_sha && a.head_sha !== row.head_sha && h('code', { title: a.head_sha }, a.head_sha.slice(0, 10))],
   ].filter(([, v, col]) => v != null && v !== '' && v !== false && !(col && shown.has(col)));
   return section('Facts', h('dl', { class: 'facts' }, pairs.map(([k, v]) => [h('dt', null, k), h('dd', null, v)])));
@@ -121,37 +124,42 @@ function facts(row, ctx) {
 
 const WAITING_KINDS = ['maintainer', 'author', 'ci', 'external', 'nobody'];
 
-/** Controls for the user state. Each control sends a `PATCH` of its own fields. */
+/**
+ * Controls for the user state. Each control sends a `PATCH` of its own fields. Text fields have a
+ * `name`, and an edit marks them `data-dirty`, so the app can keep unsaved text when it rebuilds the area.
+ */
 function controls(row, ctx) {
   const u = row.user ?? {};
   const a = row.assessment;
-  const patch = (body) => ctx.patch(row, body);
+  const patch = (body) => ctx.patch(row, body, true);
 
-  const note = h('textarea', { rows: 2, placeholder: 'Note (Ctrl+Enter saves)', value: u.note ?? '' });
-  const saveNote = () => patch({ note: note.value });
+  const note = h('textarea', { name: 'note', rows: 2, placeholder: 'Note (Ctrl+Enter saves)', 'aria-label': 'Note', value: u.note ?? '' });
+  const saveNote = () => note.value !== (u.note ?? '') && patch({ note: note.value });
   note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) saveNote(); });
+  note.addEventListener('change', saveNote);
 
   const aClass = a ? LABELS.classification[a.classification] ?? a.classification : 'none';
-  const cls = h('select', { onchange: () => patch({ override_classification: cls.value || null }) },
+  const cls = h('select', { 'aria-label': 'Work left override', onchange: () => patch({ override_classification: cls.value || null }) },
     h('option', { value: '', selected: u.override_classification == null }, `LLM: ${aClass}`),
     Object.entries(LABELS.classification).map(([v, label]) => h('option', { value: v, selected: v === u.override_classification }, label)));
 
   const ow = u.override_waiting_on;
-  const wKind = h('select', null, h('option', { value: '', selected: !ow }, `LLM: ${a?.waiting_on?.kind ?? 'none'}`),
+  const wKind = h('select', { name: 'kind', 'aria-label': 'Waiting on override' }, h('option', { value: '', selected: !ow }, `LLM: ${a?.waiting_on?.kind ?? 'none'}`),
     WAITING_KINDS.map((k) => h('option', { value: k, selected: ow?.kind === k }, k)));
-  const wWho = h('input', { type: 'text', placeholder: 'logins', value: (ow?.who ?? []).join(', ') });
-  const wWhy = h('input', { type: 'text', placeholder: 'why', value: ow?.why ?? '' });
+  const wWho = h('input', { type: 'text', name: 'who', placeholder: 'logins', 'aria-label': 'Waiting on logins', value: (ow?.who ?? []).join(', ') });
+  const wWhy = h('input', { type: 'text', name: 'why', placeholder: 'why', 'aria-label': 'Waiting reason', value: ow?.why ?? '' });
   const saveWaiting = () => patch({
     override_waiting_on: wKind.value
       ? { kind: wKind.value, who: wWho.value.split(/[\s,]+/).filter(Boolean), why: wWhy.value }
       : null,
   });
 
-  const snoozeDate = h('input', { type: 'date', value: u.snoozed_until?.slice(0, 10) ?? '' });
+  const snoozeDate = h('input', { type: 'date', name: 'snooze', 'aria-label': 'Snooze until', value: u.snoozed_until?.slice(0, 10) ?? '' });
   const check = (field, label) => h('label', null,
     h('input', { type: 'checkbox', checked: !!u[field], onchange: (e) => patch({ [field]: e.target.checked }) }), ` ${label}`);
 
-  return h('section', { class: 'controls' }, h('h3', null, 'Your state'),
+  return h('section', { class: 'controls', oninput: (e) => { e.target.dataset.dirty = ''; } },
+    h('h3', null, 'Your state ', h('span', { class: 'saved', hidden: true }, 'saved')),
     h('div', { class: 'ctl-note' }, note, h('button', { onclick: saveNote }, 'Save')),
     h('div', { class: 'ctl-grid' },
       h('span', null, 'Work left'), h('div', null, cls),
