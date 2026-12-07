@@ -187,7 +187,7 @@ test('serious fix shows as critical impact, ranked above high', () => {
   assert.deepEqual(nums(filterSort(rows, serious.state, ctx)), [2]);
 });
 
-test('short forms: a form for each value; one letter, distinct in a vocabulary, outside waiting, ci and merge', () => {
+test('short forms: a form for each value; one or two letters, distinct in a vocabulary, outside waiting, ci and merge', () => {
   for (const [vocab, short] of Object.entries(SHORT)) {
     if (['waiting', 'ci', 'merge'].includes(vocab)) {
       assert.ok(Object.keys(short).every((v) => v in LABELS[vocab]), vocab);
@@ -195,7 +195,7 @@ test('short forms: a form for each value; one letter, distinct in a vocabulary, 
     }
     const values = Object.keys(LABELS[vocab]).filter((v) => !(vocab === 'stale' && v === 'fresh'));
     assert.deepEqual(Object.keys(short).sort(), values.sort(), vocab);
-    assert.ok(Object.values(short).every((x) => x.length === 1), vocab);
+    assert.ok(Object.values(short).every((x) => x.length <= 2), vocab);
     assert.equal(new Set(Object.values(short)).size, values.length, vocab);
   }
 });

@@ -321,7 +321,7 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Sticky columns.** Pin, number and title stay at the left when the table scrolls sideways, while
   they lead the shown columns and the window is at least 900 px wide.
 - **Compact forms.** Below a width that is set for each column, a chip column shows a short form
-  (one letter for most) and a people column shows pictures only. Two people or more always show
+  (one or two letters for most) and a people column shows pictures only. Two people or more always show
   as pictures.
 - **Hover.** A cut cell or header shows in full on hover, over the cells to its right. The next
   action shows as a wrapped card.

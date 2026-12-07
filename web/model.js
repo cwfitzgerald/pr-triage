@@ -39,14 +39,16 @@ export const LABELS = {
 
 /**
  * Short forms of discrete values, for a narrow column. A vocabulary absent here has no short form.
- * The forms are one letter, except the symbols and abbreviations of `waiting`, `ci` and `merge`.
+ * The forms are two letters for work left, impact and review cost, so that no form has two meanings
+ * in neighboring columns, and one letter elsewhere, except the symbols and abbreviations of `waiting`,
+ * `ci` and `merge`.
  */
 export const SHORT = {
   classification: {
-    ready: 'R', mechanical: 'M', minor_work: 'L', major_work: 'H', needs_decision: 'D', close: 'X', status_only: 'U',
+    ready: 'Rd', mechanical: 'Me', minor_work: 'Lt', major_work: 'Hv', needs_decision: 'De', close: 'Cl', status_only: 'Un',
   },
-  impact: { critical: 'C', high: 'H', medium: 'M', low: 'L' },
-  effort: { small: 'S', medium: 'M', large: 'L' },
+  impact: { critical: 'Cr', high: 'Hi', medium: 'Md', low: 'Lo' },
+  effort: { small: 'Sm', medium: 'Md', large: 'Lg' },
   authorType: { bot: 'B', first_timer: 'N', first_pr: '1', contributor: 'C', triage: 'T', write: 'W' },
   stale: { new: 'N', code: 'C', conversation: 'A' },
   state: { open: 'O', draft: 'D', merged: 'M', closed: 'X' },

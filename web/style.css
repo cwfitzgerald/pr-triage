@@ -307,7 +307,8 @@ tr.row .people { flex-direction: row; align-items: center; gap: 5px; padding: 0 
 .short, td.compact .long { display: none; }
 td.compact .short { display: inline; }
 td.compact .chip { padding: 0 4px; }
-td.compact .chip.letter { width: 18px; padding: 0; text-align: center; }
+td.compact .chip:is(.letter1, .letter2) { width: 18px; padding: 0; text-align: center; }
+td.compact .chip.letter2 { width: 26px; }
 /* The waiting state from GitHub events, with no assessment, is weaker. */
 .wk.mech .chip { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent); }
 .wk.mech .person { opacity: 0.75; font-style: italic; }

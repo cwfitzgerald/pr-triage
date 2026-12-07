@@ -83,8 +83,8 @@ function chip(vocab, value, cls, help) {
   const label = LABELS[vocab]?.[value] ?? value;
   const short = SHORT[vocab]?.[value];
   if (!short) return h('span', { class: `chip ${cls}-${value}`, title: help }, label);
-  // One-letter short forms get a chip of fixed width.
-  return twoForm(`${cls}-${value} letter`, help ? `${label}\n${help}` : label, label, short);
+  // Short forms of one or two letters get a chip of fixed width.
+  return twoForm(`${cls}-${value} letter${short.length}`, help ? `${label}\n${help}` : label, label, short);
 }
 
 /**
