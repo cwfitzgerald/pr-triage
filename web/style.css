@@ -175,6 +175,9 @@ th {
   cursor: pointer;
   user-select: none;
 }
+/* A cut header shows in full on hover, over the headers to its right. */
+th:hover { overflow: visible; z-index: 3; }
+th:hover .label { position: relative; background: var(--bar); padding-right: 9px; }
 th.filtered { color: var(--accent); }
 th .sort { margin-left: 3px; font-size: 10px; color: var(--accent); }
 /* A quiet grip shows that a header can be dragged. */

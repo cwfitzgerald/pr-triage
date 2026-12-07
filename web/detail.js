@@ -154,7 +154,7 @@ function controls(row, ctx) {
   return h('section', { class: 'controls' }, h('h3', null, 'Your state'),
     h('div', { class: 'ctl-note' }, note, h('button', { onclick: saveNote }, 'Save')),
     h('div', { class: 'ctl-grid' },
-      h('span', null, 'Class'), h('div', null, cls),
+      h('span', null, 'Work left'), h('div', null, cls),
       h('span', null, 'Waiting'), h('div', null, wKind, wWho, wWhy, h('button', { onclick: saveWaiting }, 'Set')),
       h('span', null, 'Snooze'), h('div', null, snoozeDate,
         h('button', { onclick: () => snoozeDate.value && patch({ snoozed_until: snoozeDate.value }) }, 'Snooze'),
