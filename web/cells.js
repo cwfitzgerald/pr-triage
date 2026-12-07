@@ -40,7 +40,7 @@ const CLASS_HELP = {
   status_only: 'A draft or bot PR that the LLM did not review.',
 };
 
-const SERIOUS_HELP = 'Serious fix: undefined behavior, a panic on untrusted input, a web-reachable validation hole, '
+const SERIOUS_HELP = 'Serious fix: undefined behavior, a panic or a validation hole that web content can reach, '
   + 'or a crash or wrong output on common hardware.';
 
 /** People in a list after the first ones show as "+N". */

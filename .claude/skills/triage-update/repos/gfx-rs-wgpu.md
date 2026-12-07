@@ -21,7 +21,7 @@ Set `serious_fix` only if the PR fixes one of these:
 - A validation hole that web content can reach.
 - A crash, device loss, wrong output or unbounded leak that users hit on common hardware.
 
-A validation hole that only a native-only feature reaches (`f64`, ray queries, multiview) is one step below: `serious_fix` is false and `impact` is `high`. Say in the discussion which feature reaches it.
+The test is what web content can reach. A problem of the first three kinds that only native code reaches is one step below: `serious_fix` is false and `impact` is `high`. Native-only paths are, for example, a native-only feature (`f64`, ray queries, multiview) and a front end that takes no web input (SPIR-V, GLSL). Say in the discussion what reaches the problem.
 
 ## Project rules
 
