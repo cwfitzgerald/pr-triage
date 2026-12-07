@@ -171,6 +171,23 @@ function currentView() {
 /** The shown columns in layout order. */
 const visibleCols = () => app.layout.order.filter((id) => app.state.cols.includes(id));
 
+/** The columns that stay in place when the table scrolls sideways, while they lead the shown columns. */
+const STICKY = ['pin', 'number', 'title'];
+function stickyCols() {
+  const ids = visibleCols();
+  const n = ids.findIndex((id) => !STICKY.includes(id));
+  return ids.slice(0, n < 0 ? ids.length : n);
+}
+
+/** Sets the left offset of each sticky column from the current column widths. */
+function placeSticky() {
+  let left = 0;
+  for (const id of stickyCols()) {
+    table.style.setProperty(`--left-${id}`, `${left}px`);
+    left += parseFloat(colgroup.querySelector(`col[data-col="${id}"]`).style.width);
+  }
+}
+
 /** The least width of a column, and of a people column (one picture and the padding). */
 const MIN_WIDTH = 16, MIN_PEOPLE_WIDTH = 42;
 const minWidth = (id) => COL[id].minWidth ?? (COL[id].people ? MIN_PEOPLE_WIDTH : MIN_WIDTH);
@@ -189,6 +206,9 @@ function render() {
   renderToolbar(rows.length);
 }
 
+/** The classes of a cell of a sticky column; the last sticky column has an edge. */
+const stickClass = (sticky, id) => (!sticky.includes(id) ? '' : id === sticky.at(-1) ? ' stick stick-last' : ' stick');
+
 function renderHead() {
   const { sort, filters } = app.state;
   const ids = visibleCols();
@@ -196,11 +216,13 @@ function renderHead() {
   // filler column takes the free width, so the rows reach the right edge.
   colgroup.replaceChildren(...ids.map((id) => h('col', { 'data-col': id, style: `width:${colWidth(id)}px` })), h('col'));
   table.style.width = `${ids.reduce((sum, id) => sum + colWidth(id), 0)}px`;
+  placeSticky();
+  const sticky = stickyCols();
   thead.replaceChildren(h('tr', null, ids.map((id) => {
     const i = sort.findIndex((k) => k.col === id);
     const mark = i < 0 ? '' : (sort[i].dir < 0 ? '▼' : '▲') + (sort.length > 1 ? i + 1 : '');
     return h('th', {
-      class: `col-${id}${filters[id] ? ' filtered' : ''}`, 'data-col': id, draggable: 'true',
+      class: `col-${id}${filters[id] ? ' filtered' : ''}${stickClass(sticky, id)}`, 'data-col': id, draggable: 'true',
       title: COL[id].help ? `${COL[id].help}\n${HEAD_HINT}` : HEAD_HINT,
       'aria-sort': i === 0 ? (sort[0].dir < 0 ? 'descending' : 'ascending') : null,
       'aria-label': COL[id].label,
@@ -212,8 +234,9 @@ function renderHead() {
 function renderBody(rows, c) {
   const cols = visibleCols().map((id) => COL[id]);
   const span = cols.length + 1;
+  const sticky = stickyCols();
   const tdClass = Object.fromEntries(cols.map((col) => [col.id,
-    `col-${col.id}${col.llm ? ' llm' : ''}${colWidth(col.id) < col.compactBelow ? ' compact' : ''}`]));
+    `col-${col.id}${col.llm ? ' llm' : ''}${colWidth(col.id) < col.compactBelow ? ' compact' : ''}${stickClass(sticky, col.id)}`]));
   const out = [];
   const groups = app.state.group ? groupRows(rows, app.state.group, c) : [{ key: null, rows }];
   for (const g of groups) {
@@ -532,6 +555,7 @@ function wireColumnResize() {
       width = Math.max(minWidth(id), startW + ev.clientX - start);
       col.style.width = `${width}px`;
       table.style.width = `${tableW + width - startW}px`;
+      placeSticky();
       if (compact !== width < COL[id].compactBelow) {
         compact = !compact;
         for (const td of tbody.querySelectorAll(`td.col-${id}`)) td.classList.toggle('compact', compact);

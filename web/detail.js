@@ -102,7 +102,7 @@ function facts(row, ctx) {
     ['Decision', row.review_decision && valueLabel(COL.approvals, row.review_decision), 'approvals'],
     ['Source', pm(row.loc?.source), 'loc'],
     ['Test', pm(row.loc?.test), 'tloc'],
-    ['Generated', pm(row.loc?.generated)],
+    ['Generated', pm(row.loc?.generated), 'gloc'],
     ['Files', row.files_changed],
     ['Base', row.base_ref],
     ['Merge', valueLabel(COL.mergeable, mergeKey(row)), 'mergeable'],

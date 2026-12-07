@@ -163,13 +163,14 @@ test('merge states', () => {
   assert.deepEqual(groupRows(rs, 'mergeable', ctx).map((g) => g.key), ['code', 'trivial', 'mergeable']);
 });
 
-test('source and test LOC sort on their own', () => {
+test('source, test and generated LOC sort on their own', () => {
   const rs = [
-    row(1, { loc: { source: { add: 10, del: 0 }, test: { add: 1, del: 0 } } }),
+    row(1, { loc: { source: { add: 10, del: 0 }, test: { add: 1, del: 0 }, generated: { add: 400, del: 0 } } }),
     row(2, { loc: { source: { add: 1, del: 1 }, test: { add: 50, del: 5 } } }),
   ];
   assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'loc', dir: -1 }] }), ctx)), [1, 2]);
   assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'tloc', dir: -1 }] }), ctx)), [2, 1]);
+  assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'gloc', dir: -1 }] }), ctx)), [1, 2]);
 });
 
 test('serious fix shows as critical impact, ranked above high', () => {

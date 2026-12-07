@@ -8,15 +8,16 @@ import {
 
 const num = (n) => n ?? 0;
 
-/** `+A −D` of a `{add, del}` count, with the additions and deletions colored. */
+/** `+A −D` of a `{add, del}` count, with the additions and deletions colored; a zero count is muted. */
 export function plusMinus(x, attrs) {
-  return h('span', attrs, h('span', { class: 'add' }, `+${num(x?.add)}`), ' ', h('span', { class: 'del' }, `\u2212${num(x?.del)}`));
+  const part = (cls, sign, n) => h('span', { class: n ? cls : `${cls} zero` }, `${sign}${n}`);
+  return h('span', attrs, part('add', '+', num(x?.add)), ' ', part('del', '\u2212', num(x?.del)));
 }
 
 function locCell(row, cls) {
   const x = row.loc?.[cls];
-  if (cls === 'test' && !x?.add && !x?.del) return '';
-  return plusMinus(x, { class: `loc-${cls}`, title: locDetail(row) });
+  if (cls !== 'source' && !x?.add && !x?.del) return '';
+  return plusMinus(x, { title: locDetail(row) });
 }
 
 /** One line for each class of lines, for a tooltip. */
@@ -203,6 +204,7 @@ export const CELLS = {
   authorType: (r) => chip('authorType', authorType(r), 'at'),
   loc: (r) => locCell(r, 'source'),
   tloc: (r) => locCell(r, 'test'),
+  gloc: (r) => locCell(r, 'generated'),
   waiting: waitingCell,
   wait: waitCell,
   assignees: (r, ctx) => people(r.assignees ?? [], ctx, r.repo),

@@ -204,6 +204,7 @@ export const COLUMNS = [
   { id: 'authorType', label: 'Author type', help: 'The author: bot, new on GitHub, first PR here, contributor, or triage or write access.', compactBelow: 113, key: authorType, vocab: 'authorType', order: enumOrder('authorType'), width: 116 },
   { id: 'loc', label: 'LOC', help: 'Lines added and deleted in source files.', sort: (r) => locLines(r, 'source'), width: 100 },
   { id: 'tloc', label: 'Test LOC', help: 'Lines added and deleted in test files.', sort: (r) => locLines(r, 'test'), width: 92 },
+  { id: 'gloc', label: 'Gen LOC', help: 'Lines added and deleted in generated files, such as snapshots.', sort: (r) => locLines(r, 'generated'), width: 92 },
   { id: 'waiting', label: 'Waiting on', help: 'Who must act next.', people: true, compactBelow: 90, key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true, width: 120 },
   { id: 'wait', label: 'Wait', help: 'Days the PR has waited on the party that must act.', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1, width: 62 },
   { id: 'assignees', label: 'Assignees', help: 'The people assigned on GitHub.', people: true, compactBelow: 90, key: (r) => r.assignees ?? [], width: 110 },

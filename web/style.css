@@ -1,4 +1,12 @@
-/* Styles for the PR table. Color marks meaning: class, impact, effort, area, waiting kind, stale state, long waits, CI, merge state. */
+/*
+ * Styles for the PR table. One meaning for each color:
+ * - Red: broken, or act now (failed CI, critical impact, a long wait on a maintainer, close).
+ * - Orange: a high level, or a warning (a conflict, no owner, changed code).
+ * - Green: good to go. Purple: a decision, and write access. Teal: mechanical, and triage access.
+ * - Blue: links, the user and the notes of the user.
+ * - Gray: all other values. On a level scale the low value is plain text and the medium value is a gray chip.
+ * Line counts and PR states use the GitHub colors.
+ */
 
 :root {
   color-scheme: light dark;
@@ -166,7 +174,7 @@ td.filler { padding: 0; border-right: none; }
 th {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
   background: var(--bar);
   border-bottom: 1px solid var(--border);
   border-right: 1px solid var(--grid);
@@ -182,7 +190,7 @@ th {
   user-select: none;
 }
 /* A cut header shows in full on hover, over the headers to its right. */
-th:hover { overflow: visible; z-index: 3; }
+th:hover { overflow: visible; z-index: 4; }
 th:hover .label { position: relative; background: var(--bar); padding-right: 9px; }
 th.filtered { color: var(--accent); }
 th .sort { margin-left: 3px; font-size: 10px; color: var(--accent); }
@@ -223,11 +231,21 @@ tr.row > td.col-next:hover > .cell:not(:empty) {
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-ctl); box-shadow: var(--shadow);
 }
 tr.row > td.col-next.flip:hover > .cell { left: auto; right: -1px; }
-.col-number, .col-loc, .col-tloc, .col-wait, .col-opened, .col-updated, .col-closed { font-variant-numeric: tabular-nums; }
-td.col-number, td.col-loc, td.col-tloc, td.col-wait, td.col-opened, td.col-updated, td.col-closed { text-align: right; }
+.col-number, .col-loc, .col-tloc, .col-gloc, .col-wait, .col-opened, .col-updated, .col-closed { font-variant-numeric: tabular-nums; }
+td.col-number, td.col-loc, td.col-tloc, td.col-gloc, td.col-wait, td.col-opened, td.col-updated, td.col-closed { text-align: right; }
 .col-number a { color: var(--muted); }
 
 tr.row { cursor: pointer; }
+/* Sticky columns stay at the left when the table scrolls sideways. A narrow window has no room for them. */
+@media (min-width: 900px) {
+  .stick { position: sticky; z-index: 2; }
+  .stick.col-pin { left: var(--left-pin); }
+  .stick.col-number { left: var(--left-number); }
+  .stick.col-title { left: var(--left-title); }
+  th.stick { z-index: 5; }
+  tr.row > td.stick { background: var(--bg); }
+  .stick-last { border-right-color: var(--border); }
+}
 tr.row.alt > td { background: var(--alt); }
 tr.row:hover > td { background: var(--hover); }
 tr.row.open > td { background: var(--open); }
@@ -263,10 +281,10 @@ th.col-pin, td.col-pin { padding-left: 4px; padding-right: 4px; text-align: cent
 .clip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .add { color: color-mix(in srgb, var(--green) 85%, var(--fg2)); }
 .del { color: color-mix(in srgb, var(--red) 80%, var(--fg2)); }
-.loc-test { opacity: 0.8; }
+:is(.add, .del).zero { color: color-mix(in srgb, var(--muted) 60%, transparent); }
 .tier-write { color: var(--purple); }
 .tier-triage { color: var(--teal); }
-.first { color: var(--orange); font-size: 11px; }
+.first { color: var(--gray); font-size: 11px; }
 .you { color: var(--accent); }
 .ovr { margin-left: 3px; font-size: 11px; color: var(--accent); font-style: normal; }
 
@@ -314,18 +332,14 @@ td .chip + .chip { margin-left: 5px; }
 :is(.title-cell, .person) .chip { margin: 0; }
 .cls-ready { --c: var(--green); }
 .cls-mechanical { --c: var(--teal); }
-.cls-minor_work { --c: var(--gray); }
 .cls-major_work { --c: var(--orange); }
 .cls-needs_decision { --c: var(--purple); }
 .cls-close { --c: var(--red); }
 .cls-status_only { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent); }
 .imp-critical { --c: var(--red); }
 .imp-high { --c: var(--orange); }
-.imp-medium { --c: var(--blue); }
-.imp-low { --c: var(--gray); }
-/* Light, Low and Small share a color, as do Heavy, High and Large. */
-.eff-small { --c: var(--gray); }
-.eff-medium { --c: var(--blue); }
+/* Light, Low and Small are plain text; Heavy, High and Large share a color. */
+.cls-minor_work, .imp-low, .eff-small, .sev-low { background: none; }
 .eff-large { --c: var(--orange); }
 /* Areas and labels stay on one line and are cut at the cell edge. */
 tr.row .chips { display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -347,39 +361,27 @@ tr.row .chips { display: block; overflow: hidden; text-overflow: ellipsis; }
   background: light-dark(var(--lc), rgb(from var(--lc) r g b / 0.18));
 }
 tr.row .gh-label + .gh-label { margin-left: 4px; }
-.chip.area { --c: light-dark(hsl(var(--h) 55% 38%), hsl(var(--h) 60% 72%)); }
+/* Area colors are weak, so that no area looks like a status. */
+.chip.area { --c: light-dark(hsl(var(--h) 30% 38%), hsl(var(--h) 30% 72%)); }
 .state-merged { --c: var(--purple); }
 .state-closed { --c: var(--red); }
 .state-queued { --c: var(--teal); }
 .chip.note { --c: var(--accent); }
-.chip.snoozed { --c: var(--purple); }
-.agent-assisted { --c: var(--blue); }
-.agent-authored { --c: var(--orange); }
 .st-code { --c: var(--stale-code); }
-.at-first_timer, .at-first_pr { --c: var(--orange); }
-.at-contributor { --c: var(--blue); }
 .at-triage { --c: var(--teal); }
 .at-write { --c: var(--purple); }
 .asg-nobody, .asg-no_write { --c: var(--orange); }
-.asg-write { --c: var(--green); }
-.asg-assigned { --c: var(--blue); }
 /* Finding severity uses the impact colors. */
 .sev-high { --c: var(--orange); }
-.sev-medium { --c: var(--blue); }
-.mrg-code, .mrg-conflict { --c: var(--red); }
-
-.wk-maintainer { --c: var(--blue); }
-.wk-author { --c: var(--orange); }
-.wk-ci { --c: var(--red); }
-.wk-external { --c: var(--purple); }
+.mrg-code, .mrg-conflict { --c: var(--orange); }
 
 .wait-14 { color: var(--orange); font-weight: 600; }
 .wait-30 { color: var(--red); font-weight: 700; }
 .wait-other { color: var(--muted); }
 
-.ci-green, .mrg-mergeable { --c: var(--green); }
+/* The usual good state is plain text. */
+.ci-green, .mrg-mergeable { --c: var(--green); background: none; }
 .ci-red { --c: var(--red); }
-.mrg-trivial { --c: var(--orange); }
 
 /*
  * Expanded area: a centered reading column with a quieter side column. The inner block is as wide as

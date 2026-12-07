@@ -73,7 +73,7 @@ The token comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
 
 Each changed file is in one class: `generated` if a `generated_paths` rule matches, else `test` if
 a `test_paths` rule matches, else `source`. The `loc` object holds additions and deletions for each
-class. The UI has one column for source lines and one for test lines; generated lines show in the expanded area.
+class. The UI has one column for each class; the column of generated lines is hidden by default.
 
 The `areas` of a PR are the areas with at least 10% of the changed lines in areas, largest share
 first; equal shares keep the config order. Only source files count. If the PR has no source files,
@@ -313,11 +313,13 @@ null for a PR with none. An Assessment in a Row or in the history holds all subm
 A full-page table with no outer padding. The header row and the toolbar stay in place when the
 page scrolls. The table has a minimum width; on a narrow screen it scrolls to the right.
 
-- **Columns.** Pin, number, title, author, author type, LOC, test LOC, waiting on, wait (days),
+- **Columns.** Pin, number, title, author, author type, LOC, test LOC, generated LOC, waiting on, wait (days),
   assignees, assigned, work left (the class), impact, review cost (the review effort), next action,
   areas, CI, merge, approvals, agent disclosure, stale, opened, updated, state, labels, repo, closed.
   Each column has a width; a filler column takes the free width, and a wider table scrolls to the
   right. A dropdown shows and hides columns. Impact shows `Critical` for a PR with `serious_fix`.
+- **Sticky columns.** Pin, number and title stay at the left when the table scrolls sideways, while
+  they lead the shown columns and the window is at least 900 px wide.
 - **Compact forms.** Below a width that is set for each column, a chip column shows a short form
   (one letter for most) and a people column shows pictures only. Two people or more always show
   as pictures.
