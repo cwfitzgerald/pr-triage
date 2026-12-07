@@ -24,7 +24,7 @@ export function locDetail(row) {
 
 /** Text that is cut with an ellipsis, with the full text in the tooltip. */
 function clip(text) {
-  return text ? h('span', { class: 'clip', title: text }, text) : '';
+  return text ? h('span', { class: 'clip' }, text) : '';
 }
 
 /** A small marker that the user override differs from the assessment. */

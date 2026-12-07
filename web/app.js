@@ -197,7 +197,7 @@ function renderBody(rows, c) {
       out.push(h('tr', {
         class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
         'aria-expanded': String(open),
-      }, cols.map((col) => h('td', { class: tdClass[col.id] }, CELLS[col.id](r, c))), h('td', { class: 'filler' })));
+      }, cols.map((col) => h('td', { class: tdClass[col.id] }, col.id === 'title' ? CELLS.title(r, c) : h('span', { class: 'cell' }, CELLS[col.id](r, c)))), h('td', { class: 'filler' })));
       if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: span }, detailFor(r))));
     }
   }
@@ -594,6 +594,11 @@ function wireToolbar() {
   const scroll = $('scroll');
   new ResizeObserver(() => table.style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
   tbody.addEventListener('click', onBodyClick);
+  // The next-action card opens to the left when it does not fit to the right.
+  tbody.addEventListener('mouseover', (e) => {
+    const td = e.target.closest?.('td.col-next');
+    if (td) td.classList.toggle('flip', td.getBoundingClientRect().left + 380 > document.documentElement.clientWidth);
+  });
   // Enter on a focused row toggles its expanded area, and focus stays on the rebuilt row.
   tbody.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !e.target.matches('tr.row')) return;

@@ -202,8 +202,18 @@ td.col-title { color: var(--fg); font-size: 13.5px; }
 .title-cell { display: inline-flex; gap: 5px; align-items: center; height: 24px; max-width: 100%; vertical-align: top; }
 .title { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .title-cell .chip { flex: none; margin-top: 0; }
-td.col-title:hover { overflow: visible; }
+tr.row > td:hover { overflow: visible; }
 td.col-title:hover .title-cell { position: relative; z-index: 1; max-width: none; background: inherit; padding-right: 9px; }
+/* A cut cell shows in full on hover, over the cells to its right. */
+tr.row > td:hover > .cell { display: inline-block; position: relative; z-index: 1; height: 24px; background: inherit; padding-right: 9px; vertical-align: top; }
+/* The next action shows as a wrapped card. */
+td.col-next { position: relative; }
+tr.row > td.col-next:hover > .cell {
+  position: absolute; left: -1px; top: -1px; z-index: 3; width: 380px; height: auto; padding: 6px 9px;
+  white-space: normal; line-height: 1.45; font-size: 13px; font-style: normal; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+tr.row > td.col-next.flip:hover > .cell { left: auto; right: -1px; }
 .col-number, .col-loc, .col-tloc, .col-wait, .col-opened, .col-updated, .col-closed { font-variant-numeric: tabular-nums; }
 td.col-number, td.col-loc, td.col-tloc, td.col-wait, td.col-opened, td.col-updated, td.col-closed { text-align: right; }
 .col-number a { color: var(--muted); }
