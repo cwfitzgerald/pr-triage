@@ -12,7 +12,12 @@ If a PR does not fit the guidance, use judgment and say why in the discussion.
 
 `uv run triage context SLUG N...` prints, for each PR: the facts, the description, the
 conversation with inline threads, the failed checks, the note of the maintainer, and the current
-assessment if there is one. Read the repository guidance file for the rules of the project.
+assessment if there is one. The output is large: ask for two to four PRs at a time, write the
+output to a file under `var/`, and read the file. Read the repository guidance file for the rules
+of the project.
+
+The context can cut a long comment and a long list of failed checks; it says where. Do not treat a
+cut text as complete.
 
 For code, `triage fetch` put the PR heads in the checkout as `refs/triage/pr-N`, and the base
 branches as `refs/triage/base-<branch>`. Your brief gives the path of the checkout. The base branch
@@ -21,13 +26,18 @@ of a PR is `base_ref` in the context. Do not check out a branch:
 - Diff: `git -C <checkout> diff refs/triage/base-<branch>...refs/triage/pr-N` (three dots)
 - File at the head: `git -C <checkout> show refs/triage/pr-N:<path>`
 - Search the head: `git -C <checkout> grep <pattern> refs/triage/pr-N -- <path>`
+- Conflicting files: `git -C <checkout> merge-tree --write-tree --name-only refs/triage/base-<branch> refs/triage/pr-N`
+
+The working tree of the checkout is the private work of the maintainer and can differ from the
+project. Read project files (the PR template, contribution rules) from `refs/triage/base-<branch>`,
+not from the working tree.
 
 ## Depth
 
 - **`deep`**: a code review. Read the full diff and the code around it. Read the conversation. Report findings with file and line.
 - **`light`**: read the conversation, and read the diff well enough to say what the PR does, how much work is left and who must act. No line findings. If you see a serious problem, report it as a finding and say in the discussion that the pass was light.
-- **`status`**: for drafts and bot PRs. Read the facts and the conversation. Do not read the code. The class is `status_only`, unless the PR must be closed or the repository guidance gives a different class for bot PRs.
-- **`conversation_only`**: the code did not change after the current assessment. Copy `depth`, `summary`, `findings`, `impact`, `review_effort` and `related` from the current assessment. Remove a finding only if the conversation shows that it was answered. Write the other fields again.
+- **`status`**: for drafts and bot PRs. Read the facts and the conversation. Do not read the code. The class is `status_only`, unless the PR must be closed (for example, its author says that it is not for merge) or the repository guidance gives a different class for bot PRs. `impact` can come from the description. `serious_fix` stays false, unless a linked issue confirms the problem.
+- **`conversation_only`**: the code did not change after the current assessment. Copy `depth`, `summary`, `findings`, `impact`, `review_effort` and `related` from the current assessment; the copied `depth` applies, not the tier in your brief. Remove a finding only if the conversation shows that it was answered. Fill `impact` or `review_effort` if the current assessment has none. Add to `related` what the conversation shows. Write the other fields again.
 
 ## Fields
 
@@ -56,6 +66,8 @@ The party that must act next for the PR to move.
 - `author`: changes, a rebase, or an answer.
 - `ci`: checks are running, and nothing else is necessary.
 - `external`: a different PR, an upstream release, or a party outside the project. Name it in `why`.
+
+`who` is for `maintainer`. Leave it empty for the other kinds.
 - `nobody`: a draft that the author works on.
 
 `why` is one short sentence. If the author acted on all review comments, the PR waits on the
@@ -113,6 +125,7 @@ Problems in the code of the PR.
 - `high`: the PR must not merge with this. `medium`: must be fixed or answered before merge. `low`: optional.
 - Give `path` and `line` at the PR head. One problem for each finding.
 - Do not report style that the linters of the project check, and do not repeat a point that a reviewer made and the author fixed.
+- A missing required step of the project (a changelog entry, a filled template) is a `medium` finding. If only such steps are left, the class is `mechanical`.
 
 ### `related`
 
@@ -122,7 +135,7 @@ Other PRs that the maintainer must know about when he handles this one: `duplica
 ## Output
 
 Write one JSON file that holds an array with one object for each PR. `uv run triage schema` prints
-the schema. `head_sha` is the `head_sha` from the context that you read. `model` is `opus`, `sonnet` or `haiku`; use `other` for a different model.
+the schema. `head_sha` is the `head_sha` in the facts of the context that you read, also when the current assessment has none. `model` is `opus`, `sonnet` or `haiku`; use `other` for a different model.
 
 Store it with `uv run triage submit FILE`. If submit rejects the file, correct it and submit again.
 

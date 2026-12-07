@@ -27,11 +27,12 @@ impact, review effort, next action, summary, discussion, findings and related PR
    PRs, use those; a request for a deep pass on a PR sets its tier to `deep`. `uv run triage worklist --all`
    also lists the fresh PRs, for the head and tier of a PR that the user named.
 3. **Fetch code.** `uv run triage fetch SLUG N...` once, for all `deep` and `light` PRs that are not `conversation_only`.
-4. **Make groups.** See "Groups" below. If the work is three PRs or fewer, do it yourself with `assessing.md` and skip step 5.
-5. **Run the subagents.** Start all groups in one message so that they run in parallel. Give each the brief below.
-6. **Cross-check.** See "Cross-check" below.
-7. **Confirm.** `uv run triage worklist` must be empty, except for PRs that changed during the pass.
-8. **Report.** See "Report" below.
+4. **Check the base branch.** Read the state of CI on the default branch once (for example `gh run list -R SLUG --branch BRANCH --limit 10`), and note the jobs that fail there. Give this to each subagent, so that it does not blame a PR for an infrastructure failure.
+5. **Make groups.** See "Groups" below. If the work is three PRs or fewer, do it yourself with `assessing.md` and skip step 6.
+6. **Run the subagents.** Start all groups in one message so that they run in parallel. Give each the brief below.
+7. **Cross-check.** See "Cross-check" below.
+8. **Confirm.** `uv run triage worklist` must be empty, except for PRs that changed during the pass.
+9. **Report.** See "Report" below.
 
 ## Groups
 
@@ -45,7 +46,7 @@ the last ones get less care. Use judgment; these are starting points.
 - `status` and `conversation_only`: up to about 25 PRs. Area does not matter for these.
 
 Model for each tier: `deep` uses the strongest review model (opus), `light` uses the mid model
-(sonnet), `status` and `conversation_only` use the cheap model (haiku). If you are in doubt between
+(sonnet), `conversation_only` uses the mid model, because the class often changes with the conversation, and `status` uses the cheap model (haiku). If you are in doubt between
 two tiers for a group, use the higher one.
 
 ## Subagent brief
@@ -55,6 +56,7 @@ Give each subagent:
 - The absolute paths of `assessing.md` and of the repository guidance file (`repos/<guidance>` from `triage.toml`), with the instruction to read both first.
 - The repository slug and its PR numbers, with the tier, the stale reason and `conversation_only` of each.
 - The absolute path of the checkout from `triage.toml`, for groups that read code.
+- The jobs that fail on the base branch.
 - An output path: `var/assessments/<date>-<group>.json`.
 - The instruction to get its input with `uv run triage context SLUG N...`, to store its result with `uv run triage submit FILE`, and to correct the file until submit accepts it.
 - The reply format: one line for each PR (`#N: previous class -> class; serious fix yes/no; waiting on; next action`), then any observation that concerns more than one PR or something outside the PRs (a CI infrastructure failure, a duplicate, a landing order). The previous class is the class of the current assessment in the context, or `none`.
