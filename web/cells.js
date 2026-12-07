@@ -3,7 +3,7 @@
 import { h, extLink, age, stamp, avatar, safeUrl } from './dom.js';
 import {
   LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, mergeKey,
-  valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed,
+  valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed, SHORT, impactKey,
 } from './model.js';
 
 const num = (n) => n ?? 0;
@@ -43,28 +43,31 @@ const CLASS_HELP = {
   status_only: 'A draft or bot PR that the LLM did not review.',
 };
 
+const SERIOUS_HELP = 'Serious fix: undefined behavior, a panic on untrusted input, a web-reachable validation hole, '
+  + 'or a crash or wrong output on common hardware.';
+
 /** Short names of the waiting kinds, for a narrow column. */
 const WAITING_SHORT = { maintainer: 'mnt', author: 'auth', ci: 'CI', external: 'ext', nobody: '\u2014', none: '\u2014' };
 
-/** People in a cell after the first ones show as "+N". */
-const MAX_PEOPLE = 3;
+/** People in a list after the first ones show as "+N". */
+const MAX_PEOPLE = 4;
 
 /**
  * One person: the picture, then the login colored by permission tier (`write`, `triage` or none).
  * The user shows as an emphasized "you". `url` is a picture URL; `tag` follows the login.
  */
 export function person(login, { me, tier, url, title, cls = '', tag } = {}) {
-  return h('span', { class: `person ${cls}${tier ? ` tier-${tier}` : ''}`, title: title ?? (tier ? `${login} (${tier})` : login) },
+  return h('span', { class: `person ${cls}${tier ? ` tier-${tier}` : ''}${login === me ? ' me' : ''}`, title: title ?? (tier ? `${login} (${tier})` : login) },
     avatar(login, url), login === me ? h('b', { class: 'you' }, 'you') : h('span', { class: 'login' }, login), tag);
 }
 
 /**
- * People of a repo, one per line, at most `MAX_PEOPLE`; the rest show as "+N" with the logins in
- * the tooltip. `extra(login)` gives more `person` options.
+ * People of a repo, at most `MAX_PEOPLE`; the rest show as "+N" with the logins in the tooltip.
+ * In a table row, two people or more show as pictures only. `extra(login)` gives more `person` options.
  */
 export function people(list, ctx, repo, extra = () => ({})) {
   const rest = list.slice(MAX_PEOPLE);
-  return h('span', { class: 'people' },
+  return h('span', { class: list.length > 1 ? 'people many' : 'people' },
     list.slice(0, MAX_PEOPLE).map((l) => person(l, { me: ctx.me, tier: permTier(permOf(ctx, repo, l)), ...extra(l) })),
     rest.length > 0 && h('span', { class: 'more', title: rest.join('\n') }, `+${rest.length}`));
 }
@@ -79,8 +82,13 @@ function authorCell(row, ctx) {
   });
 }
 
-function chip(vocab, value, cls, title) {
-  return value == null || value === '' ? '' : h('span', { class: `chip ${cls}-${value}`, title }, LABELS[vocab]?.[value] ?? value);
+/** A chip of a discrete value. A value with a short form shows it in a narrow column. `help` is the tooltip, after the name. */
+function chip(vocab, value, cls, help) {
+  if (value == null || value === '') return '';
+  const label = LABELS[vocab]?.[value] ?? value;
+  const short = SHORT[vocab]?.[value];
+  if (!short) return h('span', { class: `chip ${cls}-${value}`, title: help }, label);
+  return twoForm(`${cls}-${value} letter`, help ? `${label}\n${help}` : label, label, short);
 }
 
 /**
@@ -144,6 +152,26 @@ function approvalsCell(row, ctx) {
     : { cls: 'changes', title: `${l} requested changes` }));
 }
 
+/** GitHub label colors: 6 hex digits, no `#`. */
+const HEX6 = /^[0-9a-f]{6}$/i;
+
+/**
+ * The labels as GitHub-style pills in the label colors. `--lc` is the color and `--lt` the text
+ * color for a filled pill (black or white by luminance); the CSS makes the dark theme tint.
+ */
+export function labelPills(row) {
+  const labels = row.labels ?? [];
+  if (!labels.length) return '';
+  return h('span', { class: 'chips', title: labels.join(', ') }, labels.map((l) => {
+    const c = row.label_colors?.[l];
+    if (!HEX6.test(c ?? '')) return h('span', { class: 'gh-label' }, l);
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16));
+    // GitHub's perceived lightness and threshold.
+    const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.453;
+    return h('span', { class: 'gh-label', style: `--lc:#${c};--lt:${light ? '#000' : '#fff'}` }, l);
+  }));
+}
+
 const ageCell = (field) => (r, ctx) => h('span', { title: stamp(r[field]) }, age(r[field], ctx.now));
 
 const STALE_HELP = {
@@ -179,11 +207,11 @@ export const CELLS = {
   assigned: (r, ctx) => chip('assigned', assignedKey(r, ctx), 'asg'),
   class: (r) => [chip('classification', effClass(r), 'cls', CLASS_HELP[effClass(r)]),
     classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)],
-  impact: (r) => [chip('impact', r.assessment?.impact, 'imp'),
-    r.assessment?.serious_fix && h('span', { class: 'chip fix', title: 'Serious fix' }, 'fix')],
+  impact: (r) => chip('impact', impactKey(r), 'imp', r.assessment?.serious_fix ? SERIOUS_HELP : undefined),
   effort: (r) => chip('effort', r.assessment?.review_effort, 'eff'),
   next: (r) => clip(r.assessment?.next_action),
-  area: (r, ctx) => (r.areas ?? []).map((a) => h('span', { class: 'chip area', style: `--h:${ctx.areaHue(a)}` }, a)),
+  area: (r, ctx) => r.areas?.length > 0 && h('span', { class: 'chips', title: r.areas.join(', ') },
+    r.areas.map((a) => h('span', { class: 'chip area', style: `--h:${ctx.areaHue(a)}` }, a))),
   ci: ciCell,
   mergeable: mergeCell,
   approvals: approvalsCell,
@@ -192,8 +220,7 @@ export const CELLS = {
   opened: ageCell('created_at'),
   updated: ageCell('updated_at'),
   state: (r) => chip('state', rowState(r), 'state'),
-  serious: (r) => (r.assessment?.serious_fix ? 'yes' : ''),
-  labels: (r) => clip((r.labels ?? []).join(', ')),
+  labels: labelPills,
   repo: (r) => r.repo,
   closed: ageCell('closed_at'),
 };

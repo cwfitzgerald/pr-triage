@@ -2,7 +2,7 @@
 
 import { h, extLink, markdown, shortDate } from './dom.js';
 import { LABELS, rowKey, valueLabel, COL, mergeKey } from './model.js';
-import { people } from './cells.js';
+import { people, labelPills } from './cells.js';
 
 /** A titled section, or null if it has no content. */
 function section(title, ...body) {
@@ -92,7 +92,7 @@ function facts(row, ctx) {
   const pm = (x) => (x && (x.add || x.del) ? `+${x.add ?? 0} −${x.del ?? 0}` : null);
   const files = row.conflict_files ?? [];
   const pairs = [
-    ['Labels', row.labels?.join(', '), 'labels'],
+    ['Labels', labelPills(row), 'labels'],
     ['Requested', logins(row.review_requests)],
     ['Approved', logins((row.approvals ?? []).map((x) => x.login)), 'approvals'],
     ['Changes req.', logins(row.changes_requested), 'approvals'],

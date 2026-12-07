@@ -157,8 +157,9 @@ function render() {
 function renderHead() {
   const { sort, filters } = app.state;
   const ids = visibleCols();
-  // The table is as wide as its columns; a wider table scrolls to the right.
-  colgroup.replaceChildren(...ids.map((id) => h('col', { 'data-col': id, style: `width:${colWidth(id)}px` })));
+  // The table is as wide as its columns; a wider table scrolls to the right. In a wider window the
+  // filler column takes the free width, so the rows reach the right edge.
+  colgroup.replaceChildren(...ids.map((id) => h('col', { 'data-col': id, style: `width:${colWidth(id)}px` })), h('col'));
   table.style.width = `${ids.reduce((sum, id) => sum + colWidth(id), 0)}px`;
   thead.replaceChildren(h('tr', null, ids.map((id) => {
     const i = sort.findIndex((k) => k.col === id);
@@ -170,11 +171,12 @@ function renderHead() {
       'aria-label': COL[id].label,
     }, h('span', { class: 'label' }, COL[id].head ?? COL[id].label, mark && h('span', { class: 'sort' }, mark)),
     h('span', { class: 'resizer', title: 'Drag to resize. Double-click to fit.' }));
-  })));
+  }), h('th', { class: 'filler' })));
 }
 
 function renderBody(rows, c) {
   const cols = visibleCols().map((id) => COL[id]);
+  const span = cols.length + 1;
   const tdClass = Object.fromEntries(cols.map((col) => [col.id,
     `col-${col.id}${col.llm ? ' llm' : ''}${colWidth(col.id) < col.compactBelow ? ' compact' : ''}`]));
   const out = [];
@@ -184,7 +186,7 @@ function renderBody(rows, c) {
       const id = `${app.state.group}=${g.key}`;
       const closed = app.collapsed.has(id);
       out.push(h('tr', { class: 'group', 'data-group': id },
-        h('td', { colspan: cols.length },
+        h('td', { colspan: span },
           h('span', { class: 'caret' }, closed ? '▸' : '▾'), ` ${g.label} `,
           h('span', { class: 'muted' }, String(g.rows.length)))));
       if (closed) continue;
@@ -195,11 +197,11 @@ function renderBody(rows, c) {
       out.push(h('tr', {
         class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
         'aria-expanded': String(open),
-      }, cols.map((col) => h('td', { class: tdClass[col.id] }, CELLS[col.id](r, c)))));
-      if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: cols.length }, detailFor(r))));
+      }, cols.map((col) => h('td', { class: tdClass[col.id] }, CELLS[col.id](r, c))), h('td', { class: 'filler' })));
+      if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: span }, detailFor(r))));
     }
   }
-  if (!out.length) out.push(h('tr', null, h('td', { colspan: cols.length, class: 'muted' }, 'No PRs match.')));
+  if (!out.length) out.push(h('tr', null, h('td', { colspan: span, class: 'muted' }, 'No PRs match.')));
   tbody.replaceChildren(...out);
   // A clamped discussion that fits needs no clamp. This needs layout, so it runs after insertion.
   for (const more of tbody.querySelectorAll('button.more:not([data-checked])')) {
@@ -394,7 +396,7 @@ const toggleBoxes = new Map();
 let resizing = false;
 
 function onHeaderClick(e) {
-  const th = e.target.closest('th');
+  const th = e.target.closest('th[data-col]');
   if (!th || resizing || e.target.closest('.resizer')) return;
   const id = th.dataset.col;
   const sort = app.state.sort;
@@ -415,7 +417,7 @@ function wireColumnDrag() {
   const clear = () => thead.querySelectorAll('.drop-left, .drop-right').forEach((th) => th.classList.remove('drop-left', 'drop-right'));
   /** The target column and side under the pointer, or null if the drop would change nothing. */
   const dropAt = (e) => {
-    const th = e.target.closest('th');
+    const th = e.target.closest('th[data-col]');
     if (!dragged || !th) return null;
     const r = th.getBoundingClientRect();
     const side = e.clientX < r.left + r.width / 2 ? 'left' : 'right';
@@ -460,12 +462,17 @@ function wireColumnResize() {
     const col = colgroup.querySelector(`col[data-col="${id}"]`);
     const start = e.clientX, startW = colWidth(id), tableW = parseFloat(table.style.width);
     let width = startW;
+    let compact = startW < COL[id].compactBelow;
     handle.setPointerCapture(e.pointerId);
     const move = (ev) => {
       // The table grows with the column, so the other columns keep their widths.
       width = Math.max(COL[id].people ? MIN_PEOPLE_WIDTH : MIN_WIDTH, startW + ev.clientX - start);
       col.style.width = `${width}px`;
       table.style.width = `${tableW + width - startW}px`;
+      if (compact !== width < COL[id].compactBelow) {
+        compact = !compact;
+        for (const td of tbody.querySelectorAll(`td.col-${id}`)) td.classList.toggle('compact', compact);
+      }
     };
     const up = () => {
       handle.removeEventListener('pointermove', move);
@@ -583,6 +590,9 @@ function wireToolbar() {
     document.documentElement.dataset.theme = theme.value;
     localStorage.setItem('pr-triage.theme', theme.value);
   });
+  // The expanded area is as wide as the visible part of the table, so it can center in it.
+  const scroll = $('scroll');
+  new ResizeObserver(() => table.style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
   tbody.addEventListener('click', onBodyClick);
   // Enter on a focused row toggles its expanded area, and focus stays on the rebuilt row.
   tbody.addEventListener('keydown', (e) => {

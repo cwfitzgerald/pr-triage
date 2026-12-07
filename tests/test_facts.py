@@ -154,7 +154,7 @@ def test_areas_count_source_then_test_then_all(repo):
 
 
 def test_merge_queue_label(repo):
-    queued = node(labels={"nodes": [{"name": "queue: queued"}]})
+    queued = node(labels={"nodes": [{"name": "queue: queued", "color": "0e8a16"}]})
     assert facts.build(repo, queued)["merge_queue"] is False
     repo.queue_label = "queue: queued"
     assert facts.build(repo, queued)["merge_queue"] is True

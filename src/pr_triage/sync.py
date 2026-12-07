@@ -43,7 +43,7 @@ id number title url state isDraft createdAt updatedAt closedAt
 author {{ login __typename avatarUrl }}
 authorAssociation
 headRefOid baseRefName baseRef {{ target {{ oid }} }} body mergeable reviewDecision changedFiles
-labels(first: 50) {{ nodes {{ name }} }}
+labels(first: 50) {{ nodes {{ name color }} }}
 assignees(first: 20) {{ nodes {{ login }} }}
 reviewRequests(first: 20) {{
   nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ slug }} }} }}

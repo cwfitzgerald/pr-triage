@@ -144,12 +144,18 @@ details.menu[open] > summary { border-color: var(--muted); }
 
 #scroll { flex: 1; overflow: auto; }
 
-/* Fixed layout: the widths come from the `col` elements, and the table width is their sum. Both come from the layout. */
+/*
+ * Fixed layout: the widths come from the `col` elements, and the table width is their sum. Both come
+ * from the layout. In a wider window the last, filler column takes the free width.
+ */
 table {
   border-collapse: separate;
   border-spacing: 0;
   table-layout: fixed;
+  min-width: 100%;
 }
+th.filler { cursor: default; border-right: none; }
+td.filler { padding: 0; border-right: none; }
 
 th {
   position: sticky;
@@ -188,12 +194,14 @@ td {
   vertical-align: top;
   color: var(--fg2);
   font-size: 12.5px;
+  /* All cell content fits in one 20px line, so every row has the same height in every column form. */
+  line-height: 20px;
 }
 td.col-title { color: var(--fg); font-size: 13.5px; }
 /* A long title is cut. On hover it shows in full, over the cells to its right. */
-.title-cell { display: inline-flex; gap: 5px; align-items: baseline; max-width: 100%; vertical-align: top; }
+.title-cell { display: inline-flex; gap: 5px; align-items: center; height: 20px; max-width: 100%; vertical-align: top; }
 .title { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.title-cell .chip { flex: none; }
+.title-cell .chip { flex: none; margin-top: 0; }
 td.col-title:hover { overflow: visible; }
 td.col-title:hover .title-cell { position: relative; z-index: 1; max-width: none; background: inherit; padding-right: 9px; }
 .col-number, .col-loc, .col-tloc, .col-wait, .col-opened, .col-updated, .col-closed { font-variant-numeric: tabular-nums; }
@@ -239,8 +247,10 @@ th.col-pin, td.col-pin { padding-left: 4px; padding-right: 4px; text-align: cent
 .you { color: var(--accent); }
 .ovr { margin-left: 3px; font-size: 11px; color: var(--accent); font-style: normal; }
 
-/* People: a picture then the login, one person per line. */
+/* People: a picture then the login. In the expanded area, one person per line. */
 .people { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; max-width: 100%; vertical-align: top; }
+tr.row :is(.people, .person) { height: 20px; vertical-align: top; }
+tr.row .people { flex-direction: row; align-items: center; overflow: hidden; }
 .person { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; white-space: nowrap; }
 .person .login { overflow: hidden; text-overflow: ellipsis; }
 .person .tag { padding: 0 5px; font-size: 10.5px; line-height: 15px; }
@@ -249,13 +259,14 @@ th.col-pin, td.col-pin { padding-left: 4px; padding-right: 4px; text-align: cent
 .person.weak .av { opacity: 0.45; }
 .person.changes .av { box-shadow: 0 0 0 2px var(--red); }
 .more { color: var(--muted); font-size: 11.5px; }
-/* A narrow column shows its compact form: people as pictures only, chips with short text. */
-td.compact .people { flex-direction: row; gap: 3px; overflow: hidden; }
-td.compact .person { gap: 0; }
-td.compact .person > :not(.av) { display: none; }
+/* Two people or more, or a narrow column, show pictures only; a narrow column also shows chips with short text. */
+:is(tr.row .people.many, td.compact) .person { gap: 0; }
+:is(tr.row .people.many, td.compact) .person > :not(.av) { display: none; }
+:is(tr.row .people.many, td.compact) .person.me .av { box-shadow: 0 0 0 2px var(--accent); }
 .short, td.compact .long { display: none; }
 td.compact .short { display: inline; }
 td.compact .chip { padding: 0 4px; }
+td.compact .chip.letter { width: 18px; padding: 0; text-align: center; }
 /* The waiting state from GitHub events, with no assessment, is weaker. */
 .wk.mech .chip { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent); }
 .wk.mech .person { opacity: 0.75; font-style: italic; }
@@ -269,7 +280,9 @@ td.compact .chip { padding: 0 4px; }
   font-size: 11.5px;
   font-style: normal;
   font-weight: 500;
-  line-height: 17px;
+  line-height: 18px;
+  vertical-align: top;
+  margin-top: 1px;
   white-space: nowrap;
   color: var(--c);
   background: color-mix(in srgb, var(--c) 14%, transparent);
@@ -282,13 +295,34 @@ td .chip + .chip, .title + .chip { margin-left: 5px; }
 .cls-needs_decision { --c: var(--purple); }
 .cls-close { --c: var(--red); }
 .cls-status_only { --c: var(--gray); }
-.imp-high { --c: var(--red); }
-.imp-medium { --c: var(--orange); }
+.imp-critical { --c: var(--red); }
+.imp-high { --c: var(--orange); }
+.imp-medium { --c: var(--blue); }
 .imp-low { --c: var(--gray); }
 .eff-small { --c: var(--green); }
 .eff-medium { --c: var(--blue); }
 .eff-large { --c: var(--orange); }
-.chip.fix { --c: var(--red); }
+/* Areas and labels stay on one line and are cut at the cell edge. */
+tr.row .chips { display: block; overflow: hidden; text-overflow: ellipsis; }
+.facts .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.facts .chips > * { margin: 0; }
+/* GitHub labels: a pill filled with the label color; in the dark theme a tint with lighter text and border. */
+.gh-label {
+  --lc: #8b949e;
+  --lt: #000;
+  display: inline-block;
+  padding: 0 7px;
+  border: 1px solid light-dark(transparent, hsl(from var(--lc) h s max(l, 70) / 0.3));
+  border-radius: 2em;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  vertical-align: top;
+  margin-top: 1px;
+  color: light-dark(var(--lt), hsl(from var(--lc) h s max(l, 70)));
+  background: light-dark(var(--lc), rgb(from var(--lc) r g b / 0.18));
+}
+.gh-label + .gh-label { margin-left: 4px; }
 .chip.area { --c: light-dark(hsl(var(--h) 55% 38%), hsl(var(--h) 60% 72%)); }
 .state-draft { --c: var(--gray); }
 .state-merged { --c: var(--purple); }
@@ -331,7 +365,8 @@ td .chip + .chip, .title + .chip { margin-left: 5px; }
 
 /*
  * Expanded area: a centered reading column with a quieter side column. The inner block is as wide as
- * the window and sticks to its left edge, so it stays centered while the table scrolls sideways.
+ * the visible part of the table and sticks to its left edge, so it stays centered while the table
+ * scrolls sideways. The filler column makes the table at least as wide as that.
  * Spacing uses steps of 4, 8, 12 and 16 px.
  */
 
@@ -347,8 +382,7 @@ tr.detail > td {
 .detail-body {
   position: sticky;
   left: 0;
-  width: calc(100vw - 16px);
-  max-width: 100%;
+  width: var(--view-width, 100%); /* Set by app.js: the inner width of `#scroll`, without the scroll bar. */
   padding: 0 16px;
   display: grid;
   grid-template-columns: minmax(0, 72ch) minmax(14rem, 22rem);

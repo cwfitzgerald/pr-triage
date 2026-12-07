@@ -304,6 +304,7 @@ def build(repo: Repo, node: dict) -> dict:
         "head_sha": node["headRefOid"],
         "base_ref": node["baseRefName"],
         "labels": labels,
+        "label_colors": {n["name"]: n["color"] for n in node["labels"]["nodes"]},
         "areas": areas(repo, files),
         "assignees": [n["login"] for n in node["assignees"]["nodes"]],
         "review_requests": [

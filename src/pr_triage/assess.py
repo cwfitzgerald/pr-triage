@@ -9,13 +9,13 @@ import jsonschema
 from . import db
 
 CLASSIFICATIONS = {
-    "ready": "Ready to land",
-    "mechanical": "Mechanical fix",
-    "minor_work": "A bit of work",
-    "major_work": "A lot of work",
-    "needs_decision": "Needs decision",
+    "ready": "Ready",
+    "mechanical": "Mechanical",
+    "minor_work": "Light",
+    "major_work": "Heavy",
+    "needs_decision": "Decide",
     "close": "Close",
-    "status_only": "Not reviewed",
+    "status_only": "Unreviewed",
 }
 
 WAITING_ON = {

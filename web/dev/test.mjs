@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
-  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef,
+  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -166,6 +166,38 @@ test('source and test LOC sort on their own', () => {
   ];
   assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'loc', dir: -1 }] }), ctx)), [1, 2]);
   assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'tloc', dir: -1 }] }), ctx)), [2, 1]);
+});
+
+test('serious fix shows as critical impact, ranked above high', () => {
+  const rows = [
+    row(1, { assessment: asm({ impact: 'high' }) }),
+    row(2, { assessment: asm({ impact: 'high', serious_fix: true }) }),
+    row(3, { assessment: asm({ impact: 'low' }) }),
+    row(4),
+  ];
+  assert.deepEqual(rows.map(impactKey), ['high', 'critical', 'low', '']);
+  assert.deepEqual(nums(filterSort(rows, makeState({ sort: [{ col: 'impact', dir: 1 }] }), ctx)), [2, 1, 3, 4]);
+  assert.deepEqual(groupRows(rows, 'impact', ctx).map((g) => g.key), ['critical', 'high', 'low', '']);
+  const serious = builtinViews('me').find((v) => v.name === 'Serious fixes');
+  assert.deepEqual(nums(filterSort(rows, serious.state, ctx)), [2]);
+});
+
+test('short forms: one letter, a form for each value, distinct in a vocabulary', () => {
+  for (const [vocab, short] of Object.entries(SHORT)) {
+    const values = Object.keys(LABELS[vocab]).filter((v) => !(vocab === 'stale' && v === 'fresh'));
+    assert.deepEqual(Object.keys(short).sort(), values.sort(), vocab);
+    assert.ok(Object.values(short).every((x) => x.length === 1), vocab);
+    assert.equal(new Set(Object.values(short)).size, values.length, vocab);
+  }
+});
+
+test('an old view with a serious-fix filter or column decodes cleanly', () => {
+  const s = decodeState('f.serious=yes&cols=pin,title,serious&group=serious&sort=serious');
+  assert.deepEqual(s.filters, { impact: ['critical'] });
+  assert.deepEqual(s.cols, ['pin', 'title']);
+  assert.equal(s.group, null);
+  assert.deepEqual(s.sort, []);
+  assert.deepEqual(makeState({ filters: { serious: ['yes'], impact: ['low'] } }).filters, { impact: ['low'] });
 });
 
 test('sameState ignores filter value order', () => {

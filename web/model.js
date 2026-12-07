@@ -9,16 +9,16 @@ const DAY_MS = 86400000;
 /** Display labels for discrete values, by vocabulary. */
 export const LABELS = {
   classification: {
-    ready: 'Ready to land', mechanical: 'Mechanical fix', minor_work: 'A bit of work',
-    major_work: 'A lot of work', needs_decision: 'Needs decision', close: 'Close', status_only: 'Not reviewed',
+    ready: 'Ready', mechanical: 'Mechanical', minor_work: 'Light', major_work: 'Heavy', needs_decision: 'Decide',
+    close: 'Close', status_only: 'Unreviewed',
   },
   waiting: {
     me: 'you', maintainer: 'maintainer', author: 'author', ci: 'CI', external: 'external',
     nobody: 'nobody', none: 'none',
   },
   wait: { '30+': '30d or more', '14-29': '14 to 29d', '7-13': '7 to 13d', '0-6': 'under 7d', none: 'no wait' },
-  impact: { high: 'high', medium: 'medium', low: 'low' },
-  effort: { small: 'small', medium: 'medium', large: 'large' },
+  impact: { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' },
+  effort: { small: 'Small', medium: 'Medium', large: 'Large' },
   stale: { new: 'new', code: 'code changed', conversation: 'new activity', fresh: 'fresh' },
   ci: { red: 'red', pending: 'pending', green: 'green', none: 'none' },
   merge: { code: 'code conflict', conflict: 'conflict', trivial: 'trivial conflict', unknown: 'unknown', mergeable: 'mergeable' },
@@ -33,7 +33,18 @@ export const LABELS = {
     triage: 'triage', write: 'write',
   },
   assigned: { nobody: 'nobody', no_write: 'no write access', write: 'write', assigned: 'assigned' },
-  serious: { yes: 'serious fix' },
+};
+
+/** One-letter forms of discrete values, for a narrow column. A vocabulary absent here has no short form. */
+export const SHORT = {
+  classification: {
+    ready: 'R', mechanical: 'M', minor_work: 'L', major_work: 'H', needs_decision: 'D', close: 'X', status_only: 'U',
+  },
+  impact: { critical: 'C', high: 'H', medium: 'M', low: 'L' },
+  effort: { small: 'S', medium: 'M', large: 'L' },
+  authorType: { bot: 'B', first_timer: 'N', first_pr: '1', contributor: 'C', triage: 'T', write: 'W' },
+  stale: { new: 'N', code: 'C', conversation: 'A' },
+  state: { open: 'O', draft: 'D', merged: 'M', closed: 'X' },
 };
 
 // Effective values.
@@ -106,6 +117,11 @@ export function mergeKey(row) {
   return row.mergeable === 'mergeable' ? 'mergeable' : 'unknown';
 }
 
+/** The impact, with a serious fix shown as `critical`. */
+export function impactKey(row) {
+  return row.assessment?.serious_fix ? 'critical' : row.assessment?.impact ?? '';
+}
+
 /** `write` for write, maintain and admin permission, `triage` for triage, else null. */
 export function permTier(level) {
   return level === 'write' || level === 'maintain' || level === 'admin' ? 'write' : level === 'triage' ? 'triage' : null;
@@ -172,27 +188,26 @@ export const COLUMNS = [
   { id: 'number', label: '#', sort: (r) => r.number, firstDir: -1, width: 64 },
   { id: 'title', label: 'Title', sort: (r) => r.title.toLowerCase(), width: 480 },
   { id: 'author', label: 'Author', people: true, compactBelow: 90, key: (r) => r.author, width: 140 },
-  { id: 'authorType', label: 'Author type', key: authorType, vocab: 'authorType', order: enumOrder('authorType'), width: 116 },
+  { id: 'authorType', label: 'Author type', compactBelow: 113, key: authorType, vocab: 'authorType', order: enumOrder('authorType'), width: 116 },
   { id: 'loc', label: 'LOC', sort: (r) => locLines(r, 'source'), width: 100 },
   { id: 'tloc', label: 'Test LOC', sort: (r) => locLines(r, 'test'), width: 92 },
   { id: 'waiting', label: 'Waiting on', people: true, compactBelow: 90, key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true, width: 120 },
   { id: 'wait', label: 'Wait', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1, width: 62 },
   { id: 'assignees', label: 'Assignees', people: true, compactBelow: 90, key: (r) => r.assignees ?? [], width: 110 },
   { id: 'assigned', label: 'Assigned', key: assignedKey, vocab: 'assigned', order: enumOrder('assigned'), width: 116 },
-  { id: 'class', label: 'Class', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), llm: true, width: 120 },
-  { id: 'impact', label: 'Impact', key: (r) => r.assessment?.impact ?? '', vocab: 'impact', order: enumOrder('impact'), llm: true, width: 96 },
-  { id: 'effort', label: 'Effort', key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true, width: 80 },
+  { id: 'class', label: 'Class', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), compactBelow: 108, llm: true, width: 120 },
+  { id: 'impact', label: 'Impact', compactBelow: 76, key: impactKey, vocab: 'impact', order: enumOrder('impact'), llm: true, width: 96 },
+  { id: 'effort', label: 'Effort', compactBelow: 76, key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true, width: 80 },
   { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true, width: 160 },
   { id: 'area', label: 'Areas', key: (r) => r.areas ?? [], sort: (r) => r.areas?.[0]?.toLowerCase() ?? null, width: 110 },
   { id: 'ci', label: 'CI', compactBelow: 80, key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci'), width: 44 },
   { id: 'mergeable', label: 'Merge', compactBelow: 90, key: mergeKey, vocab: 'merge', order: enumOrder('merge'), width: 58 },
   { id: 'approvals', label: 'Approvals', people: true, compactBelow: 90, key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1, width: 96 },
   { id: 'agent', label: 'Agent', key: (r) => r.agent_disclosure ?? '', vocab: 'agent', order: enumOrder('agent'), width: 88 },
-  { id: 'stale', label: 'Stale', key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale'), width: 108 },
+  { id: 'stale', label: 'Stale', compactBelow: 110, key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale'), width: 112 },
   { id: 'opened', label: 'Opened', sort: (r) => r.created_at, width: 70 },
   { id: 'updated', label: 'Updated', sort: (r) => r.updated_at, firstDir: -1, width: 74 },
-  { id: 'state', label: 'State', key: rowState, vocab: 'state', order: enumOrder('state'), width: 72 },
-  { id: 'serious', label: 'Serious fix', key: (r) => (r.assessment?.serious_fix ? 'yes' : ''), vocab: 'serious', order: ['yes'], llm: true, width: 84 },
+  { id: 'state', label: 'State', compactBelow: 74, key: rowState, vocab: 'state', order: enumOrder('state'), width: 76 },
   { id: 'labels', label: 'Labels', key: (r) => r.labels ?? [], width: 170 },
   { id: 'repo', label: 'Repo', key: (r) => r.repo, width: 130 },
   { id: 'closed', label: 'Closed', sort: (r) => r.closed_at, firstDir: -1, width: 70 },
@@ -246,7 +261,9 @@ const DEFAULT_SORT = [{ col: 'wait', dir: -1 }];
  */
 export function makeState(p = {}) {
   const filters = {};
-  for (const [c, vals] of Object.entries(p.filters ?? {})) {
+  // An old saved view can hold a `serious` filter; it means impact `critical`.
+  const old = p.filters?.serious ? { impact: ['critical'] } : {};
+  for (const [c, vals] of Object.entries({ ...old, ...p.filters })) {
     if (!COL[c]?.key || !Array.isArray(vals) || !vals.length) continue;
     filters[c] = [...new Set(vals.map(String))].sort();
   }
@@ -348,7 +365,7 @@ export function builtinViews(me) {
       filters: { class: ['ready', 'mechanical'] }, toggles: { drafts: false },
       sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }],
     }],
-    ['Serious fixes', { filters: { serious: ['yes'] }, sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }] }],
+    ['Serious fixes', { filters: { impact: ['critical'] }, sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }] }],
     ['Long waits', { filters: { waiting: ['me', 'maintainer'], wait: ['14-29', '30+'] } }],
     ['Waiting on author', { filters: { waiting: ['author'] } }],
     ['Unowned', { filters: { assigned: ['nobody', 'no_write'] }, toggles: { drafts: false, bots: false } }],

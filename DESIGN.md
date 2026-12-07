@@ -199,13 +199,13 @@ is `code`-stale at once.
 
 The display names of the classes are:
 
-- `ready`: Ready to land
-- `mechanical`: Mechanical fix
-- `minor_work`: A bit of work
-- `major_work`: A lot of work
-- `needs_decision`: Needs decision
+- `ready`: Ready
+- `mechanical`: Mechanical
+- `minor_work`: Light
+- `major_work`: Heavy
+- `needs_decision`: Decide
 - `close`: Close
-- `status_only`: Not reviewed
+- `status_only`: Unreviewed
 
 The frontend owns all display labels.
 
@@ -285,7 +285,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   "state": "open", "is_draft": false, "merge_queue": false,
   "created_at": "...", "updated_at": "...", "closed_at": null, "last_human_activity_at": "...",
   "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",
-  "labels": ["area: naga"], "areas": ["naga", "vulkan"],
+  "labels": ["area: naga"], "label_colors": {"area: naga": "0e8a16"}, "areas": ["naga", "vulkan"],
   "assignees": ["cwfitzgerald"], "review_requests": ["cwfitzgerald"],
   "approvals": [{"login": "x", "counts": true}], "changes_requested": ["y"], "review_decision": "REVIEW_REQUIRED",
   "loc": {"source": {"add": 10, "del": 2}, "test": {"add": 30, "del": 0}, "generated": {"add": 400, "del": 12}},
