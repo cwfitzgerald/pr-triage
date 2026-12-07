@@ -14,7 +14,8 @@ If a PR does not fit the guidance, use judgment and say why in the discussion.
 conversation with inline threads, the failed checks, the note of the maintainer, and the current
 assessment if there is one. The output is large: ask for two to four PRs at a time, write the
 output to a file under `var/`, and read the file. Read the repository guidance file for the rules
-of the project.
+of the project. Read-only `gh` commands are permitted for what the context does not hold, for
+example `gh run view --log-failed` for the cause of a red check, or `gh issue view` for a linked issue.
 
 The context can cut a long comment and a long list of failed checks; it says where. Do not treat a
 cut text as complete.
@@ -43,7 +44,9 @@ not from the working tree.
 
 ### `classification`
 
-The work that is left before the PR can merge, whoever must do it.
+The work that is left before the PR can merge, whoever must do it. The review by a maintainer is
+not work in this sense: a PR that no maintainer has read can be `ready` or `mechanical`, and
+`waiting_on` shows that it needs the review.
 
 | Value | Use it when |
 | --- | --- |
@@ -56,7 +59,11 @@ The work that is left before the PR can merge, whoever must do it.
 | `status_only` | A draft or a bot PR that was not reviewed, and that the repository guidance gives no other class. |
 
 Between two classes, take the one with more work left. If a decision blocks a PR that also needs
-a lot of work, the class is `major_work` and the decision goes in the discussion.
+a lot of work, the class is `major_work` and the decision goes in the discussion. If a decision
+blocks a PR and at most small work is left, the class is `needs_decision`.
+
+If a PR grew far beyond its description and needs a split, do not review each line. The class is
+`major_work`; say what you read.
 
 ### `waiting_on`
 
@@ -71,11 +78,15 @@ The party that must act next for the PR to move.
 - `nobody`: a draft that the author works on.
 
 `why` is one short sentence. If the author acted on all review comments, the PR waits on the
-maintainer again, even if the last comment is from the maintainer.
+maintainer again, even if the last comment is from the maintainer. If the PR needs a first review
+and also a small step from the author, it waits on the maintainer. If the author is the maintainer
+who reads the triage, the rules are the same: `author` if he must change the PR, `maintainer` if a
+different maintainer must review it.
 
 ### `impact` and `serious_fix`
 
-`impact` is the value of the PR to users of the project when it lands, not its size.
+`impact` is the value of the PR to users of the project when it lands, not its size. Contributors
+are users of the CI and the tools of the project.
 
 - `high`: fixes a crash, wrong output, a security or soundness problem, or a regression that many users hit; or adds a feature that many users asked for.
 - `medium`: a fix or feature for a smaller group, a real performance gain, or a cleanup that unblocks other work.
@@ -119,7 +130,7 @@ repeat the summary or the findings.
 
 ### `findings`
 
-Problems in the code of the PR.
+Problems in the code of the PR. A point that you checked and found in order is not a finding.
 
 - Report only what you checked in the code. `basis` says how you know: `code`, `ci` or `conversation`.
 - `high`: the PR must not merge with this. `medium`: must be fixed or answered before merge. `low`: optional.

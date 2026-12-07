@@ -30,6 +30,7 @@ commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { n
 
 BOT_LIMIT = 1500
 HUMAN_LIMIT = 16000
+BODY_LIMIT = 40000
 FAILED_CHECK_LIMIT = 10
 CLOSED_THREAD_LIMIT = 400
 
@@ -151,7 +152,7 @@ def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[in
         out.append(
             {
                 "facts": fact_fields,
-                "body": clip(strip_template(pr["body"]), HUMAN_LIMIT),
+                "body": clip(strip_template(pr["body"]), BODY_LIMIT),
                 "conversation": conversation(repo, pr),
                 "failed_checks": (failed := failed_checks(pr))[:FAILED_CHECK_LIMIT],
                 "failed_checks_total": len(failed),

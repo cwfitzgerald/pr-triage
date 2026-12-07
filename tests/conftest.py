@@ -84,6 +84,7 @@ def node(timeline=(), reviews=(), files=(), draft=False, author="alice", **extra
         "assignees": {"nodes": []},
         "reviewRequests": {"nodes": []},
         "latestOpinionatedReviews": {"nodes": []},
+        "latestReviews": {"nodes": []},
         "commits": {"nodes": []},
         "files": {"nodes": list(files)},
         "reviews": {"nodes": list(reviews)},

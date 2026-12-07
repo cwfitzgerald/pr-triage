@@ -243,7 +243,10 @@ def build(repo: Repo, node: dict) -> dict:
     files = node["files"]["nodes"]
     author = node["author"]
     since, rule, mech = wait(repo, node, evs)
-    reviews = node["latestOpinionatedReviews"]["nodes"]
+    # `latestOpinionatedReviews` omits reviewers without write access; `latestReviews` has them.
+    by_login = {login_of(r["author"]): r for r in node["latestReviews"]["nodes"]}
+    by_login |= {login_of(r["author"]): r for r in node["latestOpinionatedReviews"]["nodes"]}
+    reviews = list(by_login.values())
     commits = node["commits"]["nodes"]
     rollup = commits[0]["commit"]["statusCheckRollup"] if commits else None
     labels = [n["name"] for n in node["labels"]["nodes"]]

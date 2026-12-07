@@ -256,3 +256,9 @@ def test_build_skips_pending_reviews_and_counts_approvals(repo):
     assert f["wait_rule"] == "opened"
     assert f["approvals"] == [{"login": "bob", "counts": True}, {"login": "c", "counts": False}]
     assert f["changes_requested"] == ["d"]
+
+
+def test_build_lists_approval_without_write_access(repo):
+    approval = {"author": {"login": "c"}, "authorAssociation": "COLLABORATOR", "state": "APPROVED"}
+    n = node(latestReviews={"nodes": [approval]})
+    assert facts.build(repo, n)["approvals"] == [{"login": "c", "counts": False}]
