@@ -6,6 +6,8 @@ import subprocess
 import time
 from datetime import UTC, date, datetime, timedelta
 
+import httpx
+
 from . import checkout, db, facts
 from .config import Config, Repo
 from .github import Client
@@ -213,10 +215,45 @@ def find_conflicts(
     return files, new, None
 
 
+COLLABORATORS = """
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    collaborators(first: 100, affiliation: ALL, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      edges { permission node { login } }
+    }
+  }
+}
+"""
+
+
+def read_permissions(client: Client, repo: Repo) -> dict[str, str] | None:
+    """Return the permission level of each collaborator, or None if GitHub refuses the query.
+
+    GitHub gives the collaborators only to a token with push access.
+    """
+    out, after = {}, None
+    try:
+        while True:
+            data = client.query(COLLABORATORS, owner=repo.owner, name=repo.name, after=after)
+            page = data["repository"]["collaborators"]
+            if page is None:
+                return None
+            out |= {e["node"]["login"]: e["permission"].lower() for e in page["edges"]}
+            if not page["pageInfo"]["hasNextPage"]:
+                return out
+            after = page["pageInfo"]["endCursor"]
+    except (RuntimeError, httpx.HTTPError):
+        return None
+
+
 def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Repo) -> dict:
     """Sync one repository. Return counts for the report."""
     start = time.monotonic()
     cost_before = client.cost
+    permissions = read_permissions(client, repo)
+    # Keep the stored map if GitHub refuses the query. Facts use the map through `repo`.
+    repo.permissions = db.permissions(conn, repo.slug) if permissions is None else permissions
     nodes = fetch_open(client, repo)
     # PRs by the Mergify app are merge queue PRs.
     nodes = [n for n in nodes if (n["author"] or {}).get("login") != "mergify"]
@@ -240,6 +277,12 @@ def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Re
             "UPDATE prs SET state = ?, closed_at = ?, facts = ? WHERE repo = ? AND number = ?",
             [(state, at, json.dumps(f), repo.slug, num) for num, state, at, f in gone],
         )
+        if permissions is not None:
+            conn.execute("DELETE FROM permissions WHERE repo = ?", (repo.slug,))
+            conn.executemany(
+                "INSERT INTO permissions VALUES (?, ?, ?)",
+                [(repo.slug, login, level) for login, level in permissions.items()],
+            )
         conn.executemany("INSERT OR REPLACE INTO conflicts VALUES (?, ?, ?, ?, ?)", new_conflicts)
         deleted = delete_old(conn, repo, config.closed_retention_days)
         # The UI compares snooze dates with the local date.
@@ -261,4 +304,5 @@ def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Re
         "conflicts_unknown": sum(v is None for v in conflicts.values()),
         "git_seconds": round(git_seconds, 1),
         "git_error": git_error,
+        "permissions": len(permissions) if permissions is not None else None,
     }

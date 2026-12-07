@@ -278,3 +278,40 @@ def test_build_lists_approval_without_write_access(repo):
     approval = {"author": {"login": "c"}, "authorAssociation": "COLLABORATOR", "state": "APPROVED"}
     n = node(latestReviews={"nodes": [approval]})
     assert facts.build(repo, n)["approvals"] == [{"login": "c", "counts": False}]
+
+
+def test_permissions_decide_reviewers(repo):
+    repo.permissions = {"tri": "triage", "wri": "write", "privmember": "read"}
+    # Triage permission or more makes review contact, whatever the association.
+    n = node([comment("2026-01-02T00:00:00Z", "tri", "NONE")])
+    assert wait(repo, n)[1] == "contact"
+    n = node([comment("2026-01-02T00:00:00Z", "wri", "NONE")])
+    assert wait(repo, n)[1] == "contact"
+    # The map wins over `extra_maintainers`; a login not in the map uses the association.
+    n = node([comment("2026-01-02T00:00:00Z", "privmember", "CONTRIBUTOR")])
+    assert wait(repo, n)[1] == "opened"
+    n = node([comment("2026-01-02T00:00:00Z", "other", "MEMBER")])
+    assert wait(repo, n)[1] == "contact"
+
+
+def test_permissions_in_build(repo):
+    repo.permissions = {"tri": "triage", "wri": "write", "alice": "maintain"}
+    # Approvals count only with write permission; a triage reviewer's approval does not.
+
+    def approval(login):
+        return {
+            "author": {"login": login},
+            "authorAssociation": "COLLABORATOR",
+            "state": "APPROVED",
+        }
+
+    n = node(latestOpinionatedReviews={"nodes": [approval("tri"), approval("wri"), approval("x")]})
+    f = facts.build(repo, n)
+    assert f["approvals"] == [
+        {"login": "tri", "counts": False},
+        {"login": "wri", "counts": True},
+        {"login": "x", "counts": False},
+    ]
+    assert f["author_association"] == "contributor"
+    assert f["author_permission"] == "maintain"
+    assert f["author_is_maintainer"] is True

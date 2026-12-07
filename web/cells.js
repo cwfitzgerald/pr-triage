@@ -3,11 +3,19 @@
 import { h, extLink, age, stamp, avatar } from './dom.js';
 import {
   LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, mergeKey,
-  valueLabel, COL,
+  valueLabel, COL, authorType, assignedKey, permTier, permOf,
 } from './model.js';
 
 const num = (n) => n ?? 0;
 const pm = (x) => `+${num(x?.add)} −${num(x?.del)}`;
+
+/** `+A −D` with the additions and deletions colored. */
+function locCell(row, cls) {
+  const x = row.loc?.[cls];
+  if (cls === 'test' && !x?.add && !x?.del) return '';
+  return h('span', { class: `loc-${cls}`, title: locDetail(row) },
+    h('span', { class: 'add' }, `+${num(x?.add)}`), ' ', h('span', { class: 'del' }, `\u2212${num(x?.del)}`));
+}
 
 /** One line for each class of lines, for a tooltip. */
 export function locDetail(row) {
@@ -24,15 +32,26 @@ function overrideMark(assessed) {
   return h('span', { class: 'ovr', title: `User override. Assessment: ${assessed ?? 'none'}` }, '✎');
 }
 
-/** A login with its picture. The user shows as an emphasized "you". `bare` leaves out the login text of others. */
-export function person(login, me, bare = false) {
+/**
+ * A login with its picture, colored by permission tier (`write`, `triage` or none). The user shows
+ * as an emphasized "you". `bare` leaves out the login text of others.
+ */
+export function person(login, me, tier, bare = false) {
   if (login === me) return h('span', { class: 'person' }, avatar(login), h('b', { class: 'you' }, 'you'));
-  return h('span', { class: 'person' }, avatar(login), !bare && login);
+  return h('span', { class: tier ? `person tier-${tier}` : 'person', title: tier ? `${login} (${tier})` : login }, avatar(login), !bare && login);
 }
 
-/** People in one cell. With more than one, only the pictures (and "you") show. */
-function people(list, me) {
-  return list.map((l) => person(l, me, list.length > 1));
+/** People of a repo in one cell. With more than one, only the pictures (and "you") show. */
+export function people(list, ctx, repo) {
+  return list.map((l) => person(l, ctx.me, permTier(permOf(ctx, repo, l)), list.length > 1));
+}
+
+/** The author, colored by tier, with a marker for first-time authors. */
+function authorCell(row, ctx) {
+  const t = authorType(row);
+  return h('span', { class: t === 'bot' ? 'bot' : '' },
+    person(row.author, ctx.me, t === 'write' || t === 'triage' ? t : null),
+    (t === 'first_timer' || t === 'first_pr') && h('span', { class: 'first', title: LABELS.authorType[t] }, '\u2726'));
 }
 
 function chip(vocab, value, cls) {
@@ -49,7 +68,7 @@ function waitingCell(row, ctx) {
   const who = w.who ?? [];
   const a = row.assessment?.waiting_on;
   return h('span', { class: `wk wk-${w.kind}`, title: [w.kind, w.why].filter(Boolean).join(': ') },
-    who.length ? people(who, ctx.me) : LABELS.waiting[w.kind] ?? w.kind,
+    who.length ? people(who, ctx, row.repo) : LABELS.waiting[w.kind] ?? w.kind,
     waitingOverridden(row) && overrideMark(a ? `${a.kind} ${(a.who ?? []).join(', ')}` : null));
 }
 
@@ -78,12 +97,13 @@ function mergeCell(row) {
   return h('span', { class: `chip mrg-${k}`, title }, 'conflict');
 }
 
-function approvalsCell(row) {
+function approvalsCell(row, ctx) {
+  const tier = (l) => permTier(permOf(ctx, row.repo, l));
   const ap = row.approvals ?? [];
   const cr = row.changes_requested ?? [];
   return [
-    ap.map((a) => h('span', { class: a.counts ? 'person' : 'person weak', title: a.counts ? `${a.login} approved` : `${a.login} approved (does not count)` }, avatar(a.login))),
-    cr.map((l) => h('span', { class: 'person changes', title: `${l} requested changes` }, avatar(l))),
+    ap.map((a) => h('span', { class: `person${a.counts ? '' : ' weak'}${tier(a.login) ? ` tier-${tier(a.login)}` : ''}`, title: a.counts ? `${a.login} approved` : `${a.login} approved (does not count)` }, avatar(a.login))),
+    cr.map((l) => h('span', { class: `person changes${tier(l) ? ` tier-${tier(l)}` : ''}`, title: `${l} requested changes` }, avatar(l))),
   ];
 }
 
@@ -102,12 +122,14 @@ export const CELLS = {
     r.merge_queue && h('span', { class: 'chip state-queued' }, 'queued'),
     r.user?.note && h('span', { class: 'chip note', title: r.user.note }, 'note'),
   ],
-  author: (r, ctx) => h('span', { class: r.author_is_bot ? 'bot' : '' }, person(r.author, ctx.me)),
-  loc: (r) => h('span', { title: locDetail(r) }, pm(r.loc?.source)),
-  tloc: (r) => (r.loc?.test?.add || r.loc?.test?.del ? h('span', { class: 'test', title: locDetail(r) }, pm(r.loc.test)) : ''),
+  author: authorCell,
+  authorType: (r) => chip('authorType', authorType(r), 'at'),
+  loc: (r) => locCell(r, 'source'),
+  tloc: (r) => locCell(r, 'test'),
   waiting: waitingCell,
   wait: waitCell,
-  assignees: (r, ctx) => people(r.assignees ?? [], ctx.me),
+  assignees: (r, ctx) => people(r.assignees ?? [], ctx, r.repo),
+  assigned: (r, ctx) => chip('assigned', assignedKey(r, ctx), 'asg'),
   class: (r) => [chip('classification', effClass(r), 'cls'),
     classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)],
   impact: (r) => [chip('impact', r.assessment?.impact, 'imp'),

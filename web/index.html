@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>pr-triage</title>
+<script>
+  // The theme is set before the first paint, so the page does not flash in the other theme.
+  document.documentElement.dataset.theme = localStorage.getItem('pr-triage.theme') || 'auto';
+</script>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 </head>
@@ -23,12 +27,14 @@
     <span id="count" class="muted"></span>
     <span class="spacer"></span>
     <span id="status" role="status"></span>
+    <select id="theme" title="Theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
     <span class="nowrap"><button id="sync">Sync</button> <span id="sync-info" class="muted"></span> <span id="sync-error" class="bad"></span></span>
   </div>
   <div class="bar" id="chips" hidden></div>
 </header>
 <main id="scroll">
   <table id="table">
+    <colgroup></colgroup>
     <thead></thead>
     <tbody><tr><td class="muted">Loading.</td></tr></tbody>
   </table>

@@ -51,6 +51,8 @@ def who(repo: Repo, actor: dict | None, association: str | None) -> dict:
         role = "bot"
     elif facts.is_maintainer(repo, login, association):
         role = "maintainer"
+    elif facts.is_reviewer(repo, login, association):
+        role = "reviewer"
     else:
         role = "other"
     return {"author": login, "role": role}
@@ -130,6 +132,7 @@ def failed_checks(pr: dict) -> list[dict]:
 
 def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[int]) -> list[dict]:
     """Return the context of each PR in `numbers`, read in one GraphQL query."""
+    repo.permissions = db.permissions(conn, repo.slug)
     rows = {n: db.row(conn, repo.slug, n) for n in numbers}
     missing = [n for n, r in rows.items() if r is None]
     if missing:

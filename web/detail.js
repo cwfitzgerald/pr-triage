@@ -2,7 +2,7 @@
 
 import { h, extLink, markdown, shortDate } from './dom.js';
 import { LABELS, rowKey, valueLabel, COL, mergeKey } from './model.js';
-import { person } from './cells.js';
+import { people } from './cells.js';
 
 /** A titled section, or null if it has no content. */
 function section(title, ...body) {
@@ -88,7 +88,7 @@ function history(row, ctx) {
 function facts(row, ctx) {
   const a = row.assessment;
   const shown = new Set(ctx.cols());
-  const logins = (xs) => (xs?.length ? xs.map((l) => person(l, ctx.me)) : null);
+  const logins = (xs) => (xs?.length ? people(xs, ctx, row.repo) : null);
   const pm = (x) => (x && (x.add || x.del) ? `+${x.add ?? 0} −${x.del ?? 0}` : null);
   const files = row.conflict_files ?? [];
   const pairs = [

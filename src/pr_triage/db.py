@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS user_state (
     snooze_activity_at TEXT,
     PRIMARY KEY (repo, number)
 );
+-- Permission level of each collaborator of a repository, from the last sync that could read it.
+CREATE TABLE IF NOT EXISTS permissions (
+    repo TEXT NOT NULL,
+    login TEXT NOT NULL,
+    level TEXT NOT NULL,
+    PRIMARY KEY (repo, login)
+);
 -- Conflicted files of a PR head against a base commit, from the local checkout.
 CREATE TABLE IF NOT EXISTS conflicts (
     repo TEXT NOT NULL,
@@ -52,6 +59,11 @@ CREATE TABLE IF NOT EXISTS conflicts (
     base_sha TEXT NOT NULL,
     files TEXT NOT NULL,
     PRIMARY KEY (repo, number)
+);
+-- The global column layout of the UI. One row at most.
+CREATE TABLE IF NOT EXISTS layout (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS views (
     name TEXT PRIMARY KEY,
@@ -81,6 +93,11 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
     return conn
+
+
+def permissions(conn: sqlite3.Connection, repo: str) -> dict[str, str]:
+    cur = conn.execute("SELECT login, level FROM permissions WHERE repo = ?", (repo,))
+    return dict(cur.fetchall())
 
 
 def user_state(row: sqlite3.Row | None) -> dict:

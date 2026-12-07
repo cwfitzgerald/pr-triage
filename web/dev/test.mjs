@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
+  authorType, assignedKey, makeLayout, COLUMNS,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -37,7 +38,7 @@ test('state round trips through the URL', () => {
   });
   const d = decodeState(encodeState(s));
   assert.deepEqual(d, s);
-  assert.deepEqual(d.cols, ['title', 'number']);
+  assert.deepEqual(d.cols, ['number', 'title']);
 });
 
 test('default state encodes to empty and decodes from empty', () => {
@@ -54,11 +55,53 @@ test('unknown columns and empty filters are dropped', () => {
   assert.deepEqual(s.cols, ['title']);
 });
 
-test('column order is kept, duplicates dropped, and part of the URL', () => {
+test('visible columns are a set: order is ignored, also in old URLs', () => {
   const s = makeState({ cols: ['stale', 'title', 'stale', 'nope', 'number'] });
-  assert.deepEqual(s.cols, ['stale', 'title', 'number']);
-  assert.ok(!sameState(s, makeState({ cols: ['title', 'stale', 'number'] })));
-  assert.deepEqual(decodeState(encodeState(s)).cols, s.cols);
+  assert.deepEqual(s.cols, ['number', 'title', 'stale']);
+  assert.ok(sameState(s, makeState({ cols: ['title', 'stale', 'number'] })));
+  assert.deepEqual(decodeState('cols=stale,title,number').cols, s.cols);
+});
+
+test('layout: every column once, missing columns in their default slot, valid widths only', () => {
+  const ids = COLUMNS.map((c) => c.id);
+  assert.deepEqual(makeLayout(null).order, ids);
+  const l = makeLayout({ order: ['title', 'pin', 'nope', 'title'], widths: { title: 300.4, pin: -1, nope: 5, loc: 'x' } });
+  assert.equal(l.order.length, ids.length);
+  assert.equal(l.order[0], 'title');
+  assert.equal(l.order[l.order.indexOf('pin') + 1], 'number');
+  assert.deepEqual(l.widths, { title: 300 });
+  // The layout is not part of the view state or the URL.
+  assert.ok(!('order' in makeState()) && !('widths' in makeState()));
+});
+
+test('author type scale', () => {
+  const t = (p) => authorType(row(1, p));
+  assert.equal(t({ author_is_bot: true, author_association: 'member' }), 'bot');
+  assert.equal(t({ author_association: 'first_timer' }), 'first_timer');
+  assert.equal(t({ author_association: 'first_time_contributor' }), 'first_pr');
+  assert.equal(t({ author_association: 'contributor' }), 'contributor');
+  assert.equal(t({ author_association: 'collaborator', author_permission: 'read' }), 'contributor');
+  assert.equal(t({ author_association: 'collaborator' }), 'triage');
+  assert.equal(t({ author_association: 'contributor', author_permission: 'triage' }), 'triage');
+  assert.equal(t({ author_association: 'collaborator', author_permission: 'maintain' }), 'write');
+  assert.equal(t({ author_association: 'member' }), 'write');
+  assert.equal(t({}), 'contributor');
+  const rs = ['write', 'bot', 'first_pr'].map((x, i) => row(i, x === 'bot' ? { author_is_bot: true } : { author_association: x === 'write' ? 'owner' : 'first_time_contributor' }));
+  assert.deepEqual(groupRows(rs, 'authorType', ctx).map((g) => g.key), ['bot', 'first_pr', 'write']);
+});
+
+test('assigned states and the Unowned view', () => {
+  const pctx = { ...ctx, permissions: { 'o/r': { w: 'admin', t: 'triage' } } };
+  assert.equal(assignedKey(row(1), pctx), 'nobody');
+  assert.equal(assignedKey(row(1, { assignees: ['t', 'x'] }), pctx), 'no_write');
+  assert.equal(assignedKey(row(1, { assignees: ['t', 'w'] }), pctx), 'write');
+  assert.equal(assignedKey(row(1, { assignees: ['w'] }), ctx), 'assigned');
+  const unowned = builtinViews('me').find((v) => v.name === 'Unowned').state;
+  const rs = [
+    row(1, { wait_since: daysAgo(2) }), row(2, { assignees: ['t'], wait_since: daysAgo(9) }), row(3, { assignees: ['w'] }),
+    row(4, { is_draft: true }), row(5, { author_is_bot: true }),
+  ];
+  assert.deepEqual(nums(filterSort(rs, unowned, pctx)), [2, 1]);
 });
 
 test('areas: filter matches any area, group by joined areas, sort by the first', () => {

@@ -82,10 +82,18 @@ area has no areas.
 
 ### Wait
 
-A **maintainer** is a user whose author association is `MEMBER`, `OWNER` or `COLLABORATOR`, or who
-is in `extra_maintainers`. A **review contact** is a review, a comment or an inline comment by a
-maintainer who is not the PR author. Bot comments, `@mergifyio` commands, assignments, labels and
-merges of the base branch are not contact.
+Once per sync, sync reads the permission of each collaborator
+(`repository.collaborators(affiliation: ALL)`; GitHub gives it only to a token with push access).
+If GitHub refuses, sync keeps the stored permissions, prints a line, and does not fail.
+
+- A **reviewer** is a user with the `triage` permission or more. For a user with no known
+  permission: the author association `MEMBER`, `OWNER` or `COLLABORATOR`, or `extra_maintainers`.
+- A **maintainer** is a user with the `write`, `maintain` or `admin` permission. For a user with no
+  known permission: the author association `MEMBER` or `OWNER`, or `extra_maintainers`.
+
+A **review contact** is a review, a comment or an inline comment by a reviewer who is not the PR
+author. Bot comments, `@mergifyio` commands, assignments, labels and merges of the base branch are
+not contact.
 
 - A draft has no wait.
 - No review contact: the wait starts at the last `ready_for_review` event, else when the PR opened.
@@ -113,8 +121,13 @@ needs the queue command.
 - `last_human_activity_at`: the last commit, force push, review or comment that is not from a bot.
 - `last_push_at`: the last force push or commit that is not a merge.
 - `conflict_kind` and `conflict_files`: see "Conflicts".
-- `approvals`: the latest approval of each reviewer. `counts` is true for a `MEMBER` or `OWNER`,
-  or a user in `extra_maintainers`.
+- `approvals`: the latest approval of each user. `counts` is true for a maintainer.
+- `author_is_maintainer`: the PR author is a maintainer.
+- `author_association`: the GitHub author association of the PR author, in lower case
+  (`member`, `owner`, `collaborator`, `contributor`, `first_time_contributor`, `first_timer`,
+  `none`, `mannequin`).
+- `author_permission`: the permission of the PR author (`admin`, `maintain`, `write`, `triage`,
+  `read`), or null if the author is not a collaborator.
 
 ### Conflicts
 
@@ -232,7 +245,7 @@ keeps both, so the UI can show that the LLM disagrees with an override.
 | `triage serve [--port N]` | Start the server and print the URL. |
 | `triage sync [SLUG]` | Sync one repository or all. |
 | `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, areas, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
-| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads), failed checks, user note, current assessment. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
+| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, current assessment. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/base-<branch>`, in one `git fetch` that writes no other ref. Prints the diff command for each PR. |
 | `triage submit FILE...` | Validate and store assessments. |
 | `triage schema` | Print the assessment JSON Schema. |
@@ -244,7 +257,9 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 `localhost` get 400. A POST, PATCH or PUT body with a Content-Type other than `application/json` gets
 415; invalid JSON gets 400. API errors have the body `{error}`.
 
-- `GET /api/meta` → `{me, repos: [{slug, last_sync_at, syncing, last_error}]}`. `last_error` is the error of the last sync, or null.
+- `GET /api/meta` → `{me, repos: [{slug, last_sync_at, syncing, last_error, permissions}]}`.
+  `last_error` is the error of the last sync, or null. `permissions` is `{login: level}` for the
+  collaborators of the repository.
 - `GET /api/rows` → `{rows: [Row]}`: all stored PRs of all repositories. The client sorts, groups, filters and searches.
 - `GET /api/history/{slug}/{number}` → `{assessments: [Assessment]}`, newest first.
 - `PATCH /api/user-state/{slug}/{number}` with the changed fields of the user state → the new `Row`.
@@ -252,6 +267,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 - `POST /api/sync` with `{slug?}` → starts a sync in the background; without `slug`, of all
   repositories. One sync runs at a time; a second request gets 409. `GET /api/meta` reports progress.
 - `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server.
+- `GET /api/layout` → `{layout}`, the global column layout, or null; `PUT /api/layout` with
+  `{layout}` → `{layout}`. `layout` is an object that is opaque to the server.
 
 ### Row
 
@@ -259,6 +276,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 {
   "repo": "gfx-rs/wgpu", "number": 11205, "url": "https://github.com/gfx-rs/wgpu/pull/11205",
   "title": "...", "author": "someone", "author_is_bot": false, "author_is_maintainer": false,
+  "author_association": "contributor", "author_permission": null,
   "state": "open", "is_draft": false, "merge_queue": false,
   "created_at": "...", "updated_at": "...", "closed_at": null, "last_human_activity_at": "...",
   "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",
@@ -321,7 +339,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.
   Filters for each discrete column. Toggles for drafts, bots, merge queue, snoozed and closed PRs; the last three are off by default.
-- **Views.** A named view holds sort, group, filters, search and visible columns. The current state
+- **Views.** A named view holds sort, group, filters, search and visible columns. The column
+  layout (order and widths) is global and is not part of a view; the server stores it. The current state
   is also in the URL. Built-in views: All, Waiting on me, Quick wins, Serious fixes, Long waits,
   Waiting on author, Drafts, Mine, Needs assessment, Recently closed.
 - **Row.** The number and the title link to the PR on GitHub in a new tab. A click on the rest of

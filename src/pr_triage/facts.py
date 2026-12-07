@@ -10,7 +10,9 @@ from pathlib import PurePosixPath
 
 from .config import Repo
 
-MAINTAINER_ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
+REVIEWER_ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
+REVIEWER_LEVELS = {"admin", "maintain", "write", "triage"}
+WRITE_LEVELS = {"admin", "maintain", "write"}
 MERGIFY_COMMAND = re.compile(r"\s*@mergifyio\b", re.IGNORECASE)
 FAILED_CHECK_STATES = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"}
 
@@ -40,8 +42,26 @@ def is_bot(repo: Repo, actor: dict | None) -> bool:
     return actor.get("__typename") == "Bot" or login in repo.bots or login.endswith("[bot]")
 
 
+def is_reviewer(repo: Repo, login: str | None, association: str | None) -> bool:
+    """True for a login with `triage` permission or more: its reviews are review contact.
+
+    Without a known permission, the association `MEMBER`, `OWNER` or `COLLABORATOR`, or
+    `extra_maintainers`, decides.
+    """
+    if (level := repo.permissions.get(login)) is not None:
+        return level in REVIEWER_LEVELS
+    return association in REVIEWER_ASSOCIATIONS or login in repo.extra_maintainers
+
+
 def is_maintainer(repo: Repo, login: str | None, association: str | None) -> bool:
-    return association in MAINTAINER_ASSOCIATIONS or login in repo.extra_maintainers
+    """True for a login with write permission: its approval counts for branch protection.
+
+    Without a known permission, the association `MEMBER` or `OWNER`, or `extra_maintainers`,
+    decides.
+    """
+    if (level := repo.permissions.get(login)) is not None:
+        return level in WRITE_LEVELS
+    return association in {"MEMBER", "OWNER"} or login in repo.extra_maintainers
 
 
 def matches(path: str, patterns: list[str]) -> bool:
@@ -139,7 +159,7 @@ def events(repo: Repo, node: dict) -> list[Event]:
 
 
 def is_contact(repo: Repo, author: str | None, e: Event) -> bool:
-    """True for a review or comment by a maintainer who is not the author.
+    """True for a review or comment by a reviewer who is not the author.
 
     Bot comments and Mergify commands are not contact.
     """
@@ -147,7 +167,7 @@ def is_contact(repo: Repo, author: str | None, e: Event) -> bool:
         return False
     if e.kind == "comment" and MERGIFY_COMMAND.match(e.body):
         return False
-    return is_maintainer(repo, e.login, e.association)
+    return is_reviewer(repo, e.login, e.association)
 
 
 def is_author_action(author: str | None, e: Event) -> bool:
@@ -258,6 +278,8 @@ def build(repo: Repo, node: dict) -> dict:
         "author": login_of(author) or "ghost",
         "author_is_bot": is_bot(repo, author),
         "author_is_maintainer": is_maintainer(repo, login_of(author), node["authorAssociation"]),
+        "author_association": node["authorAssociation"].lower(),
+        "author_permission": repo.permissions.get(login_of(author)),
         "state": node["state"].lower(),
         "is_draft": node["isDraft"],
         "merge_queue": repo.queue_label is not None and repo.queue_label in labels,
@@ -279,8 +301,7 @@ def build(repo: Repo, node: dict) -> dict:
         "approvals": [
             {
                 "login": login_of(r["author"]),
-                "counts": r["authorAssociation"] in {"MEMBER", "OWNER"}
-                or login_of(r["author"]) in repo.extra_maintainers,
+                "counts": is_maintainer(repo, login_of(r["author"]), r["authorAssociation"]),
             }
             for r in reviews
             if r["state"] == "APPROVED"

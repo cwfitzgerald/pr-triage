@@ -65,3 +65,23 @@ def test_context_of_deleted_pr(conn, monkeypatch):
     [out] = context.build(OneShot(), conn, Repo(slug="o/r"), [5])
     assert out["facts"]["number"] == 5
     assert "deleted" in out["error"]
+
+
+def test_read_permissions():
+    edges = [{"permission": "TRIAGE", "node": {"login": "a"}}]
+    page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "edges": edges}
+    c = client_with({"data": {**RATE, "repository": {"collaborators": page}}})
+    assert sync.read_permissions(c, Repo(slug="o/r")) == {"a": "triage"}
+    refused = {
+        "data": {**RATE, "repository": {"collaborators": None}},
+        "errors": [{"type": "FORBIDDEN"}],
+    }
+    assert sync.read_permissions(client_with(refused), Repo(slug="o/r")) is None
+
+
+def test_context_roles():
+    repo = Repo(slug="o/r", permissions={"tri": "triage", "wri": "write"})
+    assert context.who(repo, {"login": "wri"}, "NONE")["role"] == "maintainer"
+    assert context.who(repo, {"login": "tri"}, "MEMBER")["role"] == "reviewer"
+    assert context.who(repo, {"login": "x"}, "CONTRIBUTOR")["role"] == "other"
+    assert context.who(repo, {"login": "y", "__typename": "Bot"}, "NONE")["role"] == "bot"

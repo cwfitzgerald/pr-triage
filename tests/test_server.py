@@ -15,6 +15,7 @@ def client(tmp_path):
     conn = db.connect(cfg.db_path)
     f = {"head_sha": "a" * 40, "last_human_activity_at": None, "last_push_at": None}
     conn.execute("INSERT INTO prs VALUES ('o/r', 1, 'id', 'open', NULL, ?)", (json.dumps(f),))
+    conn.execute("INSERT INTO permissions VALUES ('o/r', 'bob', 'write')")
     conn.commit()
     return TestClient(server.app(cfg), base_url="http://127.0.0.1")
 
@@ -51,7 +52,15 @@ def test_meta_has_no_enums(client):
     meta = client.get("/api/meta").json()
     assert meta == {
         "me": "me",
-        "repos": [{"slug": "o/r", "last_sync_at": None, "syncing": False, "last_error": None}],
+        "repos": [
+            {
+                "slug": "o/r",
+                "last_sync_at": None,
+                "syncing": False,
+                "last_error": None,
+                "permissions": {"bob": "write"},
+            }
+        ],
     }
 
 
@@ -69,3 +78,14 @@ def test_rejects_bad_bodies(client):
     as_json = {"content-type": "application/json"}
     assert client.patch(url, content="{", headers=as_json).status_code == 400
     assert client.post("/api/sync", content="[]", headers=as_json).status_code == 400
+
+
+def test_layout(client):
+    assert client.get("/api/layout").json() == {"layout": None}
+    layout = {"order": ["pin", "number"], "widths": {"title": 300}}
+    assert client.put("/api/layout", json={"layout": layout}).json() == {"layout": layout}
+    assert client.put("/api/layout", json={"layout": {"order": []}}).is_success
+    assert client.get("/api/layout").json() == {"layout": {"order": []}}
+    assert client.put("/api/layout", json={"layout": [1]}).status_code == 400
+    plain = {"content-type": "text/plain"}
+    assert client.put("/api/layout", content="{}", headers=plain).status_code == 415

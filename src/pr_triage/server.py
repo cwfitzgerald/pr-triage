@@ -104,6 +104,7 @@ def app(config: Config) -> Starlette:
                 "last_sync_at": synced.get(r.slug),
                 "syncing": r.slug in syncer.running,
                 "last_error": syncer.errors.get(r.slug),
+                "permissions": db.permissions(conn, r.slug),
             }
             for r in config.repos
         ]
@@ -154,6 +155,18 @@ def app(config: Config) -> Starlette:
         conn.commit()
         return JSONResponse({"name": name})
 
+    async def layout(request: Request) -> JSONResponse:
+        if request.method == "PUT":
+            body = await json_body(request)
+            if not isinstance(body, dict) or not isinstance(body.get("layout"), dict):
+                return JSONResponse({"error": "body must be {layout: object}"}, status_code=400)
+            conn.execute(
+                "INSERT OR REPLACE INTO layout VALUES (1, ?)", (json.dumps(body["layout"]),)
+            )
+            conn.commit()
+        row = conn.execute("SELECT value FROM layout").fetchone()
+        return JSONResponse({"layout": json.loads(row[0]) if row else None})
+
     pr = "{owner}/{name}/{number:int}"
     routes = [
         Route("/api/meta", meta),
@@ -162,6 +175,7 @@ def app(config: Config) -> Starlette:
         Route(f"/api/user-state/{pr}", user_state, methods=["PATCH"]),
         Route("/api/sync", start_sync, methods=["POST"]),
         Route("/api/views", views),
+        Route("/api/layout", layout, methods=["GET", "PUT"]),
         # `path` keeps a name that holds an encoded slash in one parameter.
         Route("/api/views/{name:path}", view, methods=["PUT", "DELETE"]),
         Mount("/", NoCacheStatic(directory=config.root / "web", html=True, check_dir=False)),

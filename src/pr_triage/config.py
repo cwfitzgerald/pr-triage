@@ -26,6 +26,8 @@ class Repo:
     test_paths: list[str] = field(default_factory=list)
     generated_paths: list[str] = field(default_factory=list)
     areas: list[Area] = field(default_factory=list)
+    permissions: dict[str, str] = field(default_factory=dict)
+    """Permission level of each collaborator (`admin` ... `read`). Sync reads it from GitHub."""
 
     @property
     def owner(self) -> str:

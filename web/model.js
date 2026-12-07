@@ -1,7 +1,8 @@
 // Pure table logic: columns, effective values, filter, sort, group, views and the URL form of a view state.
 //
 // This module does not touch the DOM, so `dev/test.mjs` can test it in Node. Functions that need
-// the user login or the current time take a context `ctx = {me, now}` (`now` in milliseconds).
+// the user login, the current time or permissions take a context `ctx = {me, now, permissions}`:
+// `now` is in milliseconds, and `permissions` maps a repo slug to `{login: level}`.
 
 const DAY_MS = 86400000;
 
@@ -27,6 +28,11 @@ export const LABELS = {
   agent: { none: 'none', assisted: 'assisted', authored: 'authored', unknown: 'unknown' },
   state: { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' },
   pin: { pinned: 'pinned' },
+  authorType: {
+    bot: 'bot', first_timer: 'first on GitHub', first_pr: 'first PR here', contributor: 'contributor',
+    triage: 'triage', write: 'write',
+  },
+  assigned: { nobody: 'nobody', no_write: 'no write access', write: 'write', assigned: 'assigned' },
   serious: { yes: 'serious fix' },
 };
 
@@ -100,6 +106,39 @@ export function mergeKey(row) {
   return row.mergeable === 'mergeable' ? 'mergeable' : 'unknown';
 }
 
+/** `write` for write, maintain and admin permission, `triage` for triage, else null. */
+export function permTier(level) {
+  return level === 'write' || level === 'maintain' || level === 'admin' ? 'write' : level === 'triage' ? 'triage' : null;
+}
+
+/** The permission level of a login in a repo, or null. */
+export function permOf(ctx, repo, login) {
+  return ctx.permissions?.[repo]?.[login] ?? null;
+}
+
+/** The author on one scale, lowest first: `bot`, `first_timer`, `first_pr`, `contributor`, `triage`, `write`. */
+export function authorType(row) {
+  if (row.author_is_bot) return 'bot';
+  const assoc = row.author_association;
+  if (assoc === 'first_timer') return 'first_timer';
+  if (assoc === 'first_time_contributor') return 'first_pr';
+  if (row.author_permission) return permTier(row.author_permission) ?? 'contributor';
+  if (assoc === 'member' || assoc === 'owner') return 'write';
+  return assoc === 'collaborator' ? 'triage' : 'contributor';
+}
+
+/**
+ * `nobody`, `no_write` (no assignee has write permission) or `write`.
+ * With no permission data for the repo, `nobody` or `assigned`.
+ */
+export function assignedKey(row, ctx) {
+  const who = row.assignees ?? [];
+  if (!who.length) return 'nobody';
+  const perms = ctx.permissions?.[row.repo];
+  if (!perms || !Object.keys(perms).length) return 'assigned';
+  return who.some((l) => permTier(perms[l]) === 'write') ? 'write' : 'no_write';
+}
+
 /** True if the PR is snoozed today. `today` is a local `YYYY-MM-DD` date. */
 export function isSnoozed(row, today) {
   const u = row.user ?? {};
@@ -122,37 +161,40 @@ export function rowKey(row) {
 // a string or an array of strings, used to filter and group. `vocab` names its `LABELS` entry, and
 // `order` gives the rank of its values; ranked values sort by rank. `sort(row, ctx)` gives the sort
 // value when it is not the rank. `firstDir` is the direction of the first click (1 ascending, -1 descending).
-// `llm` marks columns that come from the assessment.
+// `llm` marks columns that come from the assessment. `width` is the default width in pixels; the
+// title has none and takes the free width. The order of `COLUMNS` is the default layout order.
 
 const enumOrder = (vocab) => Object.keys(LABELS[vocab]);
 
 export const COLUMNS = [
-  { id: 'pin', label: 'Pin', key: (r) => (r.user?.pinned ? 'pinned' : ''), vocab: 'pin', order: ['pinned'] },
-  { id: 'number', label: '#', sort: (r) => r.number, firstDir: -1 },
+  { id: 'pin', label: 'Pin', key: (r) => (r.user?.pinned ? 'pinned' : ''), vocab: 'pin', order: ['pinned'], width: 40 },
+  { id: 'number', label: '#', sort: (r) => r.number, firstDir: -1, width: 64 },
   { id: 'title', label: 'Title', sort: (r) => r.title.toLowerCase() },
-  { id: 'author', label: 'Author', key: (r) => r.author },
-  { id: 'loc', label: 'LOC', sort: (r) => locLines(r, 'source') },
-  { id: 'tloc', label: 'Test LOC', sort: (r) => locLines(r, 'test') },
-  { id: 'waiting', label: 'Waiting on', key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true },
-  { id: 'wait', label: 'Wait', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1 },
-  { id: 'assignees', label: 'Assignees', key: (r) => r.assignees ?? [] },
-  { id: 'class', label: 'Class', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), llm: true },
-  { id: 'impact', label: 'Impact', key: (r) => r.assessment?.impact ?? '', vocab: 'impact', order: enumOrder('impact'), llm: true },
-  { id: 'effort', label: 'Effort', key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true },
-  { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true },
-  { id: 'area', label: 'Areas', key: (r) => r.areas ?? [], sort: (r) => r.areas?.[0]?.toLowerCase() ?? null },
-  { id: 'ci', label: 'CI', key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci') },
-  { id: 'mergeable', label: 'Merge', key: mergeKey, vocab: 'merge', order: enumOrder('merge') },
-  { id: 'approvals', label: 'Approvals', key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1 },
-  { id: 'agent', label: 'Agent', key: (r) => r.agent_disclosure ?? '', vocab: 'agent', order: enumOrder('agent') },
-  { id: 'stale', label: 'Stale', key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale') },
-  { id: 'opened', label: 'Opened', sort: (r) => r.created_at },
-  { id: 'updated', label: 'Updated', sort: (r) => r.updated_at, firstDir: -1 },
-  { id: 'state', label: 'State', key: rowState, vocab: 'state', order: enumOrder('state') },
-  { id: 'serious', label: 'Serious fix', key: (r) => (r.assessment?.serious_fix ? 'yes' : ''), vocab: 'serious', order: ['yes'], llm: true },
-  { id: 'labels', label: 'Labels', key: (r) => r.labels ?? [] },
-  { id: 'repo', label: 'Repo', key: (r) => r.repo },
-  { id: 'closed', label: 'Closed', sort: (r) => r.closed_at, firstDir: -1 },
+  { id: 'author', label: 'Author', key: (r) => r.author, width: 120 },
+  { id: 'authorType', label: 'Author type', key: authorType, vocab: 'authorType', order: enumOrder('authorType'), width: 116 },
+  { id: 'loc', label: 'LOC', sort: (r) => locLines(r, 'source'), width: 84 },
+  { id: 'tloc', label: 'Test LOC', sort: (r) => locLines(r, 'test'), width: 84 },
+  { id: 'waiting', label: 'Waiting on', key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true, width: 120 },
+  { id: 'wait', label: 'Wait', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1, width: 62 },
+  { id: 'assignees', label: 'Assignees', key: (r) => r.assignees ?? [], width: 110 },
+  { id: 'assigned', label: 'Assigned', key: assignedKey, vocab: 'assigned', order: enumOrder('assigned'), width: 116 },
+  { id: 'class', label: 'Class', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), llm: true, width: 120 },
+  { id: 'impact', label: 'Impact', key: (r) => r.assessment?.impact ?? '', vocab: 'impact', order: enumOrder('impact'), llm: true, width: 96 },
+  { id: 'effort', label: 'Effort', key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true, width: 80 },
+  { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true, width: 160 },
+  { id: 'area', label: 'Areas', key: (r) => r.areas ?? [], sort: (r) => r.areas?.[0]?.toLowerCase() ?? null, width: 110 },
+  { id: 'ci', label: 'CI', key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci'), width: 44 },
+  { id: 'mergeable', label: 'Merge', key: mergeKey, vocab: 'merge', order: enumOrder('merge'), width: 100 },
+  { id: 'approvals', label: 'Approvals', key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1, width: 96 },
+  { id: 'agent', label: 'Agent', key: (r) => r.agent_disclosure ?? '', vocab: 'agent', order: enumOrder('agent'), width: 88 },
+  { id: 'stale', label: 'Stale', key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale'), width: 108 },
+  { id: 'opened', label: 'Opened', sort: (r) => r.created_at, width: 70 },
+  { id: 'updated', label: 'Updated', sort: (r) => r.updated_at, firstDir: -1, width: 74 },
+  { id: 'state', label: 'State', key: rowState, vocab: 'state', order: enumOrder('state'), width: 72 },
+  { id: 'serious', label: 'Serious fix', key: (r) => (r.assessment?.serious_fix ? 'yes' : ''), vocab: 'serious', order: ['yes'], llm: true, width: 84 },
+  { id: 'labels', label: 'Labels', key: (r) => r.labels ?? [], width: 170 },
+  { id: 'repo', label: 'Repo', key: (r) => r.repo, width: 130 },
+  { id: 'closed', label: 'Closed', sort: (r) => r.closed_at, firstDir: -1, width: 70 },
 ];
 
 export const COL = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
@@ -198,7 +240,8 @@ const DEFAULT_SORT = [{ col: 'wait', dir: -1 }];
 
 /**
  * Returns a complete, canonical view state from a partial one.
- * Unknown columns are dropped and filter values are sorted. `cols` lists the shown columns in display order.
+ * Unknown columns are dropped and filter values are sorted. `cols` is the set of shown columns, in
+ * `COLUMNS` order; the display order comes from the layout.
  */
 export function makeState(p = {}) {
   const filters = {};
@@ -211,9 +254,24 @@ export function makeState(p = {}) {
     group: COL[p.group]?.key ? p.group : null,
     filters,
     search: typeof p.search === 'string' ? p.search : '',
-    cols: [...new Set(Array.isArray(p.cols) ? p.cols : DEFAULT_COLS)].filter((c) => COL[c]),
+    cols: COLUMNS.map((c) => c.id).filter((c) => (Array.isArray(p.cols) ? p.cols : DEFAULT_COLS).includes(c)),
     toggles: Object.fromEntries(Object.keys(TOGGLES).map((t) => [t, !!(p.toggles?.[t] ?? DEFAULT_TOGGLES[t])])),
   };
+}
+
+/**
+ * Returns a complete layout from a partial one: `order` lists every column once, and `widths` maps
+ * column ids to widths in pixels. Columns absent from `order` take their place after their
+ * predecessor in `COLUMNS`.
+ */
+export function makeLayout(p) {
+  const order = [...new Set(Array.isArray(p?.order) ? p.order : [])].filter((c) => COL[c]);
+  COLUMNS.forEach((c, i) => {
+    if (!order.includes(c.id)) order.splice(i === 0 ? 0 : order.indexOf(COLUMNS[i - 1].id) + 1, 0, c.id);
+  });
+  const widths = {};
+  for (const [c, w] of Object.entries(p?.widths ?? {})) if (COL[c] && Number.isFinite(w) && w > 0) widths[c] = Math.round(w);
+  return { order, widths };
 }
 
 const sortParam = (sort) => sort.map((k) => (k.dir < 0 ? '-' : '') + k.col).join(',');
@@ -268,6 +326,7 @@ export function builtinViews(me) {
     ['Serious fixes', { filters: { serious: ['yes'] }, sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }] }],
     ['Long waits', { filters: { waiting: ['me', 'maintainer'], wait: ['14-29', '30+'] } }],
     ['Waiting on author', { filters: { waiting: ['author'] } }],
+    ['Unowned', { filters: { assigned: ['nobody', 'no_write'] }, toggles: { drafts: false, bots: false } }],
     ['Drafts', { filters: { state: ['draft'] }, sort: [{ col: 'updated', dir: -1 }] }],
     ['Mine', { filters: { author: [me] }, sort: [{ col: 'updated', dir: -1 }] }],
     ['Needs assessment', { filters: { stale: ['new', 'code', 'conversation'] }, group: 'stale' }],

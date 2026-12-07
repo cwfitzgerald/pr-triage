@@ -1,7 +1,7 @@
 // Application entry: loads data from the API, keeps the view state, and renders the toolbar and the table.
 
 import {
-  COLUMNS, COL, TOGGLES, makeState, encodeState, decodeState, sameState, builtinViews,
+  COLUMNS, COL, TOGGLES, makeState, makeLayout, encodeState, decodeState, sameState, builtinViews,
   filterSort, groupRows, valueCounts, valueLabel, passToggles, localDate, rowKey,
 } from './model.js';
 import { CELLS } from './cells.js';
@@ -9,6 +9,8 @@ import { renderDetail } from './detail.js';
 import { h, age, stamp } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
+const table = $('table');
+const colgroup = document.querySelector('#table colgroup');
 const thead = document.querySelector('#table thead');
 const tbody = document.querySelector('#table tbody');
 
@@ -20,6 +22,8 @@ const app = {
   views: [],
   builtins: [],
   state: makeState(),
+  /** Column order and widths for the whole tool, as made by `makeLayout`. Not part of a view. */
+  layout: makeLayout(null),
   /** Keys of rows with the expanded area open. */
   expanded: new Set(),
   /** `group column=value` ids of collapsed groups. */
@@ -34,7 +38,12 @@ const app = {
   areaHues: new Map(),
 };
 
-const ctx = () => ({ me: app.meta?.me, now: Date.now(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0 });
+/** Permission maps by repo slug, from `/api/meta`. */
+const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => [r.slug, r.permissions ?? {}]));
+
+const ctx = () => ({
+  me: app.meta?.me, now: Date.now(), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
+});
 
 // API.
 
@@ -91,6 +100,14 @@ async function loadHistory(row) {
   render();
 }
 
+async function loadLayout() {
+  app.layout = makeLayout((await api('GET', 'api/layout')).layout);
+}
+
+function saveLayout() {
+  api('PUT', 'api/layout', { layout: app.layout }).catch((e) => flash(e.message));
+}
+
 let flashTimer;
 function flash(msg) {
   $('status').textContent = msg;
@@ -119,6 +136,15 @@ function currentView() {
 
 // Rendering.
 
+/** The shown columns in layout order. */
+const visibleCols = () => app.layout.order.filter((id) => app.state.cols.includes(id));
+
+/** The width of a column in pixels, or undefined for a title without a set width. */
+const colWidth = (id) => app.layout.widths[id] ?? COL[id].width;
+
+/** The least width of a title column without a set width. */
+const TITLE_MIN = 260;
+
 function render() {
   const c = ctx();
   const rows = filterSort(app.rows, app.state, c);
@@ -130,19 +156,23 @@ function render() {
 
 function renderHead() {
   const { sort, filters } = app.state;
-  thead.replaceChildren(h('tr', null, app.state.cols.map((id) => {
+  const ids = visibleCols();
+  colgroup.replaceChildren(...ids.map((id) => h('col', { 'data-col': id, style: colWidth(id) ? `width:${colWidth(id)}px` : null })));
+  table.style.minWidth = `${ids.reduce((sum, id) => sum + (colWidth(id) ?? TITLE_MIN), 0)}px`;
+  thead.replaceChildren(h('tr', null, ids.map((id) => {
     const i = sort.findIndex((k) => k.col === id);
     const mark = i < 0 ? '' : (sort[i].dir < 0 ? '▼' : '▲') + (sort.length > 1 ? i + 1 : '');
     return h('th', {
       class: `col-${id}${filters[id] ? ' filtered' : ''}`, 'data-col': id, draggable: 'true',
-      title: 'Click to sort. Shift-click to add a sort key. Drag to move.',
+      title: 'Click to sort. Shift-click to add a sort key. Drag to move. Drag the right edge to resize.',
       'aria-sort': i === 0 ? (sort[0].dir < 0 ? 'descending' : 'ascending') : null,
-    }, COL[id].label, mark && h('span', { class: 'sort' }, mark));
+    }, h('span', { class: 'label' }, COL[id].label, mark && h('span', { class: 'sort' }, mark)),
+    h('span', { class: 'resizer', title: 'Drag to resize. Double-click to fit.' }));
   })));
 }
 
 function renderBody(rows, c) {
-  const cols = app.state.cols.map((id) => COL[id]);
+  const cols = visibleCols().map((id) => COL[id]);
   const out = [];
   const groups = app.state.group ? groupRows(rows, app.state.group, c) : [{ key: null, rows }];
   for (const g of groups) {
@@ -185,6 +215,7 @@ const detailCtx = {
   history: app.history,
   rowsByKey: app.byKey,
   cols: () => app.state.cols,
+  get permissions() { return permissions(); },
   isShown: (key) => app.shown.has(key),
   reveal,
 };
@@ -280,16 +311,23 @@ function renderFilterPanel() {
   $('filter-panel').replaceChildren(...lists);
 }
 
-/** Lists the shown columns in display order, then the hidden ones. */
+/** Lists all columns in layout order. Showing or hiding a column does not move it. */
 function renderColumnPanel() {
   const shown = new Set(app.state.cols);
-  const order = [...app.state.cols.map((id) => COL[id]), ...COLUMNS.filter((col) => !shown.has(col.id))];
-  $('column-panel').replaceChildren(...order.map((col) => h('label', null,
+  $('column-panel').replaceChildren(...app.layout.order.map((id) => h('label', null,
     h('input', {
-      type: 'checkbox', checked: shown.has(col.id),
-      onchange: (e) => setState({ cols: e.target.checked ? [...app.state.cols, col.id] : app.state.cols.filter((x) => x !== col.id) }),
-    }), ` ${col.label}`)),
-  h('button', { onclick: () => { setState({ cols: undefined }); renderColumnPanel(); } }, 'Default columns'));
+      type: 'checkbox', checked: shown.has(id),
+      onchange: (e) => setState({ cols: e.target.checked ? [...app.state.cols, id] : app.state.cols.filter((x) => x !== id) }),
+    }), ` ${COL[id].label}`)),
+  h('div', { class: 'buttons' },
+    h('button', { onclick: () => { setState({ cols: undefined }); renderColumnPanel(); } }, 'Default columns'),
+    h('button', { onclick: () => { setLayout(makeLayout(null)); renderColumnPanel(); } }, 'Reset layout')));
+}
+
+function setLayout(layout) {
+  app.layout = layout;
+  saveLayout();
+  render();
 }
 
 function renderSync() {
@@ -348,9 +386,12 @@ async function startSync() {
 
 const toggleBoxes = new Map();
 
+/** True while a resize gesture is in progress or has just ended, so the header click does not sort. */
+let resizing = false;
+
 function onHeaderClick(e) {
   const th = e.target.closest('th');
-  if (!th) return;
+  if (!th || resizing || e.target.closest('.resizer')) return;
   const id = th.dataset.col;
   const sort = app.state.sort;
   const i = sort.findIndex((k) => k.col === id);
@@ -366,6 +407,10 @@ function wireColumnDrag() {
   let dragged = null;
   const clear = () => thead.querySelectorAll('.drop').forEach((th) => th.classList.remove('drop'));
   thead.addEventListener('dragstart', (e) => {
+    if (resizing) {
+      e.preventDefault();
+      return;
+    }
     dragged = e.target.closest('th')?.dataset.col ?? null;
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', dragged ?? '');
@@ -383,13 +428,63 @@ function wireColumnDrag() {
     clear();
     const to = e.target.closest('th')?.dataset.col;
     if (!dragged || !to || to === dragged) return;
-    const cols = app.state.cols.filter((c) => c !== dragged);
-    const at = cols.indexOf(to) + (app.state.cols.indexOf(dragged) < app.state.cols.indexOf(to) ? 1 : 0);
-    cols.splice(at, 0, dragged);
+    const old = app.layout.order;
+    const order = old.filter((c) => c !== dragged);
+    order.splice(order.indexOf(to) + (old.indexOf(dragged) < old.indexOf(to) ? 1 : 0), 0, dragged);
     dragged = null;
-    setState({ cols });
+    setLayout({ ...app.layout, order });
   });
   thead.addEventListener('dragend', () => { dragged = null; clear(); });
+}
+
+/** The widest width that fitting a column to its content gives, in pixels. */
+const FIT_MAX = 480;
+
+/** Resizes a column by dragging the right edge of its header. A double-click fits the content. */
+function wireColumnResize() {
+  thead.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.resizer');
+    if (!handle) return;
+    e.preventDefault();
+    resizing = true;
+    const id = handle.parentElement.dataset.col;
+    const col = colgroup.querySelector(`col[data-col="${id}"]`);
+    const start = e.clientX, startW = handle.parentElement.offsetWidth;
+    let width = startW;
+    handle.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      width = Math.max(32, startW + ev.clientX - start);
+      col.style.width = `${width}px`;
+    };
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      setTimeout(() => { resizing = false; });
+      if (width !== startW) setLayout({ ...app.layout, widths: { ...app.layout.widths, [id]: width } });
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+  thead.addEventListener('dblclick', (e) => {
+    const handle = e.target.closest('.resizer');
+    if (!handle) return;
+    const id = handle.parentElement.dataset.col;
+    const widths = { ...app.layout.widths };
+    if (id === 'title') {
+      delete widths.title;
+    } else {
+      // In a very wide column nothing is cut, so the extent of each cell's content is its natural width.
+      colgroup.querySelector(`col[data-col="${id}"]`).style.width = '4000px';
+      const range = document.createRange();
+      const cells = [handle.parentElement, ...tbody.querySelectorAll(`td.col-${id}`)];
+      widths[id] = Math.ceil(Math.min(FIT_MAX, Math.max(32, ...cells.map((c) => {
+        range.selectNodeContents(c.querySelector('.label') ?? c);
+        const pad = parseFloat(getComputedStyle(c).paddingLeft) + parseFloat(getComputedStyle(c).paddingRight);
+        return range.getBoundingClientRect().width + pad + 2;
+      }))));
+    }
+    setLayout({ ...app.layout, widths });
+  });
 }
 
 function onBodyClick(e) {
@@ -466,6 +561,14 @@ function wireToolbar() {
   $('sync').addEventListener('click', startSync);
   thead.addEventListener('click', onHeaderClick);
   wireColumnDrag();
+  wireColumnResize();
+
+  const theme = $('theme');
+  theme.value = document.documentElement.dataset.theme ?? 'auto';
+  theme.addEventListener('change', () => {
+    document.documentElement.dataset.theme = theme.value;
+    localStorage.setItem('pr-triage.theme', theme.value);
+  });
   tbody.addEventListener('click', onBodyClick);
   // Enter on a focused row toggles its expanded area, and focus stays on the rebuilt row.
   tbody.addEventListener('keydown', (e) => {
@@ -507,7 +610,7 @@ async function init() {
     tbody.replaceChildren(h('tr', null, h('td', { class: 'bad' }, `Load failed: ${e.message}`)));
     return;
   }
-  await loadViews().catch((e) => flash(e.message));
+  await Promise.all([loadViews(), loadLayout()]).catch((e) => flash(e.message));
   app.state = decodeState(location.search);
   render();
   renderSync();
