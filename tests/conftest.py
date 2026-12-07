@@ -19,7 +19,7 @@ def repo() -> Repo:
 
 
 def user(login: str, typename: str = "User") -> dict:
-    return {"login": login, "__typename": typename}
+    return {"login": login, "__typename": typename, "avatarUrl": f"https://avatars.example/{login}"}
 
 
 def comment(at: str, login: str, association: str = "NONE", body: str = "hi", bot=False) -> dict:

@@ -1,9 +1,9 @@
 // Table cell renderers, one for each column id.
 
-import { h, extLink, age, stamp, avatar } from './dom.js';
+import { h, extLink, age, stamp, avatar, safeUrl } from './dom.js';
 import {
   LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, mergeKey,
-  valueLabel, COL, authorType, assignedKey, permTier, permOf,
+  valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed,
 } from './model.js';
 
 const num = (n) => n ?? 0;
@@ -32,44 +32,73 @@ function overrideMark(assessed) {
   return h('span', { class: 'ovr', title: `User override. Assessment: ${assessed ?? 'none'}` }, '✎');
 }
 
+/** Short definitions of the classes, for the class chip tooltip. */
+const CLASS_HELP = {
+  ready: 'A maintainer can approve and merge with no change.',
+  mechanical: 'Only steps with no thought are left (rebase, changelog, CI rerun).',
+  minor_work: 'Small real work is left.',
+  major_work: 'A rework, a split or many findings.',
+  needs_decision: 'A design or policy question blocks it.',
+  close: 'It must not land.',
+  status_only: 'A draft or bot PR that the LLM did not review.',
+};
+
+/** Short names of the waiting kinds, for a narrow column. */
+const WAITING_SHORT = { maintainer: 'mnt', author: 'auth', ci: 'CI', external: 'ext', nobody: '\u2014', none: '\u2014' };
+
+/** People in a cell after the first ones show as "+N". */
+const MAX_PEOPLE = 3;
+
 /**
- * A login with its picture, colored by permission tier (`write`, `triage` or none). The user shows
- * as an emphasized "you". `bare` leaves out the login text of others.
+ * One person: the picture, then the login colored by permission tier (`write`, `triage` or none).
+ * The user shows as an emphasized "you". `url` is a picture URL; `tag` follows the login.
  */
-export function person(login, me, tier, bare = false) {
-  if (login === me) return h('span', { class: 'person' }, avatar(login), h('b', { class: 'you' }, 'you'));
-  return h('span', { class: tier ? `person tier-${tier}` : 'person', title: tier ? `${login} (${tier})` : login }, avatar(login), !bare && login);
+export function person(login, { me, tier, url, title, cls = '', tag } = {}) {
+  return h('span', { class: `person ${cls}${tier ? ` tier-${tier}` : ''}`, title: title ?? (tier ? `${login} (${tier})` : login) },
+    avatar(login, url), login === me ? h('b', { class: 'you' }, 'you') : h('span', { class: 'login' }, login), tag);
 }
 
-/** People of a repo in one cell. With more than one, only the pictures (and "you") show. */
-export function people(list, ctx, repo) {
-  return list.map((l) => person(l, ctx.me, permTier(permOf(ctx, repo, l)), list.length > 1));
+/**
+ * People of a repo, one per line, at most `MAX_PEOPLE`; the rest show as "+N" with the logins in
+ * the tooltip. `extra(login)` gives more `person` options.
+ */
+export function people(list, ctx, repo, extra = () => ({})) {
+  const rest = list.slice(MAX_PEOPLE);
+  return h('span', { class: 'people' },
+    list.slice(0, MAX_PEOPLE).map((l) => person(l, { me: ctx.me, tier: permTier(permOf(ctx, repo, l)), ...extra(l) })),
+    rest.length > 0 && h('span', { class: 'more', title: rest.join('\n') }, `+${rest.length}`));
 }
 
-/** The author, colored by tier, with a marker for first-time authors. */
+/** The author, with a tag for bots and first-time authors. */
 function authorCell(row, ctx) {
   const t = authorType(row);
-  return h('span', { class: t === 'bot' ? 'bot' : '' },
-    person(row.author, ctx.me, t === 'write' || t === 'triage' ? t : null),
-    (t === 'first_timer' || t === 'first_pr') && h('span', { class: 'first', title: LABELS.authorType[t] }, '\u2726'));
+  const tag = t === 'bot' ? h('span', { class: 'chip at-bot tag' }, 'bot')
+    : (t === 'first_timer' || t === 'first_pr') && h('span', { class: 'first', title: LABELS.authorType[t] }, '\u2726');
+  return person(row.author, {
+    me: ctx.me, tier: t === 'write' || t === 'triage' ? t : null, url: safeUrl(row.author_avatar_url), tag,
+  });
 }
 
-function chip(vocab, value, cls) {
-  return value == null || value === '' ? '' : h('span', { class: `chip ${cls}-${value}` }, LABELS[vocab]?.[value] ?? value);
+function chip(vocab, value, cls, title) {
+  return value == null || value === '' ? '' : h('span', { class: `chip ${cls}-${value}`, title }, LABELS[vocab]?.[value] ?? value);
 }
 
+/**
+ * The people the PR waits on, the PR author if it waits on the author, else a chip of the kind.
+ * With no assessment, the state from GitHub events shows in the weaker `mech` style.
+ */
 function waitingCell(row, ctx) {
   const w = effWaiting(row);
-  if (!w) {
-    const k = waitingKey(row, ctx);
-    return h('span', { class: 'mech', title: 'No assessment. Waiting state from GitHub events.' },
-      k === 'me' ? 'you' : LABELS.waiting[k] ?? k);
-  }
-  const who = w.who ?? [];
+  const kind = w ? w.kind : waitingKey(row, ctx);
+  const who = w ? w.who ?? [] : kind === 'me' ? [ctx.me] : [];
+  const mech = w ? '' : ' mech';
+  const title = w ? [w.kind, w.why].filter(Boolean).join(': ') : 'No assessment. Waiting state from GitHub events.';
   const a = row.assessment?.waiting_on;
-  return h('span', { class: `wk wk-${w.kind}`, title: [w.kind, w.why].filter(Boolean).join(': ') },
-    who.length ? people(who, ctx, row.repo) : LABELS.waiting[w.kind] ?? w.kind,
-    waitingOverridden(row) && overrideMark(a ? `${a.kind} ${(a.who ?? []).join(', ')}` : null));
+  const body = who.length ? people(who, ctx, row.repo)
+    : kind === 'author' ? people([row.author], ctx, row.repo)
+      : twoForm(`wk-${kind}`, null, LABELS.waiting[kind] ?? kind, WAITING_SHORT[kind] ?? kind);
+  return h('span', { class: `wk${mech}`, title },
+    body, waitingOverridden(row) && overrideMark(a ? `${a.kind} ${(a.who ?? []).join(', ')}` : null));
 }
 
 function waitCell(row, ctx) {
@@ -81,33 +110,50 @@ function waitCell(row, ctx) {
   return h('span', { class: cls, title: `Since ${stamp(row.wait_since)} (${row.wait_rule ?? ''})` }, `${d}d`);
 }
 
+/** A chip with a full and a short text; a narrow column shows the short one. */
+function twoForm(cls, title, long, short) {
+  return h('span', { class: `chip ${cls}`, title }, h('span', { class: 'long' }, long), h('span', { class: 'short' }, short));
+}
+
 function ciCell(row) {
   const c = row.ci ?? {};
-  const text = { green: '✓', red: `✗${c.failed ? ` ${c.failed}` : ''}`, pending: '…' }[c.state] ?? '';
-  return text && h('span', { class: `ci-${c.state}`, title: `CI ${c.state}${c.failed ? `, ${c.failed} failed` : ''}` }, text);
+  const title = `CI ${c.state}${c.failed ? `, ${c.failed} failed` : ''}`;
+  if (c.state === 'green') return twoForm('ci-green', title, '\u2713 green', '\u2713');
+  if (c.state === 'red') return twoForm('ci-red', title, c.failed ? `${c.failed} failed` : 'failed', `\u2715${c.failed || ''}`);
+  if (c.state === 'pending') return twoForm('ci-pending', title, 'pending', '\u2026');
+  return '';
 }
 
 function mergeCell(row) {
   const k = mergeKey(row);
   const files = row.conflict_files ?? [];
-  const title = files.length ? `Conflicts:\n${files.join('\n')}` : valueLabel(COL.mergeable, k);
-  if (k === 'mergeable') return h('span', { class: 'mrg-mergeable', title }, '✓');
-  if (k === 'unknown') return h('span', { class: 'mrg-unknown', title }, '?');
-  if (k === 'trivial') return h('span', { class: 'clip mrg-trivial', title }, files.map((f) => f.split('/').pop()).join(', ') || 'trivial');
-  return h('span', { class: `chip mrg-${k}`, title }, 'conflict');
+  const title = [valueLabel(COL.mergeable, k), ...files].join('\n');
+  const [long, short] = {
+    mergeable: ['\u2713 clean', '\u2713'], unknown: ['unknown', '?'], code: ['conflict', '\u2715'], conflict: ['conflict', '\u2715'],
+    trivial: [files.length === 1 ? files[0].split('/').pop() : `${files.length} files`, 'C'],
+  }[k];
+  return twoForm(`mrg-${k}`, title, long, short);
 }
 
+/** Approvers, then people who requested changes, in the people layout. */
 function approvalsCell(row, ctx) {
-  const tier = (l) => permTier(permOf(ctx, row.repo, l));
-  const ap = row.approvals ?? [];
+  const ap = new Map((row.approvals ?? []).map((a) => [a.login, a.counts]));
   const cr = row.changes_requested ?? [];
-  return [
-    ap.map((a) => h('span', { class: `person${a.counts ? '' : ' weak'}${tier(a.login) ? ` tier-${tier(a.login)}` : ''}`, title: a.counts ? `${a.login} approved` : `${a.login} approved (does not count)` }, avatar(a.login))),
-    cr.map((l) => h('span', { class: `person changes${tier(l) ? ` tier-${tier(l)}` : ''}`, title: `${l} requested changes` }, avatar(l))),
-  ];
+  return people([...ap.keys(), ...cr.filter((l) => !ap.has(l))], ctx, row.repo, (l) => (ap.has(l)
+    ? { cls: ap.get(l) ? '' : 'weak', title: `${l} approved${ap.get(l) ? '' : ' (does not count)'}` }
+    : { cls: 'changes', title: `${l} requested changes` }));
 }
 
 const ageCell = (field) => (r, ctx) => h('span', { title: stamp(r[field]) }, age(r[field], ctx.now));
+
+const STALE_HELP = {
+  new: 'No assessment yet.',
+  code: 'The code changed after the assessment.',
+  conversation: 'The conversation changed after the assessment.',
+};
+
+const snoozeText = (r) => [r.user.snoozed_until && `until ${r.user.snoozed_until.slice(0, 10)}`,
+  r.user.snooze_until_change && 'until the PR changes'].filter(Boolean).join(', ');
 
 /** Renderers by column id. Each returns a node, a string or an array of these. */
 export const CELLS = {
@@ -116,12 +162,13 @@ export const CELLS = {
     'aria-pressed': String(!!r.user?.pinned), onclick: () => ctx.patch(r, { pinned: !r.user?.pinned }),
   }, r.user?.pinned ? '★' : '☆'),
   number: (r) => extLink(r.url, `${r.number}`),
-  title: (r) => [
+  title: (r, ctx) => h('span', { class: 'title-cell' },
     h('span', { class: 'title' }, extLink(r.url, r.title)),
     rowState(r) !== 'open' && h('span', { class: `chip state-${rowState(r)}` }, rowState(r)),
     r.merge_queue && h('span', { class: 'chip state-queued' }, 'queued'),
-    r.user?.note && h('span', { class: 'chip note', title: r.user.note }, 'note'),
-  ],
+    isSnoozed(r, ctx.today) && h('span', { class: 'chip snoozed', title: snoozeText(r) }, 'snoozed'),
+    r.stale !== 'fresh' && chip('stale', r.stale, 'st', STALE_HELP[r.stale]),
+    r.user?.note && h('span', { class: 'chip note', title: r.user.note }, 'note')),
   author: authorCell,
   authorType: (r) => chip('authorType', authorType(r), 'at'),
   loc: (r) => locCell(r, 'source'),
@@ -130,7 +177,7 @@ export const CELLS = {
   wait: waitCell,
   assignees: (r, ctx) => people(r.assignees ?? [], ctx, r.repo),
   assigned: (r, ctx) => chip('assigned', assignedKey(r, ctx), 'asg'),
-  class: (r) => [chip('classification', effClass(r), 'cls'),
+  class: (r) => [chip('classification', effClass(r), 'cls', CLASS_HELP[effClass(r)]),
     classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)],
   impact: (r) => [chip('impact', r.assessment?.impact, 'imp'),
     r.assessment?.serious_fix && h('span', { class: 'chip fix', title: 'Serious fix' }, 'fix')],
@@ -141,7 +188,7 @@ export const CELLS = {
   mergeable: mergeCell,
   approvals: approvalsCell,
   agent: (r) => (r.agent_disclosure === 'none' ? '' : chip('agent', r.agent_disclosure, 'agent')),
-  stale: (r) => (r.stale === 'fresh' ? '' : chip('stale', r.stale, 'st')),
+  stale: (r) => (r.stale === 'fresh' ? '' : chip('stale', r.stale, 'st', STALE_HELP[r.stale])),
   opened: ageCell('created_at'),
   updated: ageCell('updated_at'),
   state: (r) => chip('state', rowState(r), 'state'),

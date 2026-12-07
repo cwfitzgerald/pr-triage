@@ -259,6 +259,18 @@ def agent_disclosure(body: str | None) -> str:
     return "none" if NO_LLM.match(answer) else "assisted"
 
 
+def author_association(node: dict) -> str:
+    """Return the author association in lower case.
+
+    GitHub can give `FIRST_TIME_CONTRIBUTOR` to an author whose first pull request on GitHub this
+    is. An author with at most one pull request on GitHub is a `first_timer`.
+    """
+    association = node["authorAssociation"]
+    total = ((node["author"] or {}).get("pullRequests") or {}).get("totalCount")
+    first = association in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER")
+    return "first_timer" if first and total is not None and total <= 1 else association.lower()
+
+
 def build(repo: Repo, node: dict) -> dict:
     """Return the facts of a PR: the Row fields that sync owns."""
     evs = events(repo, node)
@@ -278,7 +290,8 @@ def build(repo: Repo, node: dict) -> dict:
         "author": login_of(author) or "ghost",
         "author_is_bot": is_bot(repo, author),
         "author_is_maintainer": is_maintainer(repo, login_of(author), node["authorAssociation"]),
-        "author_association": node["authorAssociation"].lower(),
+        "author_association": author_association(node),
+        "author_avatar_url": author["avatarUrl"] if author else None,
         "author_permission": repo.permissions.get(login_of(author)),
         "state": node["state"].lower(),
         "is_draft": node["isDraft"],

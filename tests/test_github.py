@@ -85,3 +85,17 @@ def test_context_roles():
     assert context.who(repo, {"login": "tri"}, "MEMBER")["role"] == "reviewer"
     assert context.who(repo, {"login": "x"}, "CONTRIBUTOR")["role"] == "other"
     assert context.who(repo, {"login": "y", "__typename": "Bot"}, "NONE")["role"] == "bot"
+
+
+def test_read_first_pr_counts():
+    data = {**RATE, "u0": {"pullRequests": {"totalCount": 1}}}
+    nodes = [
+        {
+            "authorAssociation": "FIRST_TIME_CONTRIBUTOR",
+            "author": {"login": "a", "__typename": "User"},
+        },
+        {"authorAssociation": "CONTRIBUTOR", "author": {"login": "b", "__typename": "User"}},
+    ]
+    sync.read_first_pr_counts(client_with({"data": data}), nodes)
+    assert nodes[0]["author"]["pullRequests"] == {"totalCount": 1}
+    assert "pullRequests" not in nodes[1]["author"]

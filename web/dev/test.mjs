@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
-  authorType, assignedKey, makeLayout, COLUMNS,
+  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -72,6 +72,42 @@ test('layout: every column once, missing columns in their default slot, valid wi
   assert.deepEqual(l.widths, { title: 300 });
   // The layout is not part of the view state or the URL.
   assert.ok(!('order' in makeState()) && !('widths' in makeState()));
+});
+
+test('column drop: insertion point, gaps next to the dragged column change nothing', () => {
+  const order = ['a', 'b', 'h', 'c', 'd', 'e'];
+  const vis = ['a', 'b', 'c', 'd', 'e'];
+  const mv = (target, side) => moveColumn(order, vis, 'c', target, side).filter((x) => vis.includes(x)).join('');
+  assert.equal(moveColumn(order, vis, 'c', 'c', 'left'), order);
+  assert.equal(moveColumn(order, vis, 'c', 'c', 'right'), order);
+  assert.equal(moveColumn(order, vis, 'c', 'b', 'right'), order);
+  assert.equal(moveColumn(order, vis, 'c', 'd', 'left'), order);
+  assert.equal(mv('b', 'left'), 'acbde');
+  assert.equal(mv('d', 'right'), 'abdce');
+  assert.equal(mv('a', 'left'), 'cabde');
+  assert.equal(mv('e', 'right'), 'abdec');
+  assert.equal(moveColumn(order, vis, 'c', 'e', 'left').join(), 'a,b,h,d,c,e');
+});
+
+test('fit width: widest content, no slack, cap only for long columns', () => {
+  assert.equal(fitWidth('pin', [22.2, 18]), 23);
+  assert.equal(fitWidth('loc', [40, 71.5]), 72);
+  assert.equal(fitWidth('title', [300, 1400]), 600);
+  assert.equal(fitWidth('author', [900]), 900);
+});
+
+test('search for a PR reference matches only that PR', () => {
+  assert.deepEqual(parsePrRef('https://github.com/gfx-rs/wgpu/pull/10506/files?x=1#diff'), { repo: 'gfx-rs/wgpu', number: 10506 });
+  assert.deepEqual(parsePrRef('see https://github.com/O/R/issues/7'), { repo: 'o/r', number: 7 });
+  assert.deepEqual(parsePrRef('gfx-rs/wgpu#123'), { repo: 'gfx-rs/wgpu', number: 123 });
+  assert.deepEqual(parsePrRef('#12'), { repo: null, number: 12 });
+  assert.equal(parsePrRef('barrier 12'), null);
+  assert.equal(parsePrRef('C#12x'), null);
+  const rs = [row(12), row(123), row(12, { repo: 'x/y' })];
+  const find = (q) => filterSort(rs, makeState({ search: q }), ctx).map((r) => `${r.repo}#${r.number}`);
+  assert.deepEqual(find('https://github.com/o/r/pull/12/changes'), ['o/r#12']);
+  assert.deepEqual(find('#12').sort(), ['o/r#12', 'x/y#12']);
+  assert.deepEqual(find('X/Y#12'), ['x/y#12']);
 });
 
 test('author type scale', () => {

@@ -1,8 +1,8 @@
 // Application entry: loads data from the API, keeps the view state, and renders the toolbar and the table.
 
 import {
-  COLUMNS, COL, TOGGLES, makeState, makeLayout, encodeState, decodeState, sameState, builtinViews,
-  filterSort, groupRows, valueCounts, valueLabel, passToggles, localDate, rowKey,
+  COLUMNS, COL, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
+  filterSort, groupRows, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed,
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
@@ -42,7 +42,7 @@ const app = {
 const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => [r.slug, r.permissions ?? {}]));
 
 const ctx = () => ({
-  me: app.meta?.me, now: Date.now(), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
+  me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
 });
 
 // API.
@@ -139,11 +139,11 @@ function currentView() {
 /** The shown columns in layout order. */
 const visibleCols = () => app.layout.order.filter((id) => app.state.cols.includes(id));
 
-/** The width of a column in pixels, or undefined for a title without a set width. */
+/** The width of a column in pixels: the user's, else the default. */
 const colWidth = (id) => app.layout.widths[id] ?? COL[id].width;
 
-/** The least width of a title column without a set width. */
-const TITLE_MIN = 260;
+/** The least width of a column, and of a people column (one picture and the padding). */
+const MIN_WIDTH = 16, MIN_PEOPLE_WIDTH = 34;
 
 function render() {
   const c = ctx();
@@ -157,8 +157,9 @@ function render() {
 function renderHead() {
   const { sort, filters } = app.state;
   const ids = visibleCols();
-  colgroup.replaceChildren(...ids.map((id) => h('col', { 'data-col': id, style: colWidth(id) ? `width:${colWidth(id)}px` : null })));
-  table.style.minWidth = `${ids.reduce((sum, id) => sum + (colWidth(id) ?? TITLE_MIN), 0)}px`;
+  // The table is as wide as its columns; a wider table scrolls to the right.
+  colgroup.replaceChildren(...ids.map((id) => h('col', { 'data-col': id, style: `width:${colWidth(id)}px` })));
+  table.style.width = `${ids.reduce((sum, id) => sum + colWidth(id), 0)}px`;
   thead.replaceChildren(h('tr', null, ids.map((id) => {
     const i = sort.findIndex((k) => k.col === id);
     const mark = i < 0 ? '' : (sort[i].dir < 0 ? '▼' : '▲') + (sort.length > 1 ? i + 1 : '');
@@ -166,13 +167,16 @@ function renderHead() {
       class: `col-${id}${filters[id] ? ' filtered' : ''}`, 'data-col': id, draggable: 'true',
       title: 'Click to sort. Shift-click to add a sort key. Drag to move. Drag the right edge to resize.',
       'aria-sort': i === 0 ? (sort[0].dir < 0 ? 'descending' : 'ascending') : null,
-    }, h('span', { class: 'label' }, COL[id].label, mark && h('span', { class: 'sort' }, mark)),
+      'aria-label': COL[id].label,
+    }, h('span', { class: 'label' }, COL[id].head ?? COL[id].label, mark && h('span', { class: 'sort' }, mark)),
     h('span', { class: 'resizer', title: 'Drag to resize. Double-click to fit.' }));
   })));
 }
 
 function renderBody(rows, c) {
   const cols = visibleCols().map((id) => COL[id]);
+  const tdClass = Object.fromEntries(cols.map((col) => [col.id,
+    `col-${col.id}${col.llm ? ' llm' : ''}${colWidth(col.id) < col.compactBelow ? ' compact' : ''}`]));
   const out = [];
   const groups = app.state.group ? groupRows(rows, app.state.group, c) : [{ key: null, rows }];
   for (const g of groups) {
@@ -189,9 +193,9 @@ function renderBody(rows, c) {
       const key = rowKey(r);
       const open = app.expanded.has(key);
       out.push(h('tr', {
-        class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}`, 'data-key': key, tabindex: 0,
-        title: r.stale !== 'fresh' ? `Assessment stale: ${valueLabel(COL.stale, r.stale ?? '')}` : null, 'aria-expanded': String(open),
-      }, cols.map((col) => h('td', { class: `col-${col.id}${col.llm ? ' llm' : ''}` }, CELLS[col.id](r, c)))));
+        class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
+        'aria-expanded': String(open),
+      }, cols.map((col) => h('td', { class: tdClass[col.id] }, CELLS[col.id](r, c)))));
       if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: cols.length }, detailFor(r))));
     }
   }
@@ -278,7 +282,7 @@ const LONG_LIST = 10;
  * active filter.
  */
 function renderFilterPanel() {
-  const c = { ...ctx(), today: localDate(Date.now()) };
+  const c = ctx();
   const base = app.rows.filter((r) => passToggles(r, app.state.toggles, c));
   const lists = [];
   for (const col of COLUMNS.filter((x) => x.key)) {
@@ -402,10 +406,22 @@ function onHeaderClick(e) {
   }
 }
 
-/** Moves a column to the drop position by dragging its header. */
+/**
+ * Moves a column by dragging its header. The drop goes to the gap nearest the pointer: the left or
+ * the right edge of the header under it. A marker shows that gap.
+ */
 function wireColumnDrag() {
   let dragged = null;
-  const clear = () => thead.querySelectorAll('.drop').forEach((th) => th.classList.remove('drop'));
+  const clear = () => thead.querySelectorAll('.drop-left, .drop-right').forEach((th) => th.classList.remove('drop-left', 'drop-right'));
+  /** The target column and side under the pointer, or null if the drop would change nothing. */
+  const dropAt = (e) => {
+    const th = e.target.closest('th');
+    if (!dragged || !th) return null;
+    const r = th.getBoundingClientRect();
+    const side = e.clientX < r.left + r.width / 2 ? 'left' : 'right';
+    const order = moveColumn(app.layout.order, app.state.cols, dragged, th.dataset.col, side);
+    return order === app.layout.order ? null : { th, side, order };
+  };
   thead.addEventListener('dragstart', (e) => {
     if (resizing) {
       e.preventDefault();
@@ -416,29 +432,22 @@ function wireColumnDrag() {
     e.dataTransfer.setData('text/plain', dragged ?? '');
   });
   thead.addEventListener('dragover', (e) => {
-    const th = e.target.closest('th');
-    if (!dragged || !th) return;
+    if (!dragged) return;
     e.preventDefault();
     clear();
-    th.classList.add('drop');
+    const at = dropAt(e);
+    if (at) at.th.classList.add(`drop-${at.side}`);
   });
   thead.addEventListener('dragleave', clear);
   thead.addEventListener('drop', (e) => {
     e.preventDefault();
     clear();
-    const to = e.target.closest('th')?.dataset.col;
-    if (!dragged || !to || to === dragged) return;
-    const old = app.layout.order;
-    const order = old.filter((c) => c !== dragged);
-    order.splice(order.indexOf(to) + (old.indexOf(dragged) < old.indexOf(to) ? 1 : 0), 0, dragged);
+    const at = dropAt(e);
     dragged = null;
-    setLayout({ ...app.layout, order });
+    if (at) setLayout({ ...app.layout, order: at.order });
   });
   thead.addEventListener('dragend', () => { dragged = null; clear(); });
 }
-
-/** The widest width that fitting a column to its content gives, in pixels. */
-const FIT_MAX = 480;
 
 /** Resizes a column by dragging the right edge of its header. A double-click fits the content. */
 function wireColumnResize() {
@@ -449,12 +458,14 @@ function wireColumnResize() {
     resizing = true;
     const id = handle.parentElement.dataset.col;
     const col = colgroup.querySelector(`col[data-col="${id}"]`);
-    const start = e.clientX, startW = handle.parentElement.offsetWidth;
+    const start = e.clientX, startW = colWidth(id), tableW = parseFloat(table.style.width);
     let width = startW;
     handle.setPointerCapture(e.pointerId);
     const move = (ev) => {
-      width = Math.max(32, startW + ev.clientX - start);
+      // The table grows with the column, so the other columns keep their widths.
+      width = Math.max(COL[id].people ? MIN_PEOPLE_WIDTH : MIN_WIDTH, startW + ev.clientX - start);
       col.style.width = `${width}px`;
+      table.style.width = `${tableW + width - startW}px`;
     };
     const up = () => {
       handle.removeEventListener('pointermove', move);
@@ -469,21 +480,24 @@ function wireColumnResize() {
     const handle = e.target.closest('.resizer');
     if (!handle) return;
     const id = handle.parentElement.dataset.col;
-    const widths = { ...app.layout.widths };
-    if (id === 'title') {
-      delete widths.title;
-    } else {
-      // In a very wide column nothing is cut, so the extent of each cell's content is its natural width.
-      colgroup.querySelector(`col[data-col="${id}"]`).style.width = '4000px';
-      const range = document.createRange();
-      const cells = [handle.parentElement, ...tbody.querySelectorAll(`td.col-${id}`)];
-      widths[id] = Math.ceil(Math.min(FIT_MAX, Math.max(32, ...cells.map((c) => {
-        range.selectNodeContents(c.querySelector('.label') ?? c);
-        const pad = parseFloat(getComputedStyle(c).paddingLeft) + parseFloat(getComputedStyle(c).paddingRight);
-        return range.getBoundingClientRect().width + pad + 2;
-      }))));
-    }
-    setLayout({ ...app.layout, widths });
+    // In a very wide column nothing is cut or wrapped, so the extent of each cell's content is its natural width.
+    colgroup.querySelector(`col[data-col="${id}"]`).style.width = '4000px';
+    table.style.width = 'auto';
+    const range = document.createRange();
+    const cells = [handle.parentElement, ...tbody.querySelectorAll(`td.col-${id}`)];
+    // A people column fits its full form, pictures and logins; other columns fit the form that shows.
+    const compact = !COL[id].people && colWidth(id) < COL[id].compactBelow;
+    if (COL[id].people) for (const c of cells) c.classList.remove('compact');
+    const width = fitWidth(id, cells.map((c) => {
+      range.selectNodeContents(c.querySelector('.label') ?? c);
+      const style = getComputedStyle(c);
+      return range.getBoundingClientRect().width + ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
+        .reduce((sum, p) => sum + parseFloat(style[p]), 0);
+    }));
+    // The fitted width keeps the form that was measured on the right side of the compact threshold.
+    const below = COL[id].compactBelow;
+    const fitted = !below ? width : compact ? Math.min(width, below - 1) : Math.max(width, below);
+    setLayout({ ...app.layout, widths: { ...app.layout.widths, [id]: fitted } });
   });
 }
 

@@ -15,7 +15,7 @@ CLASSIFICATIONS = {
     "major_work": "A lot of work",
     "needs_decision": "Needs decision",
     "close": "Close",
-    "status_only": "Status only",
+    "status_only": "Not reviewed",
 }
 
 WAITING_ON = {

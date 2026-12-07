@@ -315,3 +315,18 @@ def test_permissions_in_build(repo):
     assert f["author_association"] == "contributor"
     assert f["author_permission"] == "maintain"
     assert f["author_is_maintainer"] is True
+
+
+def test_author_association_first_timer(repo):
+    def assoc(association, total):
+        author = {"login": "a", "__typename": "User", "avatarUrl": "https://x/a.png"}
+        if total is not None:
+            author["pullRequests"] = {"totalCount": total}
+        return facts.build(repo, node() | {"author": author, "authorAssociation": association})
+
+    assert assoc("FIRST_TIME_CONTRIBUTOR", 1)["author_association"] == "first_timer"
+    assert assoc("FIRST_TIMER", 0)["author_association"] == "first_timer"
+    assert assoc("FIRST_TIME_CONTRIBUTOR", 5)["author_association"] == "first_time_contributor"
+    assert assoc("FIRST_TIME_CONTRIBUTOR", None)["author_association"] == "first_time_contributor"
+    assert assoc("CONTRIBUTOR", 1)["author_association"] == "contributor"
+    assert assoc("NONE", 1)["author_avatar_url"] == "https://x/a.png"

@@ -41,7 +41,7 @@ function discussion(row) {
   if (!d) return null;
   // The app removes the clamp and the button when the text fits.
   const body = markdown(d);
-  body.classList.add('clamped');
+  body.classList.add('discussion', 'clamped');
   const more = h('button', { class: 'link more' }, 'Show more');
   more.addEventListener('click', () => {
     more.textContent = body.classList.toggle('clamped') ? 'Show more' : 'Show less';
@@ -164,8 +164,8 @@ function controls(row, ctx) {
 }
 
 /** The sections of the expanded area, in order, for the main and the side column. */
-const MAIN = [nextAction, findings, summary, discussion, related, history];
-const SIDE = [facts, controls];
+const MAIN = [nextAction, findings, summary, discussion, related];
+const SIDE = [facts, controls, history];
 
 /** Builds the expanded area of a row. */
 export function renderDetail(row, ctx) {

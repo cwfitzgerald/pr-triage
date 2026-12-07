@@ -58,12 +58,17 @@ export function age(iso, now) {
   return `${Math.floor(min / 1440)}d`;
 }
 
-/** A GitHub profile picture. Only the encoded login goes into the URL. A picture that fails to load is hidden. */
-export function avatar(login) {
-  return h('img', {
-    class: 'av', src: `https://github.com/${encodeURIComponent(login)}.png?size=40`, alt: login, title: login,
-    loading: 'lazy', width: 16, height: 16, onerror: (e) => { e.target.style.visibility = 'hidden'; },
+/**
+ * A profile picture: `url` if given, else the GitHub picture of the login (only the encoded login
+ * goes into that URL). A picture that does not load becomes a circle with the first letter.
+ */
+export function avatar(login, url) {
+  const img = h('img', {
+    class: 'av', src: url ?? `https://github.com/${encodeURIComponent(login)}.png?size=40`, alt: '',
+    loading: 'lazy', width: 16, height: 16,
+    onerror: () => img.replaceWith(h('span', { class: 'av av-ph', 'aria-hidden': 'true' }, (login[0] ?? '?').toUpperCase())),
   });
+  return img;
 }
 
 /** A local date as `YYYY-MM-DD`. */

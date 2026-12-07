@@ -125,7 +125,11 @@ needs the queue command.
 - `author_is_maintainer`: the PR author is a maintainer.
 - `author_association`: the GitHub author association of the PR author, in lower case
   (`member`, `owner`, `collaborator`, `contributor`, `first_time_contributor`, `first_timer`,
-  `none`, `mannequin`).
+  `none`, `mannequin`). GitHub gives `first_time_contributor` also for the first pull request of
+  an author on GitHub, so an author with `first_time_contributor` or `first_timer` and at most one
+  pull request on GitHub is `first_timer`. GitHub is slow to count pull requests, so sync reads
+  the count only for those authors, in a separate batched query.
+- `author_avatar_url`: the GitHub avatar URL of the PR author, also for bots.
 - `author_permission`: the permission of the PR author (`admin`, `maintain`, `write`, `triage`,
   `read`), or null if the author is not a collaborator.
 
@@ -201,7 +205,7 @@ The display names of the classes are:
 - `major_work`: A lot of work
 - `needs_decision`: Needs decision
 - `close`: Close
-- `status_only`: Status only
+- `status_only`: Not reviewed
 
 The frontend owns all display labels.
 
@@ -277,6 +281,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   "repo": "gfx-rs/wgpu", "number": 11205, "url": "https://github.com/gfx-rs/wgpu/pull/11205",
   "title": "...", "author": "someone", "author_is_bot": false, "author_is_maintainer": false,
   "author_association": "contributor", "author_permission": null,
+  "author_avatar_url": "https://avatars.githubusercontent.com/u/1?v=4",
   "state": "open", "is_draft": false, "merge_queue": false,
   "created_at": "...", "updated_at": "...", "closed_at": null, "last_human_activity_at": "...",
   "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",

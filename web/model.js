@@ -10,7 +10,7 @@ const DAY_MS = 86400000;
 export const LABELS = {
   classification: {
     ready: 'Ready to land', mechanical: 'Mechanical fix', minor_work: 'A bit of work',
-    major_work: 'A lot of work', needs_decision: 'Needs decision', close: 'Close', status_only: 'Status only',
+    major_work: 'A lot of work', needs_decision: 'Needs decision', close: 'Close', status_only: 'Not reviewed',
   },
   waiting: {
     me: 'you', maintainer: 'maintainer', author: 'author', ci: 'CI', external: 'external',
@@ -161,31 +161,32 @@ export function rowKey(row) {
 // a string or an array of strings, used to filter and group. `vocab` names its `LABELS` entry, and
 // `order` gives the rank of its values; ranked values sort by rank. `sort(row, ctx)` gives the sort
 // value when it is not the rank. `firstDir` is the direction of the first click (1 ascending, -1 descending).
-// `llm` marks columns that come from the assessment. `width` is the default width in pixels; the
-// title has none and takes the free width. The order of `COLUMNS` is the default layout order.
+// `llm` marks columns that come from the assessment. `width` is the default width in pixels, and
+// `head` replaces `label` in the header. `people` marks columns of people. A column narrower than
+// `compactBelow` pixels shows its compact form (for people, only the pictures). The order of `COLUMNS` is the default layout order.
 
 const enumOrder = (vocab) => Object.keys(LABELS[vocab]);
 
 export const COLUMNS = [
-  { id: 'pin', label: 'Pin', key: (r) => (r.user?.pinned ? 'pinned' : ''), vocab: 'pin', order: ['pinned'], width: 40 },
+  { id: 'pin', label: 'Pin', head: '', key: (r) => (r.user?.pinned ? 'pinned' : ''), vocab: 'pin', order: ['pinned'], width: 24 },
   { id: 'number', label: '#', sort: (r) => r.number, firstDir: -1, width: 64 },
-  { id: 'title', label: 'Title', sort: (r) => r.title.toLowerCase() },
-  { id: 'author', label: 'Author', key: (r) => r.author, width: 120 },
+  { id: 'title', label: 'Title', sort: (r) => r.title.toLowerCase(), width: 480 },
+  { id: 'author', label: 'Author', people: true, compactBelow: 90, key: (r) => r.author, width: 140 },
   { id: 'authorType', label: 'Author type', key: authorType, vocab: 'authorType', order: enumOrder('authorType'), width: 116 },
-  { id: 'loc', label: 'LOC', sort: (r) => locLines(r, 'source'), width: 84 },
-  { id: 'tloc', label: 'Test LOC', sort: (r) => locLines(r, 'test'), width: 84 },
-  { id: 'waiting', label: 'Waiting on', key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true, width: 120 },
+  { id: 'loc', label: 'LOC', sort: (r) => locLines(r, 'source'), width: 100 },
+  { id: 'tloc', label: 'Test LOC', sort: (r) => locLines(r, 'test'), width: 92 },
+  { id: 'waiting', label: 'Waiting on', people: true, compactBelow: 90, key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true, width: 120 },
   { id: 'wait', label: 'Wait', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1, width: 62 },
-  { id: 'assignees', label: 'Assignees', key: (r) => r.assignees ?? [], width: 110 },
+  { id: 'assignees', label: 'Assignees', people: true, compactBelow: 90, key: (r) => r.assignees ?? [], width: 110 },
   { id: 'assigned', label: 'Assigned', key: assignedKey, vocab: 'assigned', order: enumOrder('assigned'), width: 116 },
   { id: 'class', label: 'Class', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), llm: true, width: 120 },
   { id: 'impact', label: 'Impact', key: (r) => r.assessment?.impact ?? '', vocab: 'impact', order: enumOrder('impact'), llm: true, width: 96 },
   { id: 'effort', label: 'Effort', key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true, width: 80 },
   { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true, width: 160 },
   { id: 'area', label: 'Areas', key: (r) => r.areas ?? [], sort: (r) => r.areas?.[0]?.toLowerCase() ?? null, width: 110 },
-  { id: 'ci', label: 'CI', key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci'), width: 44 },
-  { id: 'mergeable', label: 'Merge', key: mergeKey, vocab: 'merge', order: enumOrder('merge'), width: 100 },
-  { id: 'approvals', label: 'Approvals', key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1, width: 96 },
+  { id: 'ci', label: 'CI', compactBelow: 80, key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci'), width: 44 },
+  { id: 'mergeable', label: 'Merge', compactBelow: 90, key: mergeKey, vocab: 'merge', order: enumOrder('merge'), width: 58 },
+  { id: 'approvals', label: 'Approvals', people: true, compactBelow: 90, key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1, width: 96 },
   { id: 'agent', label: 'Agent', key: (r) => r.agent_disclosure ?? '', vocab: 'agent', order: enumOrder('agent'), width: 88 },
   { id: 'stale', label: 'Stale', key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale'), width: 108 },
   { id: 'opened', label: 'Opened', sort: (r) => r.created_at, width: 70 },
@@ -272,6 +273,30 @@ export function makeLayout(p) {
   const widths = {};
   for (const [c, w] of Object.entries(p?.widths ?? {})) if (COL[c] && Number.isFinite(w) && w > 0) widths[c] = Math.round(w);
   return { order, widths };
+}
+
+/**
+ * Moves column `dragged` to the gap on `side` (`left` or `right`) of column `target`, as seen among
+ * the `visible` columns. A gap next to the dragged column leaves the order as it is.
+ */
+export function moveColumn(order, visible, dragged, target, side) {
+  const vis = order.filter((c) => visible.includes(c));
+  const gap = vis.indexOf(target) + (side === 'right' ? 1 : 0);
+  const from = vis.indexOf(dragged);
+  if (from < 0 || gap === from || gap === from + 1) return order;
+  const out = order.filter((c) => c !== dragged);
+  out.splice(out.indexOf(target) + (side === 'right' ? 1 : 0), 0, dragged);
+  return out;
+}
+
+/** Columns whose content can be long; fitting them to the content stops at `FIT_CAP` pixels. */
+const FIT_CAPPED = new Set(['title', 'next', 'labels']);
+const FIT_CAP = 600;
+
+/** The width that shows the widest content (in pixels, padding included) of a column without cutting. */
+export function fitWidth(colId, contentWidths) {
+  const w = Math.ceil(Math.max(0, ...contentWidths));
+  return FIT_CAPPED.has(colId) ? Math.min(FIT_CAP, w) : w;
 }
 
 const sortParam = (sort) => sort.map((k) => (k.dir < 0 ? '-' : '') + k.col).join(',');
@@ -363,14 +388,30 @@ export function passToggles(row, toggles, ctx) {
   return true;
 }
 
-/** Filters and sorts the rows. Pinned rows come first. The search matches all words, without case. */
+/**
+ * The PR that a search names, as `{repo, number}`, or null. It finds a GitHub pull or issue URL
+ * (with any trailing path, query or fragment), `owner/repo#N` or `#N`. `repo` is lower case, or
+ * null for `#N`.
+ */
+export function parsePrRef(search) {
+  const url = /github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)/i.exec(search);
+  const short = url ?? /(?:^|\s)([\w.-]+\/[\w.-]+)?#(\d+)(?![\w#])/.exec(search);
+  return short ? { repo: short[1]?.toLowerCase() ?? null, number: Number(short[2]) } : null;
+}
+
+/**
+ * Filters and sorts the rows. Pinned rows come first. A search that names a PR (see `parsePrRef`)
+ * matches only that PR; another search matches all words, without case.
+ */
 export function filterSort(rows, state, ctx) {
   ctx = { ...ctx, today: localDate(ctx.now) };
-  const words = state.search.toLowerCase().split(/\s+/).filter(Boolean);
+  const ref = parsePrRef(state.search);
+  const words = ref ? [] : state.search.toLowerCase().split(/\s+/).filter(Boolean);
   const filters = Object.entries(state.filters).map(([c, vals]) => [COL[c], new Set(vals)]);
   const out = rows.filter((r) =>
     passToggles(r, state.toggles, ctx)
     && filters.every(([col, set]) => keysOf(col, r, ctx).some((k) => set.has(k)))
+    && (!ref || (r.number === ref.number && (!ref.repo || r.repo.toLowerCase() === ref.repo)))
     && (!words.length || words.every((w) => haystack(r).includes(w))));
 
   const keys = state.sort.map((k) => ({ col: COL[k.col], dir: k.dir }));

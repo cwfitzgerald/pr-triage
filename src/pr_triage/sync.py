@@ -40,7 +40,8 @@ nodes {
 
 PR_FIELDS = f"""
 id number title url state isDraft createdAt updatedAt closedAt
-author {{ login __typename }} authorAssociation
+author {{ login __typename avatarUrl }}
+authorAssociation
 headRefOid baseRefName baseRef {{ target {{ oid }} }} body mergeable reviewDecision changedFiles
 labels(first: 50) {{ nodes {{ name }} }}
 assignees(first: 20) {{ nodes {{ login }} }}
@@ -129,6 +130,32 @@ def read_nodes(client: Client, ids: list[str], fields: str) -> dict[str, dict]:
         )
         out |= {n["id"]: n for n in data["nodes"] if n}
     return out
+
+
+def read_first_pr_counts(client: Client, nodes: list[dict]) -> None:
+    """Add `pullRequests.totalCount` to the authors that GitHub calls first-time contributors.
+
+    The count is slow for GitHub to compute, so only these authors get it, in batched queries.
+    """
+    first = [
+        n
+        for n in nodes
+        if n["authorAssociation"] in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER")
+        and (n["author"] or {}).get("__typename") == "User"
+    ]
+    logins = sorted({n["author"]["login"] for n in first})
+    totals = {}
+    for k in range(0, len(logins), 50):
+        chunk = logins[k : k + 50]
+        parts = [
+            f"u{i}: user(login: {json.dumps(login)}) {{ pullRequests {{ totalCount }} }}"
+            for i, login in enumerate(chunk)
+        ]
+        data = client.query("query { " + "\n".join(parts) + " }")
+        totals |= {login: data[f"u{i}"] for i, login in enumerate(chunk) if data[f"u{i}"]}
+    for n in first:
+        if user := totals.get(n["author"]["login"]):
+            n["author"]["pullRequests"] = user["pullRequests"]
 
 
 def requery_mergeable(client: Client, nodes: list[dict]) -> None:
@@ -258,6 +285,7 @@ def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Re
     # PRs by the Mergify app are merge queue PRs.
     nodes = [n for n in nodes if (n["author"] or {}).get("login") != "mergify"]
     requery_mergeable(client, nodes)
+    read_first_pr_counts(client, nodes)
     gone = read_gone(client, conn, repo, {n["id"] for n in nodes})
     git_start = time.monotonic()
     conflicts, new_conflicts, git_error = find_conflicts(conn, repo, nodes)
