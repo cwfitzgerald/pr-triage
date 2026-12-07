@@ -9,6 +9,8 @@ long, and give the maintainer a head start on each review.
 ## Non-goals
 
 - The tool does not write to GitHub. All GitHub access is read only.
+- In the local checkout of a repository, the tool writes only refs under `refs/triage/*` and git
+  objects. It does not change other refs, the index or the working tree.
 - The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
 - The frontend has no build step. Libraries are vendored files under `web/vendor/`.
 
@@ -44,6 +46,7 @@ guidance = "gfx-rs-wgpu.md"     # file in the skill's repos/ directory
 extra_maintainers = ["andyleiserson", "Vecvec"]   # maintainers that GitHub reports as CONTRIBUTOR
 bots = ["renovate", "mergify"]
 queue_label = "queue: queued"   # optional; the label that the merge queue sets on a queued PR
+trivial_conflict_paths = ["CHANGELOG.md"]   # optional; conflicts in these files are trivial
 test_paths = ["tests/**", "**/tests/**", "cts_runner/**"]
 generated_paths = ["naga/tests/out/**", "**/Cargo.lock", "**/*.snap"]
 
@@ -108,8 +111,26 @@ needs the queue command.
   `unknown`, an answer such as "no" or "none" gives `none`, other text gives `assisted`.
 - `last_human_activity_at`: the last commit, force push, review or comment that is not from a bot.
 - `last_push_at`: the last force push or commit that is not a merge.
+- `conflict_kind` and `conflict_files`: see "Conflicts".
 - `approvals`: the latest approval of each reviewer. `counts` is true for a `MEMBER` or `OWNER`,
   or a user in `extra_maintainers`.
+
+### Conflicts
+
+GitHub does not report which files conflict. After the GitHub reads, sync computes them in the
+local checkout for each open PR with `mergeable = conflicting`. It fetches the PR heads and their
+base branches in one `git fetch`, as `triage fetch` does, and runs
+`git merge-tree --write-tree --name-only` with the current base commit and the PR head.
+`--write-tree` adds git objects and writes no ref, no index and no working tree. Sync stores the
+head and base commits of each result, and computes again only when one of them changes.
+
+- `conflict_files`: the conflicted paths. Empty if the PR is mergeable, or if the files are not known.
+- `conflict_kind`: `trivial` if every conflicted file matches `trivial_conflict_paths`, `code` if
+  another file conflicts, null if the PR is mergeable or unknown, or if the files are not known
+  (no checkout in the config, a failed fetch or merge, or a local merge without conflicts).
+
+A failure of the git step does not fail the sync. Sync prints the count of PRs whose files are not
+known. A failed fetch is also the `last_error` of the repository.
 
 ## Assessments
 
@@ -245,7 +266,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   "approvals": [{"login": "x", "counts": true}], "changes_requested": ["y"], "review_decision": "REVIEW_REQUIRED",
   "loc": {"source": {"add": 10, "del": 2}, "test": {"add": 30, "del": 0}, "generated": {"add": 400, "del": 12}},
   "files_changed": 7,
-  "mergeable": "mergeable", "ci": {"state": "red", "failed": 2},
+  "mergeable": "conflicting", "conflict_kind": "trivial", "conflict_files": ["CHANGELOG.md"],
+  "ci": {"state": "red", "failed": 2},
   "agent_disclosure": "assisted",
   "wait_since": "...", "wait_rule": "author_acted", "mech_waiting": "maintainer",
   "stale": "fresh",

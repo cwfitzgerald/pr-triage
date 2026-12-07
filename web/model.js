@@ -20,7 +20,7 @@ export const LABELS = {
   effort: { small: 'small', medium: 'medium', large: 'large' },
   stale: { new: 'new', code: 'code changed', conversation: 'new activity', fresh: 'fresh' },
   ci: { red: 'red', pending: 'pending', green: 'green', none: 'none' },
-  mergeable: { conflicting: 'conflict', unknown: 'unknown', mergeable: 'mergeable' },
+  merge: { code: 'code conflict', conflict: 'conflict', trivial: 'trivial conflict', unknown: 'unknown', mergeable: 'mergeable' },
   decision: {
     APPROVED: 'approved', CHANGES_REQUESTED: 'changes requested', REVIEW_REQUIRED: 'review required',
   },
@@ -85,10 +85,19 @@ export function rowState(row) {
   return row.state === 'open' && row.is_draft ? 'draft' : row.state;
 }
 
-/** Added and deleted lines of source plus test. */
-export function locTotal(row) {
-  const s = row.loc?.source ?? {}, t = row.loc?.test ?? {};
-  return (s.add ?? 0) + (s.del ?? 0) + (t.add ?? 0) + (t.del ?? 0);
+/** Added plus deleted lines of one class: `source`, `test` or `generated`. */
+export function locLines(row, cls) {
+  const x = row.loc?.[cls] ?? {};
+  return (x.add ?? 0) + (x.del ?? 0);
+}
+
+/**
+ * The merge state: `mergeable`, `trivial` or `code` conflict, `conflict` if the kind of conflict
+ * is not known, or `unknown`.
+ */
+export function mergeKey(row) {
+  if (row.mergeable === 'conflicting') return row.conflict_kind === 'trivial' || row.conflict_kind === 'code' ? row.conflict_kind : 'conflict';
+  return row.mergeable === 'mergeable' ? 'mergeable' : 'unknown';
 }
 
 /** True if the PR is snoozed today. `today` is a local `YYYY-MM-DD` date. */
@@ -113,7 +122,7 @@ export function rowKey(row) {
 // a string or an array of strings, used to filter and group. `vocab` names its `LABELS` entry, and
 // `order` gives the rank of its values; ranked values sort by rank. `sort(row, ctx)` gives the sort
 // value when it is not the rank. `firstDir` is the direction of the first click (1 ascending, -1 descending).
-// `llm` marks columns that come from the assessment.
+// `llm` marks columns that come from the assessment. `single` marks columns filtered by one value at most.
 
 const enumOrder = (vocab) => Object.keys(LABELS[vocab]);
 
@@ -122,7 +131,8 @@ export const COLUMNS = [
   { id: 'number', label: '#', sort: (r) => r.number, firstDir: -1 },
   { id: 'title', label: 'Title', sort: (r) => r.title.toLowerCase() },
   { id: 'author', label: 'Author', key: (r) => r.author },
-  { id: 'loc', label: 'LOC (test)', sort: locTotal },
+  { id: 'loc', label: 'LOC', sort: (r) => locLines(r, 'source') },
+  { id: 'tloc', label: 'Test LOC', sort: (r) => locLines(r, 'test') },
   { id: 'waiting', label: 'Waiting on', key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true },
   { id: 'wait', label: 'Wait', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1 },
   { id: 'assignees', label: 'Assignees', key: (r) => r.assignees ?? [] },
@@ -130,9 +140,9 @@ export const COLUMNS = [
   { id: 'impact', label: 'Impact', key: (r) => r.assessment?.impact ?? '', vocab: 'impact', order: enumOrder('impact'), llm: true },
   { id: 'effort', label: 'Effort', key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true },
   { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true },
-  { id: 'area', label: 'Area', key: (r) => r.area ?? '' },
+  { id: 'area', label: 'Area', key: (r) => r.area ?? '', single: true },
   { id: 'ci', label: 'CI', key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci') },
-  { id: 'mergeable', label: 'Merge', key: (r) => r.mergeable ?? '', vocab: 'mergeable', order: enumOrder('mergeable') },
+  { id: 'mergeable', label: 'Merge', key: mergeKey, vocab: 'merge', order: enumOrder('merge') },
   { id: 'approvals', label: 'Approvals', key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1 },
   { id: 'agent', label: 'Agent', key: (r) => r.agent_disclosure ?? '', vocab: 'agent', order: enumOrder('agent') },
   { id: 'stale', label: 'Stale', key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale') },
@@ -148,8 +158,8 @@ export const COLUMNS = [
 export const COL = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
 
 export const DEFAULT_COLS = [
-  'pin', 'number', 'title', 'author', 'loc', 'waiting', 'wait', 'assignees', 'class', 'impact',
-  'effort', 'next', 'area', 'ci', 'mergeable', 'stale',
+  'pin', 'number', 'title', 'author', 'loc', 'tloc', 'waiting', 'wait', 'assignees', 'class', 'impact',
+  'effort', 'next', 'area', 'ci', 'mergeable',
 ];
 
 /** The label of a discrete value of a column. */
@@ -188,20 +198,21 @@ const DEFAULT_SORT = [{ col: 'wait', dir: -1 }];
 
 /**
  * Returns a complete, canonical view state from a partial one.
- * Unknown columns are dropped, filter values are sorted and columns are in table order.
+ * Unknown columns are dropped and filter values are sorted. `cols` lists the shown columns in display order.
  */
 export function makeState(p = {}) {
   const filters = {};
   for (const [c, vals] of Object.entries(p.filters ?? {})) {
-    if (COL[c]?.key && Array.isArray(vals) && vals.length) filters[c] = [...new Set(vals.map(String))].sort();
+    if (!COL[c]?.key || !Array.isArray(vals) || !vals.length) continue;
+    const uniq = [...new Set(vals.map(String))];
+    filters[c] = (COL[c].single ? uniq.slice(0, 1) : uniq).sort();
   }
-  const cols = new Set((Array.isArray(p.cols) ? p.cols : DEFAULT_COLS).filter((c) => COL[c]));
   return {
     sort: (Array.isArray(p.sort) ? p.sort : DEFAULT_SORT).filter((k) => COL[k?.col]).map((k) => ({ col: k.col, dir: k.dir < 0 ? -1 : 1 })),
     group: COL[p.group]?.key ? p.group : null,
     filters,
     search: typeof p.search === 'string' ? p.search : '',
-    cols: COLUMNS.map((c) => c.id).filter((c) => cols.has(c)),
+    cols: [...new Set(Array.isArray(p.cols) ? p.cols : DEFAULT_COLS)].filter((c) => COL[c]),
     toggles: Object.fromEntries(Object.keys(TOGGLES).map((t) => [t, !!(p.toggles?.[t] ?? DEFAULT_TOGGLES[t])])),
   };
 }
@@ -218,7 +229,7 @@ export function encodeState(state) {
   for (const c of Object.keys(s.filters).sort()) for (const v of s.filters[c]) p.append(`f.${c}`, v);
   const shown = Object.keys(TOGGLES).filter((t) => s.toggles[t]).join(',');
   if (shown !== Object.keys(TOGGLES).filter((t) => DEFAULT_TOGGLES[t]).join(',')) p.set('show', shown);
-  if (s.cols.join() !== makeState().cols.join()) p.set('cols', s.cols.join(','));
+  if (s.cols.join() !== DEFAULT_COLS.join()) p.set('cols', s.cols.join(','));
   return p.toString();
 }
 

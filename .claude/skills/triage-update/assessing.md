@@ -12,7 +12,8 @@ If a PR does not fit the guidance, use judgment and say why in the discussion.
 
 `uv run triage context SLUG N...` prints, for each PR: the facts, the description, the
 conversation with inline threads, the failed checks, the note of the maintainer, and the current
-assessment if there is one. The output is large: ask for two to four PRs at a time, write the
+assessment if there is one. For a PR with a conflict, the facts give `conflict_files` and
+`conflict_kind`; a `trivial` conflict (a changelog file only) is a mechanical step. The output is large: ask for two to four PRs at a time, write the
 output to a file under `var/`, and read the file. Read the repository guidance file for the rules
 of the project. Read-only `gh` commands are permitted for what the context does not hold, for
 example `gh run view --log-failed` for the cause of a red check, or `gh issue view` for a linked issue.
@@ -27,7 +28,6 @@ of a PR is `base_ref` in the context. Do not check out a branch:
 - Diff: `git -C <checkout> diff refs/triage/base-<branch>...refs/triage/pr-N` (three dots)
 - File at the head: `git -C <checkout> show refs/triage/pr-N:<path>`
 - Search the head: `git -C <checkout> grep <pattern> refs/triage/pr-N -- <path>`
-- Conflicting files: `git -C <checkout> merge-tree --write-tree --name-only refs/triage/base-<branch> refs/triage/pr-N`
 
 The working tree of the checkout is the private work of the maintainer and can differ from the
 project. Read project files (the PR template, contribution rules) from `refs/triage/base-<branch>`,
@@ -112,21 +112,26 @@ empty-array case." If the maintainer has nothing to do, say so and say what the 
 
 ### `summary`
 
-Two to four sentences: what the PR does and why. Describe the change, not the conversation.
+Two or three short sentences: what the PR does and why. Describe the change, not the conversation,
+and not each edit; a reader who knows the project must get the point in one read.
 
 ### `discussion`
 
-Markdown, free form. This is what the maintainer reads to get up to speed without the PR page. Useful content:
+Markdown. The maintainer reads it in place of the PR page, and reads many of them. Make it short:
+at most six bullets, one or two lines each, each with a bold label. Write only what he needs to
+decide and act. Useful labels:
 
-- The state of the review: who approved, who requested changes, which threads are open.
-- The cause of red CI, and if the PR or the infrastructure caused it.
-- The steps to land, as a short list.
-- Open questions and the positions that people took.
-- What the agent boxes of the PR template say, if the project has them.
-- What you did not check.
+- **Review:** who approved, who requested changes, which threads are open.
+- **CI:** the cause of red CI, and if the PR or the infrastructure caused it. Omit if CI is green.
+- **To land:** the steps that are left, in order, in one line.
+- **Open question:** a decision that is open and the positions that people took.
+- **LLM use:** what the author states, in a few words. Omit if the author states nothing.
+- **Not checked:** what you did not read or could not confirm.
 
-Write `#1234` for PRs and issues, and `@name` for users. Write dates, not "3 days ago". Do not
-repeat the summary or the findings.
+Do not tell how you traced the code; a problem goes in `findings`, and a part that is in order
+needs no text. Do not repeat the summary, the findings, the next action, or facts that the table
+shows (CI state, conflicts, wait, dates, line counts). Write `#1234` for PRs and issues, and
+`@name` for users. Write dates, not "3 days ago".
 
 ### `findings`
 

@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import assess, config, context, db, github, importmd, sync
+from . import assess, checkout, config, context, db, github, importmd, sync
 
 
 def dump(value) -> None:
@@ -34,6 +34,12 @@ def cmd_sync(cfg: config.Config, args) -> None:
             f"{r['unsnoozed']} snoozes cleared; GraphQL cost {r['cost']} "
             f"({r['remaining']} left); {r['seconds']} s"
         )
+        print(
+            f"  conflict check: {r['conflicts_checked']} PRs merged in the checkout, "
+            f"{r['conflicts_unknown']} unknown; {r['git_seconds']} s"
+        )
+        if r["git_error"]:
+            print(f"  {r['git_error']}", file=sys.stderr)
 
 
 def cmd_worklist(cfg: config.Config, args) -> None:
@@ -58,14 +64,10 @@ def cmd_fetch(cfg: config.Config, args) -> None:
         if row is None:
             raise SystemExit(f"#{n} is not in the database; run `triage sync`")
         bases[n] = row["base_ref"]
-    specs = [f"+refs/pull/{n}/head:refs/triage/pr-{n}" for n in args.numbers]
-    specs += [f"+refs/heads/{b}:refs/triage/base-{b}" for b in sorted(set(bases.values()))]
-    # Write only refs/triage/*: no tags, no FETCH_HEAD, and an empty refmap so that git does not
-    # also update the remote-tracking branches.
-    flags = ["--no-tags", "--no-write-fetch-head", "--refmap="]
-    cmd = ["git", "-C", str(repo.checkout), "fetch", *flags, "--", repo.remote, *specs]
-    print(" ".join(cmd), file=sys.stderr)
-    subprocess.run(cmd, check=True)
+    try:
+        checkout.fetch(repo, bases)
+    except subprocess.CalledProcessError as e:
+        raise SystemExit(f"git fetch failed:\n{e.stderr}") from e
     for n in args.numbers:
         print(f"git -C {repo.checkout} diff refs/triage/base-{bases[n]}...refs/triage/pr-{n}")
 

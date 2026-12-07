@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS user_state (
     snooze_activity_at TEXT,
     PRIMARY KEY (repo, number)
 );
+-- Conflicted files of a PR head against a base commit, from the local checkout.
+CREATE TABLE IF NOT EXISTS conflicts (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    base_sha TEXT NOT NULL,
+    files TEXT NOT NULL,
+    PRIMARY KEY (repo, number)
+);
 CREATE TABLE IF NOT EXISTS views (
     name TEXT PRIMARY KEY,
     state TEXT NOT NULL

@@ -9,7 +9,8 @@ guidance = "gfx-rs-wgpu.md"
 extra_maintainers = ["andyleiserson", "Vecvec"]
 bots = ["renovate", "mergify"]
 queue_label = "queue: queued"
-test_paths = ["tests/**", "**/tests/**", "cts_runner/**"]
+trivial_conflict_paths = ["CHANGELOG.md"]
+test_paths = ["tests/**", "**/tests/**", "cts_runner/**", "naga-test/**"]
 generated_paths = ["naga/tests/out/**", "**/Cargo.lock", "**/*.snap"]
 
 # First match wins, per file. The area of a PR is the area with most changed lines.

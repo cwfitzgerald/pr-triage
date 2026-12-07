@@ -1,22 +1,22 @@
 // Table cell renderers, one for each column id.
 
-import { h, extLink, age, stamp } from './dom.js';
+import { h, extLink, age, stamp, avatar } from './dom.js';
 import {
-  LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, valueLabel, COL,
+  LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, mergeKey,
+  valueLabel, COL,
 } from './model.js';
 
 const num = (n) => n ?? 0;
 const pm = (x) => `+${num(x?.add)} −${num(x?.del)}`;
 
-/** `+A −D` for source plus test. */
-export function locText(row) {
-  const s = row.loc?.source ?? {}, t = row.loc?.test ?? {};
-  return pm({ add: num(s.add) + num(t.add), del: num(s.del) + num(t.del) });
-}
-
 /** One line for each class of lines, for a tooltip. */
 export function locDetail(row) {
   return ['source', 'test', 'generated'].map((c) => `${c}: ${pm(row.loc?.[c])}`).join('\n');
+}
+
+/** Text that is cut with an ellipsis, with the full text in the tooltip. */
+function clip(text) {
+  return text ? h('span', { class: 'clip', title: text }, text) : '';
 }
 
 /** A small marker that the user override differs from the assessment. */
@@ -24,21 +24,21 @@ function overrideMark(assessed) {
   return h('span', { class: 'ovr', title: `User override. Assessment: ${assessed ?? 'none'}` }, '✎');
 }
 
-/** Logins, with the user as an emphasized "you". */
-function logins(list, me) {
-  const out = [];
-  for (const l of list) {
-    if (out.length) out.push(', ');
-    out.push(l === me ? h('b', { class: 'you' }, 'you') : l);
-  }
-  return out;
+/** A login with its picture. The user shows as an emphasized "you". `bare` leaves out the login text of others. */
+export function person(login, me, bare = false) {
+  if (login === me) return h('span', { class: 'person' }, avatar(login), h('b', { class: 'you' }, 'you'));
+  return h('span', { class: 'person' }, avatar(login), !bare && login);
 }
 
-function enumCell(vocab, value, cls) {
-  return value == null || value === '' ? '' : h('span', { class: `${cls}-${value}` }, LABELS[vocab]?.[value] ?? value);
+/** People in one cell. With more than one, only the pictures (and "you") show. */
+function people(list, me) {
+  return list.map((l) => person(l, me, list.length > 1));
 }
 
-/** The text of the waiting-on cell: "you", else logins, else the kind. */
+function chip(vocab, value, cls) {
+  return value == null || value === '' ? '' : h('span', { class: `chip ${cls}-${value}` }, LABELS[vocab]?.[value] ?? value);
+}
+
 function waitingCell(row, ctx) {
   const w = effWaiting(row);
   if (!w) {
@@ -47,11 +47,10 @@ function waitingCell(row, ctx) {
       k === 'me' ? 'you' : LABELS.waiting[k] ?? k);
   }
   const who = w.who ?? [];
-  const body = who.includes(ctx.me) ? [h('b', { class: 'you' }, 'you'), who.length > 1 ? ` +${who.length - 1}` : '']
-    : who.length ? logins(who, ctx.me) : LABELS.waiting[w.kind] ?? w.kind;
   const a = row.assessment?.waiting_on;
-  return h('span', { title: [w.kind, w.why].filter(Boolean).join(': ') },
-    body, waitingOverridden(row) && overrideMark(a ? `${a.kind} ${(a.who ?? []).join(', ')}` : null));
+  return h('span', { class: `wk wk-${w.kind}`, title: [w.kind, w.why].filter(Boolean).join(': ') },
+    who.length ? people(who, ctx.me) : LABELS.waiting[w.kind] ?? w.kind,
+    waitingOverridden(row) && overrideMark(a ? `${a.kind} ${(a.who ?? []).join(', ')}` : null));
 }
 
 function waitCell(row, ctx) {
@@ -65,23 +64,30 @@ function waitCell(row, ctx) {
 
 function ciCell(row) {
   const c = row.ci ?? {};
-  const text = { green: '✓', red: `✗${c.failed ? ` ${c.failed}` : ''}`, pending: '…', none: '' }[c.state] ?? '';
-  return h('span', { class: `ci-${c.state}`, title: `CI ${c.state ?? ''}${c.failed ? `, ${c.failed} failed` : ''}` }, text);
+  const text = { green: '✓', red: `✗${c.failed ? ` ${c.failed}` : ''}`, pending: '…' }[c.state] ?? '';
+  return text && h('span', { class: `ci-${c.state}`, title: `CI ${c.state}${c.failed ? `, ${c.failed} failed` : ''}` }, text);
 }
 
-function approvalsCell(row, ctx) {
-  const ap = row.approvals ?? [];
-  const counting = ap.filter((a) => a.counts).length;
-  const cr = row.changes_requested ?? [];
-  const title = [
-    ap.length && `Approved: ${ap.map((a) => a.login + (a.counts ? '' : ' (does not count)')).join(', ')}`,
-    cr.length && `Changes requested: ${cr.join(', ')}`,
-    row.review_decision && valueLabel(COL.approvals, row.review_decision),
-  ].filter(Boolean).join('\n');
-  return h('span', { title },
-    ap.length ? `✓${counting}${ap.length > counting ? `+${ap.length - counting}` : ''}` : '',
-    cr.length ? h('span', { class: 'bad' }, ` ✗${cr.length}`) : '');
+function mergeCell(row) {
+  const k = mergeKey(row);
+  const files = row.conflict_files ?? [];
+  const title = files.length ? `Conflicts:\n${files.join('\n')}` : valueLabel(COL.mergeable, k);
+  if (k === 'mergeable') return h('span', { class: 'mrg-mergeable', title }, '✓');
+  if (k === 'unknown') return h('span', { class: 'mrg-unknown', title }, '?');
+  if (k === 'trivial') return h('span', { class: 'clip mrg-trivial', title }, files.map((f) => f.split('/').pop()).join(', ') || 'trivial');
+  return h('span', { class: `chip mrg-${k}`, title }, 'conflict');
 }
+
+function approvalsCell(row) {
+  const ap = row.approvals ?? [];
+  const cr = row.changes_requested ?? [];
+  return [
+    ap.map((a) => h('span', { class: a.counts ? 'person' : 'person weak', title: a.counts ? `${a.login} approved` : `${a.login} approved (does not count)` }, avatar(a.login))),
+    cr.map((l) => h('span', { class: 'person changes', title: `${l} requested changes` }, avatar(l))),
+  ];
+}
+
+const ageCell = (field) => (r, ctx) => h('span', { title: stamp(r[field]) }, age(r[field], ctx.now));
 
 /** Renderers by column id. Each returns a node, a string or an array of these. */
 export const CELLS = {
@@ -91,38 +97,34 @@ export const CELLS = {
   }, r.user?.pinned ? '★' : '☆'),
   number: (r) => extLink(r.url, `${r.number}`),
   title: (r) => [
-    extLink(r.url, r.title),
-    rowState(r) !== 'open' && h('span', { class: `tag state-${rowState(r)}` }, rowState(r)),
-    r.merge_queue && h('span', { class: 'tag' }, 'queued'),
-    r.user?.note && h('span', { class: 'tag note', title: r.user.note }, 'note'),
+    h('span', { class: 'title' }, extLink(r.url, r.title)),
+    rowState(r) !== 'open' && h('span', { class: `chip state-${rowState(r)}` }, rowState(r)),
+    r.merge_queue && h('span', { class: 'chip state-queued' }, 'queued'),
+    r.user?.note && h('span', { class: 'chip note', title: r.user.note }, 'note'),
   ],
-  author: (r, ctx) => h('span', { class: r.author_is_bot ? 'bot' : r.author_is_maintainer ? 'maint' : '' },
-    r.author === ctx.me ? h('b', { class: 'you' }, 'you') : r.author),
-  loc: (r) => h('span', { title: locDetail(r) }, locText(r),
-    h('span', { class: 'test' }, ` (${pm(r.loc?.test)})`)),
+  author: (r, ctx) => h('span', { class: r.author_is_bot ? 'bot' : '' }, person(r.author, ctx.me)),
+  loc: (r) => h('span', { title: locDetail(r) }, pm(r.loc?.source)),
+  tloc: (r) => (r.loc?.test?.add || r.loc?.test?.del ? h('span', { class: 'test', title: locDetail(r) }, pm(r.loc.test)) : ''),
   waiting: waitingCell,
   wait: waitCell,
-  assignees: (r, ctx) => logins(r.assignees ?? [], ctx.me),
-  class: (r) => {
-    const c = effClass(r);
-    return [enumCell('classification', c, 'cls'),
-      classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)];
-  },
-  impact: (r) => [enumCell('impact', r.assessment?.impact, 'imp'),
-    r.assessment?.serious_fix && h('span', { class: 'tag fix', title: 'Serious fix' }, 'fix')],
-  effort: (r) => enumCell('effort', r.assessment?.review_effort, 'eff'),
-  next: (r) => h('span', { class: 'clip', title: r.assessment?.next_action ?? '' }, r.assessment?.next_action ?? ''),
-  area: (r) => r.area ?? '',
+  assignees: (r, ctx) => people(r.assignees ?? [], ctx.me),
+  class: (r) => [chip('classification', effClass(r), 'cls'),
+    classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)],
+  impact: (r) => [chip('impact', r.assessment?.impact, 'imp'),
+    r.assessment?.serious_fix && h('span', { class: 'chip fix', title: 'Serious fix' }, 'fix')],
+  effort: (r) => chip('effort', r.assessment?.review_effort, 'eff'),
+  next: (r) => clip(r.assessment?.next_action),
+  area: (r, ctx) => (r.area ? h('span', { class: 'chip area', style: `--h:${ctx.areaHue(r.area)}` }, r.area) : ''),
   ci: ciCell,
-  mergeable: (r) => (r.mergeable === 'mergeable' ? '' : enumCell('mergeable', r.mergeable, 'mrg')),
+  mergeable: mergeCell,
   approvals: approvalsCell,
-  agent: (r) => (r.agent_disclosure === 'none' ? '' : enumCell('agent', r.agent_disclosure, 'agent')),
-  stale: (r) => (r.stale === 'fresh' ? '' : enumCell('stale', r.stale, 'st')),
-  opened: (r, ctx) => h('span', { title: stamp(r.created_at) }, age(r.created_at, ctx.now)),
-  updated: (r, ctx) => h('span', { title: stamp(r.updated_at) }, age(r.updated_at, ctx.now)),
-  state: (r) => enumCell('state', rowState(r), 'state'),
+  agent: (r) => (r.agent_disclosure === 'none' ? '' : chip('agent', r.agent_disclosure, 'agent')),
+  stale: (r) => (r.stale === 'fresh' ? '' : chip('stale', r.stale, 'st')),
+  opened: ageCell('created_at'),
+  updated: ageCell('updated_at'),
+  state: (r) => chip('state', rowState(r), 'state'),
   serious: (r) => (r.assessment?.serious_fix ? 'yes' : ''),
-  labels: (r) => (r.labels ?? []).join(', '),
+  labels: (r) => clip((r.labels ?? []).join(', ')),
   repo: (r) => r.repo,
-  closed: (r, ctx) => h('span', { title: stamp(r.closed_at) }, age(r.closed_at, ctx.now)),
+  closed: ageCell('closed_at'),
 };

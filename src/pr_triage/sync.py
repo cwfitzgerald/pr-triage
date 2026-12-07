@@ -2,10 +2,11 @@
 
 import json
 import sqlite3
+import subprocess
 import time
 from datetime import UTC, date, datetime, timedelta
 
-from . import db, facts
+from . import checkout, db, facts
 from .config import Config, Repo
 from .github import Client
 
@@ -38,7 +39,7 @@ nodes {
 PR_FIELDS = f"""
 id number title url state isDraft createdAt updatedAt closedAt
 author {{ login __typename }} authorAssociation
-headRefOid baseRefName body mergeable reviewDecision changedFiles
+headRefOid baseRefName baseRef {{ target {{ oid }} }} body mergeable reviewDecision changedFiles
 labels(first: 50) {{ nodes {{ name }} }}
 assignees(first: 20) {{ nodes {{ login }} }}
 reviewRequests(first: 20) {{
@@ -164,12 +165,52 @@ def delete_old(conn: sqlite3.Connection, repo: Repo, retention_days: int) -> int
         "SELECT number FROM prs WHERE repo = ? AND state != 'open' AND closed_at < ?",
         (repo.slug, cutoff),
     ).fetchall()
-    for table in ("prs", "assessments", "user_state"):
+    for table in ("prs", "assessments", "user_state", "conflicts"):
         conn.executemany(
             f"DELETE FROM {table} WHERE repo = ? AND number = ?",
             [(repo.slug, o["number"]) for o in old],
         )
     return len(old)
+
+
+def find_conflicts(
+    conn: sqlite3.Connection, repo: Repo, nodes: list[dict]
+) -> tuple[dict[int, list[str] | None], list[tuple], str | None]:
+    """Compute the conflicted files of the conflicting PRs in the local checkout.
+
+    Return the files of each PR (None if unknown), the new rows for the `conflicts` table, and
+    the error of the git fetch, if any. A PR whose head and base did not change since the last
+    computation reuses the stored result and needs no fetch.
+    """
+    if repo.checkout is None:
+        return {}, [], None
+    stored = {
+        r["number"]: r for r in conn.execute("SELECT * FROM conflicts WHERE repo = ?", (repo.slug,))
+    }
+    files: dict[int, list[str] | None] = {}
+    todo = []
+    for n in nodes:
+        if n["mergeable"] != "CONFLICTING" or not n["baseRef"]:
+            continue
+        base, s = n["baseRef"]["target"]["oid"], stored.get(n["number"])
+        if s and s["head_sha"] == n["headRefOid"] and s["base_sha"] == base:
+            files[n["number"]] = json.loads(s["files"])
+        else:
+            todo.append((n, base))
+    if not todo:
+        return files, [], None
+    try:
+        checkout.fetch(repo, {n["number"]: n["baseRefName"] for n, _ in todo})
+    except (OSError, subprocess.CalledProcessError) as e:
+        detail = getattr(e, "stderr", None) or str(e)
+        return files, [], f"git fetch for the conflict check failed: {detail.strip()}"
+    new = []
+    for n, base in todo:
+        found = checkout.conflicted_files(repo.checkout, base, n["headRefOid"])
+        files[n["number"]] = found
+        if found is not None:
+            new.append((repo.slug, n["number"], n["headRefOid"], base, json.dumps(found)))
+    return files, new, None
 
 
 def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Repo) -> dict:
@@ -181,10 +222,16 @@ def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Re
     nodes = [n for n in nodes if (n["author"] or {}).get("login") != "mergify"]
     requery_mergeable(client, nodes)
     gone = read_gone(client, conn, repo, {n["id"] for n in nodes})
-    # All GitHub reads are done. Write in one short transaction.
+    git_start = time.monotonic()
+    conflicts, new_conflicts, git_error = find_conflicts(conn, repo, nodes)
+    git_seconds = time.monotonic() - git_start
+    # All reads are done. Write in one short transaction.
     with conn:
         for n in nodes:
             f = facts.build(repo, n)
+            found = conflicts.get(n["number"])
+            f["conflict_files"] = found or []
+            f["conflict_kind"] = checkout.conflict_kind(found, repo.trivial_conflict_paths)
             conn.execute(
                 "INSERT OR REPLACE INTO prs VALUES (?, ?, ?, ?, ?, ?)",
                 (repo.slug, n["number"], n["id"], f["state"], f["closed_at"], json.dumps(f)),
@@ -193,6 +240,7 @@ def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Re
             "UPDATE prs SET state = ?, closed_at = ?, facts = ? WHERE repo = ? AND number = ?",
             [(state, at, json.dumps(f), repo.slug, num) for num, state, at, f in gone],
         )
+        conn.executemany("INSERT OR REPLACE INTO conflicts VALUES (?, ?, ?, ?, ?)", new_conflicts)
         deleted = delete_old(conn, repo, config.closed_retention_days)
         # The UI compares snooze dates with the local date.
         unsnoozed = db.clear_snoozes(conn, repo.slug, date.today().isoformat())
@@ -209,4 +257,8 @@ def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Re
         "cost": client.cost - cost_before,
         "remaining": client.remaining,
         "seconds": round(time.monotonic() - start, 1),
+        "conflicts_checked": len(new_conflicts),
+        "conflicts_unknown": sum(v is None for v in conflicts.values()),
+        "git_seconds": round(git_seconds, 1),
+        "git_error": git_error,
     }

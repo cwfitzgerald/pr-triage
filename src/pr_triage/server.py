@@ -16,6 +16,15 @@ from . import assess, db, github, sync
 from .config import Config
 
 
+class NoCacheStatic(StaticFiles):
+    """Static files that the browser revalidates at each load."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 class BadRequest(Exception):
     """A request that the API rejects with `status` and a JSON error message."""
 
@@ -62,8 +71,11 @@ class Syncer:
             client = github.Client(github.token(self.config.root))
             for repo in repos:
                 try:
-                    sync.sync_repo(client, conn, self.config, repo)
-                    self.errors.pop(repo.slug, None)
+                    result = sync.sync_repo(client, conn, self.config, repo)
+                    if result["git_error"]:
+                        self.errors[repo.slug] = result["git_error"]
+                    else:
+                        self.errors.pop(repo.slug, None)
                 except Exception as e:
                     traceback.print_exc()
                     self.errors[repo.slug] = f"{type(e).__name__}: {e}"
@@ -152,7 +164,7 @@ def app(config: Config) -> Starlette:
         Route("/api/views", views),
         # `path` keeps a name that holds an encoded slash in one parameter.
         Route("/api/views/{name:path}", view, methods=["PUT", "DELETE"]),
-        Mount("/", StaticFiles(directory=config.root / "web", html=True, check_dir=False)),
+        Mount("/", NoCacheStatic(directory=config.root / "web", html=True, check_dir=False)),
     ]
     # The server has no authentication. Only local host names reach it.
     hosts = Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])

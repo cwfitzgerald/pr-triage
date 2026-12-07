@@ -58,6 +58,21 @@ export function age(iso, now) {
   return `${Math.floor(min / 1440)}d`;
 }
 
+/** A GitHub profile picture. Only the encoded login goes into the URL. A picture that fails to load is hidden. */
+export function avatar(login) {
+  return h('img', {
+    class: 'av', src: `https://github.com/${encodeURIComponent(login)}.png?size=40`, alt: login, title: login,
+    loading: 'lazy', width: 16, height: 16, onerror: (e) => { e.target.style.visibility = 'hidden'; },
+  });
+}
+
+/** A local date as `YYYY-MM-DD`. */
+export function shortDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 /** A local date and time for a tooltip. */
 export function stamp(iso) {
   return iso ? new Date(iso).toLocaleString() : '';

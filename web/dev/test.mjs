@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
-  waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed,
+  waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -32,12 +32,12 @@ function test(name, fn) {
 test('state round trips through the URL', () => {
   const s = makeState({
     search: 'barrier #12', sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }], group: 'class',
-    filters: { class: ['ready', 'mechanical'], area: [''], labels: ['a, b & c'] }, toggles: { closed: true, drafts: false },
+    filters: { class: ['ready', 'mechanical'], area: ['naga'], labels: ['a, b & c'] }, toggles: { closed: true, drafts: false },
     cols: ['title', 'number'],
   });
   const d = decodeState(encodeState(s));
   assert.deepEqual(d, s);
-  assert.deepEqual(d.cols, ['number', 'title']);
+  assert.deepEqual(d.cols, ['title', 'number']);
 });
 
 test('default state encodes to empty and decodes from empty', () => {
@@ -52,6 +52,37 @@ test('unknown columns and empty filters are dropped', () => {
   assert.deepEqual(s.filters, { class: [''] });
   assert.equal(s.group, null);
   assert.deepEqual(s.cols, ['title']);
+});
+
+test('column order is kept, duplicates dropped, and part of the URL', () => {
+  const s = makeState({ cols: ['stale', 'title', 'stale', 'nope', 'number'] });
+  assert.deepEqual(s.cols, ['stale', 'title', 'number']);
+  assert.ok(!sameState(s, makeState({ cols: ['title', 'stale', 'number'] })));
+  assert.deepEqual(decodeState(encodeState(s)).cols, s.cols);
+});
+
+test('single-select column keeps one value', () => {
+  assert.deepEqual(decodeState('f.area=naga&f.area=hal').filters, { area: ['naga'] });
+});
+
+test('merge states', () => {
+  assert.equal(mergeKey(row(1, { mergeable: 'mergeable' })), 'mergeable');
+  assert.equal(mergeKey(row(1, { mergeable: 'unknown' })), 'unknown');
+  assert.equal(mergeKey(row(1, { mergeable: 'conflicting' })), 'conflict');
+  assert.equal(mergeKey(row(1, { mergeable: 'conflicting', conflict_kind: null })), 'conflict');
+  assert.equal(mergeKey(row(1, { mergeable: 'conflicting', conflict_kind: 'trivial' })), 'trivial');
+  assert.equal(mergeKey(row(1, { mergeable: 'conflicting', conflict_kind: 'code' })), 'code');
+  const rs = [row(1, { mergeable: 'mergeable' }), row(2, { mergeable: 'conflicting', conflict_kind: 'code' }), row(3, { mergeable: 'conflicting', conflict_kind: 'trivial' })];
+  assert.deepEqual(groupRows(rs, 'mergeable', ctx).map((g) => g.key), ['code', 'trivial', 'mergeable']);
+});
+
+test('source and test LOC sort on their own', () => {
+  const rs = [
+    row(1, { loc: { source: { add: 10, del: 0 }, test: { add: 1, del: 0 } } }),
+    row(2, { loc: { source: { add: 1, del: 1 }, test: { add: 50, del: 5 } } }),
+  ];
+  assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'loc', dir: -1 }] }), ctx)), [1, 2]);
+  assert.deepEqual(nums(filterSort(rs, makeState({ sort: [{ col: 'tloc', dir: -1 }] }), ctx)), [2, 1]);
 });
 
 test('sameState ignores filter value order', () => {

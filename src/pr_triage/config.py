@@ -19,6 +19,8 @@ class Repo:
     guidance: str | None = None
     extra_maintainers: list[str] = field(default_factory=list)
     bots: list[str] = field(default_factory=list)
+    trivial_conflict_paths: list[str] = field(default_factory=list)
+    """Files whose conflicts are trivial to resolve, such as a changelog."""
     queue_label: str | None = None
     """Label that the merge queue sets on a queued PR."""
     test_paths: list[str] = field(default_factory=list)
@@ -82,6 +84,7 @@ def load(path: Path) -> Config:
                 extra_maintainers=r.get("extra_maintainers", []),
                 bots=r.get("bots", []),
                 queue_label=r.get("queue_label"),
+                trivial_conflict_paths=r.get("trivial_conflict_paths", []),
                 test_paths=r.get("test_paths", []),
                 generated_paths=r.get("generated_paths", []),
                 areas=areas,

@@ -28,11 +28,13 @@ const app = {
   shown: new Set(),
   /** Loaded assessment history by row key: `{assessments}` or `{error}`. */
   history: new Map(),
-  /** Built expanded areas by row object, so open areas keep their input across renders. */
+  /** Built expanded areas by row object, as `{node, cols}`, so open areas keep their input across renders. */
   details: new WeakMap(),
+  /** A hue for each area, spread evenly over the sorted areas. */
+  areaHues: new Map(),
 };
 
-const ctx = () => ({ me: app.meta?.me, now: Date.now(), patch });
+const ctx = () => ({ me: app.meta?.me, now: Date.now(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0 });
 
 // API.
 
@@ -54,6 +56,8 @@ function setRows(rows) {
   app.byKey.clear();
   for (const r of rows) app.byKey.set(rowKey(r), r);
   app.history.clear();
+  const areas = [...new Set(rows.map((r) => r.area).filter(Boolean))].sort();
+  app.areaHues = new Map(areas.map((a, i) => [a, Math.round((i * 360) / areas.length + 200) % 360]));
 }
 
 async function loadRows() {
@@ -130,8 +134,8 @@ function renderHead() {
     const i = sort.findIndex((k) => k.col === id);
     const mark = i < 0 ? '' : (sort[i].dir < 0 ? '▼' : '▲') + (sort.length > 1 ? i + 1 : '');
     return h('th', {
-      class: `col-${id}${filters[id] ? ' filtered' : ''}`, 'data-col': id,
-      title: 'Click to sort. Shift-click to add a sort key.',
+      class: `col-${id}${filters[id] ? ' filtered' : ''}`, 'data-col': id, draggable: 'true',
+      title: 'Click to sort. Shift-click to add a sort key. Drag to move.',
       'aria-sort': i === 0 ? (sort[0].dir < 0 ? 'descending' : 'ascending') : null,
     }, COL[id].label, mark && h('span', { class: 'sort' }, mark));
   })));
@@ -151,17 +155,27 @@ function renderBody(rows, c) {
           h('span', { class: 'muted' }, String(g.rows.length)))));
       if (closed) continue;
     }
-    for (const r of g.rows) {
+    for (const [i, r] of g.rows.entries()) {
       const key = rowKey(r);
       const open = app.expanded.has(key);
       out.push(h('tr', {
-        class: `row stale-${r.stale}${open ? ' open' : ''}`, 'data-key': key, tabindex: 0, 'aria-expanded': String(open),
+        class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}`, 'data-key': key, tabindex: 0,
+        title: r.stale !== 'fresh' ? `Assessment stale: ${valueLabel(COL.stale, r.stale ?? '')}` : null, 'aria-expanded': String(open),
       }, cols.map((col) => h('td', { class: `col-${col.id}${col.llm ? ' llm' : ''}` }, CELLS[col.id](r, c)))));
       if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: cols.length }, detailFor(r))));
     }
   }
   if (!out.length) out.push(h('tr', null, h('td', { colspan: cols.length, class: 'muted' }, 'No PRs match.')));
   tbody.replaceChildren(...out);
+  // A clamped discussion that fits needs no clamp. This needs layout, so it runs after insertion.
+  for (const more of tbody.querySelectorAll('button.more:not([data-checked])')) {
+    const md = more.previousElementSibling;
+    more.dataset.checked = '';
+    if (md.scrollHeight <= md.clientHeight + 4) {
+      md.classList.remove('clamped');
+      more.hidden = true;
+    }
+  }
 }
 
 const detailCtx = {
@@ -170,17 +184,19 @@ const detailCtx = {
   loadHistory,
   history: app.history,
   rowsByKey: app.byKey,
+  cols: () => app.state.cols,
   isShown: (key) => app.shown.has(key),
   reveal,
 };
 
 function detailFor(row) {
-  let node = app.details.get(row);
-  if (!node) {
-    node = renderDetail(row, detailCtx);
-    app.details.set(row, node);
+  const cols = app.state.cols.join();
+  let d = app.details.get(row);
+  if (d?.cols !== cols) {
+    d = { node: renderDetail(row, detailCtx), cols };
+    app.details.set(row, d);
   }
-  return node;
+  return d.node;
 }
 
 /** Opens the row with the key, scrolls to it and marks it for a moment. */
@@ -211,7 +227,7 @@ function renderToolbar(shownCount) {
   for (const [t, box] of toggleBoxes) box.checked = app.state.toggles[t];
   $('count').textContent = `${shownCount} of ${app.rows.length}`;
 
-  const chips = Object.entries(app.state.filters).map(([id, vals]) => h('span', { class: 'chip' },
+  const chips = Object.entries(app.state.filters).map(([id, vals]) => h('span', { class: 'fchip' },
     `${COL[id].label}: ${vals.map((v) => valueLabel(COL[id], v)).join(', ')} `,
     h('button', { title: 'Remove filter', onclick: () => setFilter(id, []) }, '×')));
   if (chips.length > 1) chips.push(h('button', { onclick: () => setState({ filters: {} }) }, 'Clear filters'));
@@ -223,28 +239,59 @@ function setFilter(id, vals) {
   setState({ filters: { ...app.state.filters, [id]: vals } });
 }
 
+/** Lists with more values than this get a text box to narrow them. */
+const LONG_LIST = 10;
+
+/**
+ * Builds the filter panel: one list for each discrete column with two values or more, or with an
+ * active filter. A `single` column gets a select.
+ */
 function renderFilterPanel() {
   const c = { ...ctx(), today: localDate(Date.now()) };
   const base = app.rows.filter((r) => passToggles(r, app.state.toggles, c));
-  $('filter-panel').replaceChildren(...COLUMNS.filter((col) => col.key).map((col) => {
-    const active = new Set(app.state.filters[col.id] ?? []);
+  const lists = [];
+  for (const col of COLUMNS.filter((x) => x.key)) {
+    const active = app.state.filters[col.id] ?? [];
     const counts = new Map(valueCounts(base, col.id, c));
     for (const v of active) if (!counts.has(v)) counts.set(v, 0);
-    return h('fieldset', null, h('legend', null, col.label), [...counts].map(([v, n]) => h('label', null,
+    if (counts.size < 2 && !active.length) continue;
+    if (col.single) {
+      const sel = h('select', { onchange: () => setFilter(col.id, sel.value === '\u0000' ? [] : [sel.value]) },
+        h('option', { value: '\u0000', selected: !active.length }, 'all'),
+        [...counts].map(([v, n]) => h('option', { value: v, selected: active[0] === v }, `${valueLabel(col, v)} (${n})`)));
+      lists.push(h('fieldset', null, h('legend', null, col.label), sel));
+      continue;
+    }
+    // Values with no rank order list the most common first.
+    const entries = col.order ? [...counts] : [...counts].sort((x, y) => y[1] - x[1]);
+    const items = entries.map(([v, n]) => h('label', { 'data-text': valueLabel(col, v).toLowerCase() },
       h('input', {
-        type: 'checkbox', checked: active.has(v),
+        type: 'checkbox', checked: active.includes(v),
         onchange: (e) => {
           const next = new Set(app.state.filters[col.id] ?? []);
           if (e.target.checked) next.add(v); else next.delete(v);
           setFilter(col.id, [...next]);
         },
-      }), ` ${valueLabel(col, v)} `, h('span', { class: 'muted' }, String(n)))));
-  }));
+      }), h('span', null, valueLabel(col, v)), h('span', { class: 'n' }, String(n))));
+    // A long list shows its first values and the checked ones; the text box finds the others.
+    const narrowTo = (q) => items.forEach((it, i) => {
+      it.hidden = !it.querySelector('input').checked && (q ? !it.dataset.text.includes(q) : i >= LONG_LIST);
+    });
+    const narrow = counts.size > LONG_LIST && h('input', {
+      type: 'search', placeholder: `Find (${counts.size})`, class: 'narrow',
+      oninput: (e) => narrowTo(e.target.value.toLowerCase()),
+    });
+    if (narrow) narrowTo('');
+    lists.push(h('fieldset', null, h('legend', null, col.label), narrow, h('div', { class: 'values' }, items)));
+  }
+  $('filter-panel').replaceChildren(...lists);
 }
 
+/** Lists the shown columns in display order, then the hidden ones. */
 function renderColumnPanel() {
   const shown = new Set(app.state.cols);
-  $('column-panel').replaceChildren(...COLUMNS.map((col) => h('label', null,
+  const order = [...app.state.cols.map((id) => COL[id]), ...COLUMNS.filter((col) => !shown.has(col.id))];
+  $('column-panel').replaceChildren(...order.map((col) => h('label', null,
     h('input', {
       type: 'checkbox', checked: shown.has(col.id),
       onchange: (e) => setState({ cols: e.target.checked ? [...app.state.cols, col.id] : app.state.cols.filter((x) => x !== col.id) }),
@@ -321,6 +368,37 @@ function onHeaderClick(e) {
   }
 }
 
+/** Moves a column to the drop position by dragging its header. */
+function wireColumnDrag() {
+  let dragged = null;
+  const clear = () => thead.querySelectorAll('.drop').forEach((th) => th.classList.remove('drop'));
+  thead.addEventListener('dragstart', (e) => {
+    dragged = e.target.closest('th')?.dataset.col ?? null;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragged ?? '');
+  });
+  thead.addEventListener('dragover', (e) => {
+    const th = e.target.closest('th');
+    if (!dragged || !th) return;
+    e.preventDefault();
+    clear();
+    th.classList.add('drop');
+  });
+  thead.addEventListener('dragleave', clear);
+  thead.addEventListener('drop', (e) => {
+    e.preventDefault();
+    clear();
+    const to = e.target.closest('th')?.dataset.col;
+    if (!dragged || !to || to === dragged) return;
+    const cols = app.state.cols.filter((c) => c !== dragged);
+    const at = cols.indexOf(to) + (app.state.cols.indexOf(dragged) < app.state.cols.indexOf(to) ? 1 : 0);
+    cols.splice(at, 0, dragged);
+    dragged = null;
+    setState({ cols });
+  });
+  thead.addEventListener('dragend', () => { dragged = null; clear(); });
+}
+
 function onBodyClick(e) {
   if (e.target.closest('a, button, input, select, textarea, label, summary, tr.detail')) return;
   const g = e.target.closest('tr.group');
@@ -394,6 +472,7 @@ function wireToolbar() {
   $('columns').addEventListener('toggle', (e) => { if (e.target.open) renderColumnPanel(); });
   $('sync').addEventListener('click', startSync);
   thead.addEventListener('click', onHeaderClick);
+  wireColumnDrag();
   tbody.addEventListener('click', onBodyClick);
   // Enter on a focused row toggles its expanded area, and focus stays on the rebuilt row.
   tbody.addEventListener('keydown', (e) => {
