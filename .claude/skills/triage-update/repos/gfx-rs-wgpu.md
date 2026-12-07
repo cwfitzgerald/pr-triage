@@ -18,14 +18,16 @@ Set `serious_fix` only if the PR fixes one of these:
 
 - Undefined behavior that safe API can reach.
 - A panic or a hang on untrusted input (`naga`, `wgpu-core`).
-- A validation hole. Say in the discussion if only a native-only feature (`f64`, ray queries) reaches it.
+- A validation hole that web content can reach.
 - A crash, device loss, wrong output or unbounded leak that users hit on common hardware.
+
+A validation hole that only a native-only feature reaches (`f64`, ray queries, multiview) is one step below: `serious_fix` is false and `impact` is `high`. Say in the discussion which feature reaches it.
 
 ## Project rules
 
 - **Approvals.** An approval from a contributor without write access does not satisfy branch protection. If the review decision is `REVIEW_REQUIRED` after an approval, say that a member approval is necessary.
 - **Merge queue.** A maintainer merges with the comment `@mergifyio queue`. A PR that is approved and has no other open point needs only this command.
-- **Agent disclosure.** The PR template (read it at the base ref) has an "LLM Use?" section, a box "I self-reviewed and fully understand this PR", and two boxes that an agent adds: "This PR was automatically created by an Agent" and "The description was automatically written by an Agent". Record in the discussion what each says. LLM use is permitted, and a checked agent box does not make the PR invalid. Do not change the class because of the boxes. If an agent created the PR and the self-review box is not checked, say in `next_action` that the maintainer must decide if the PR is acceptable. Do the same for a PR that does not use the template and whose description shows that an agent wrote it (for example, it says that the code was not compiled). If one author has many such PRs, say so in your reply.
+- **Agent disclosure.** The PR template (read it at the base ref) has an "LLM Use?" section, a box "I self-reviewed and fully understand this PR", and two boxes that an agent adds: "This PR was automatically created by an Agent" and "The description was automatically written by an Agent". Record in the discussion what each says, as a fact. LLM use is permitted. Do not change the class because of agent authorship, and do not make it a finding, a question for the maintainer or a part of `next_action`. Judge the code.
 - **Renovate.** Dependency PRs get a `status` pass. The class is `ready` if CI is green, the PR has no conflict and the update is not a breaking version (a major version, or a minor version of a 0.x crate). Otherwise it is `status_only`, and the discussion gives the reason.
 - **Backports.** Call a backport "a PR against the vNN branch". Do not write about releases, milestones or what a release needs.
 - **Old base.** Red `cargo-deny` or MSRV jobs on a PR with an old base are often fixed by a rebase. Your brief gives the state of CI on trunk. If a job is red there too, the PR did not cause the failure. If you cannot tell, say that the cause is not confirmed.
