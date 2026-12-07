@@ -95,6 +95,6 @@ def test_find_conflicts_fetch_failure(conn, monkeypatch, tmp_path):
     files, new, error = sync.find_conflicts(
         conn, Repo(slug="o/r", checkout=tmp_path), [conflicting(1, "h1")]
     )
-    assert files == {} and new == []
+    assert files == {1: None} and new == []
     assert "no network" in error
     assert sync.find_conflicts(conn, Repo(slug="o/r"), [conflicting(1, "h1")]) == ({}, [], None)

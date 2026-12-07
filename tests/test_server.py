@@ -1,6 +1,8 @@
 """Tests of the HTTP API against the requests that the frontend sends."""
 
 import json
+import threading
+import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -89,3 +91,48 @@ def test_layout(client):
     assert client.put("/api/layout", json={"layout": [1]}).status_code == 400
     plain = {"content-type": "text/plain"}
     assert client.put("/api/layout", content="{}", headers=plain).status_code == 415
+
+
+def wait_idle(client):
+    for _ in range(200):
+        [repo] = client.get("/api/meta").json()["repos"]
+        if not repo["syncing"]:
+            return repo
+        time.sleep(0.01)
+    raise TimeoutError
+
+
+def sync_once(client):
+    # The Syncer clears `syncing` just before it frees the lock, so a quick POST can get 409.
+    while client.post("/api/sync", json={}).status_code == 409:
+        time.sleep(0.01)
+    return wait_idle(client)
+
+
+def test_sync_runs_one_at_a_time(client, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(server.github, "token", lambda root: "t")
+    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: release.wait() and {"git_error": None})
+    assert client.post("/api/sync", json={}).status_code == 202
+    assert client.post("/api/sync", json={"slug": "o/r"}).status_code == 409
+    release.set()
+    assert wait_idle(client)["last_error"] is None
+
+
+def test_sync_errors(client, monkeypatch):
+    def fail(*a):
+        raise RuntimeError("boom")
+
+    def no_token(root):
+        raise SystemExit("no token")
+
+    monkeypatch.setattr(server.github, "token", lambda root: "t")
+    monkeypatch.setattr(server.sync, "sync_repo", fail)
+    assert sync_once(client)["last_error"] == "RuntimeError: boom"
+    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": "fetch failed"})
+    assert sync_once(client)["last_error"] == "fetch failed"
+    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": None})
+    assert sync_once(client)["last_error"] is None
+    # An error before the repository loop also sets the error.
+    monkeypatch.setattr(server.github, "token", no_token)
+    assert sync_once(client)["last_error"] == "SystemExit: no token"

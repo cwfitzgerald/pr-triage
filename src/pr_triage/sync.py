@@ -232,6 +232,7 @@ def find_conflicts(
         checkout.fetch(repo, {n["number"]: n["baseRefName"] for n, _ in todo})
     except (OSError, subprocess.CalledProcessError) as e:
         detail = getattr(e, "stderr", None) or str(e)
+        files |= {n["number"]: None for n, _ in todo}
         return files, [], f"git fetch for the conflict check failed: {detail.strip()}"
     new = []
     for n, base in todo:

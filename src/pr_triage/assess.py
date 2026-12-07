@@ -8,15 +8,15 @@ import jsonschema
 
 from . import db
 
-CLASSIFICATIONS = {
-    "ready": "Ready",
-    "mechanical": "Mechanical",
-    "minor_work": "Light",
-    "major_work": "Heavy",
-    "needs_decision": "Decide",
-    "close": "Close",
-    "status_only": "Unreviewed",
-}
+CLASSIFICATIONS = [
+    "ready",
+    "mechanical",
+    "minor_work",
+    "major_work",
+    "needs_decision",
+    "close",
+    "status_only",
+]
 
 WAITING_ON = {
     "type": "object",
@@ -48,8 +48,9 @@ SCHEMA = {
         "repo": {"type": "string", "pattern": "^[^/]+/[^/]+$"},
         "number": {"type": "integer", "minimum": 1},
         "head_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "read_at": {"type": "string", "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$"},
         "depth": {"enum": ["deep", "light", "status"]},
-        "classification": {"enum": list(CLASSIFICATIONS)},
+        "classification": {"enum": CLASSIFICATIONS},
         "waiting_on": WAITING_ON,
         "impact": {"enum": ["high", "medium", "low", None]},
         "serious_fix": {"type": "boolean"},
@@ -145,7 +146,7 @@ def check(conn: sqlite3.Connection, items, schema: dict = SCHEMA) -> list[str]:
 
 
 def store(conn: sqlite3.Connection, item: dict, assessed_at: str, imported: bool = False) -> None:
-    data = {k: v for k, v in item.items() if k not in ("repo", "number", "head_sha")}
+    data = {k: v for k, v in item.items() if k not in ("repo", "number", "head_sha", "read_at")}
     conn.execute(
         """INSERT INTO assessments (repo, number, assessed_at, head_sha, imported, data)
         VALUES (?, ?, ?, ?, ?, ?)""",
@@ -169,6 +170,7 @@ def submit(conn: sqlite3.Connection, items: list[dict]) -> list[str]:
                 f"#{item['number']}: head_sha {item['head_sha'][:10]} is not the stored head "
                 f"{head[:10]}; the assessment is stale at once"
             )
-        store(conn, item, at)
+        # Activity after the read must make the assessment stale, so the read time counts.
+        store(conn, item, min(item.get("read_at", at), at))
     conn.commit()
     return warnings

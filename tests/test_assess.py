@@ -79,6 +79,14 @@ def test_submit_warns_on_old_head(conn):
     assert db.row(conn, "o/r", 1)["stale"] == "code"
 
 
+def test_submit_stores_read_time(conn):
+    put_pr(conn)
+    assess.submit(conn, [valid(read_at="2020-01-01T00:00:00Z")])
+    current = db.row(conn, "o/r", 1)["assessment"]
+    assert current["assessed_at"] == "2020-01-01T00:00:00Z" and "read_at" not in current
+    assert assess.errors(assess.SCHEMA, valid(read_at="yesterday"))
+
+
 def test_user_state_schema():
     assert assess.errors(assess.USER_STATE_SCHEMA, {"note": "x", "snoozed_until": None}) == []
     assert assess.errors(assess.USER_STATE_SCHEMA, {"override_waiting_on": {"kind": "x"}})

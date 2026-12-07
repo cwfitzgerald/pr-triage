@@ -133,6 +133,8 @@ def failed_checks(pr: dict) -> list[dict]:
 def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[int]) -> list[dict]:
     """Return the context of each PR in `numbers`, read in one GraphQL query."""
     repo.permissions = db.permissions(conn, repo.slug)
+    numbers = list(dict.fromkeys(numbers))
+    read_at = db.now()
     rows = {n: db.row(conn, repo.slug, n) for n in numbers}
     missing = [n for n, r in rows.items() if r is None]
     if missing:
@@ -154,6 +156,7 @@ def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[in
             continue
         out.append(
             {
+                "read_at": read_at,
                 "facts": fact_fields,
                 "body": clip(strip_template(pr["body"]), BODY_LIMIT),
                 "conversation": conversation(repo, pr),

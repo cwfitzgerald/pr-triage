@@ -189,10 +189,17 @@ def rows(
     users = {
         (r["repo"], r["number"]): r for r in conn.execute(f"SELECT * FROM user_state {where}", args)
     }
-    # The newest assessment of each PR. Rows come in ascending order, so the last one wins.
+    # The newest assessment of each PR.
     current = {
         (r["repo"], r["number"]): assessment(r)
-        for r in conn.execute(f"SELECT * FROM assessments {where} ORDER BY assessed_at, id", args)
+        for r in conn.execute(
+            f"""SELECT * FROM (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY repo, number ORDER BY assessed_at DESC, id DESC
+                ) AS rank FROM assessments {where}
+            ) WHERE rank = 1""",
+            args,
+        )
     }
     out = []
     for r in conn.execute(f"SELECT * FROM prs {where} ORDER BY repo, number", args):
