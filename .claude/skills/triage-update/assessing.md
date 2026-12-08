@@ -128,6 +128,10 @@ maintainer has nothing to do, say so and say what the PR waits for.
 Two or three short sentences: what the PR does and why. Describe the change, not the conversation,
 and not each edit; a reader who knows the project must get the point in one read.
 
+Do not promise more than you checked. What only the PR text says is a claim of the author: write
+"the author reports", or confirm it. Do not say that the change is correct unless your pass can
+show it.
+
 ### `discussion`
 
 Markdown. The maintainer reads it in place of the PR page, and reads many of them. Make it short:
