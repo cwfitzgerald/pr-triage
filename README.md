@@ -15,3 +15,8 @@ uv run triage serve           # start the UI at http://127.0.0.1:8765
 
 `triage.toml` holds the repositories and the path rules. The database is `var/triage.db`.
 `uv run triage --help` lists the commands.
+
+## License
+
+MIT, Apache-2.0 or Zlib, at your option. See `LICENSE.MIT`, `LICENSE.APACHE` and `LICENSE.ZLIB`.
+The files in `web/vendor/` have their own licenses; see `web/vendor/README.md`.

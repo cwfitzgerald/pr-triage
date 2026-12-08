@@ -3,6 +3,8 @@ name = "pr-triage"
 version = "0.1.0"
 description = "Local database and table UI for the open pull requests of GitHub repositories."
 readme = "README.md"
+license = "MIT OR Apache-2.0 OR Zlib"
+license-files = ["LICENSE.*"]
 requires-python = ">=3.13"
 dependencies = [
     "httpx>=0.28",
