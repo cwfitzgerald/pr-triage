@@ -49,7 +49,7 @@ SCHEMA = {
         "number": {"type": "integer", "minimum": 1},
         "head_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
         "read_at": {"type": "string", "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$"},
-        "depth": {"enum": ["deep", "light", "status"]},
+        "depth": {"enum": ["reviewed", "deep", "light", "status"]},
         "classification": {"enum": CLASSIFICATIONS},
         "waiting_on": WAITING_ON,
         "impact": {"enum": ["high", "medium", "low", None]},
@@ -152,7 +152,7 @@ def store(conn: sqlite3.Connection, item: dict, assessed_at: str) -> None:
         VALUES (?, ?, ?, ?, ?)""",
         (item["repo"], item["number"], assessed_at, item["head_sha"], json.dumps(data)),
     )
-    if item["depth"] == "deep":
+    if item["depth"] in ("reviewed", "deep"):
         conn.execute(
             "UPDATE user_state SET deep_requested = 0 WHERE repo = ? AND number = ?",
             (item["repo"], item["number"]),

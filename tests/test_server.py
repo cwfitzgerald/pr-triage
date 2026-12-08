@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -52,6 +53,7 @@ def test_sync_rejects_unknown_repo(client):
 
 def test_meta_has_no_enums(client):
     meta = client.get("/api/meta").json()
+    assert Path(meta.pop("root")).is_absolute()
     assert meta == {
         "me": "me",
         "repos": [

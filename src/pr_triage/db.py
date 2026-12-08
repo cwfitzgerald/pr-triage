@@ -168,7 +168,7 @@ def worklist(conn: sqlite3.Connection, repo: str, include_fresh: bool = False) -
                 # A requested deep pass reviews the code again.
                 "conversation_only": row["stale"] == "conversation"
                 and a is not None
-                and a["depth"] == "deep"
+                and a["depth"] in ("reviewed", "deep")
                 and not row["user"]["deep_requested"],
                 "loc": row["loc"],
                 "head_sha": row["head_sha"],

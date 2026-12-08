@@ -108,7 +108,7 @@ def app(config: Config) -> Starlette:
             }
             for r in config.repos
         ]
-        return JSONResponse({"me": config.me, "repos": repos})
+        return JSONResponse({"me": config.me, "root": str(config.root), "repos": repos})
 
     async def rows(request: Request) -> JSONResponse:
         return JSONResponse({"rows": db.rows(conn)})

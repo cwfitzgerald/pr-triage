@@ -84,8 +84,12 @@ function history(row, ctx) {
       a.discussion && markdown(a.discussion))))));
 }
 
-/** The depth of an assessment, as `deep pass`, `light pass` or `status pass`. */
-const depth = (a) => a.depth && `${a.depth} pass`;
+/** The depth of an assessment, as `review`, `deep pass`, `light pass` or `status pass`. */
+const depth = (a) => a.depth && (a.depth === 'reviewed' ? 'review' : `${a.depth} pass`);
+
+/** The prompt that starts an adversarial review of a PR in a Claude Code session. */
+const reviewPrompt = (row, root) =>
+  `Read ${root}/.claude/skills/pr-review/SKILL.md and do the review that it describes for ${row.repo}#${row.number}.`;
 
 /** Facts with no visible column. `col` names the column that already shows a fact. */
 function facts(row, ctx) {
@@ -155,6 +159,12 @@ function controls(row, ctx) {
   });
 
   const snoozeDate = h('input', { type: 'date', name: 'snooze', 'aria-label': 'Snooze until', value: u.snoozed_until?.slice(0, 10) ?? '' });
+  const copy = h('button', {
+    title: 'Copies a prompt for a Claude Code session. The review replaces the assessment of this PR.',
+    onclick: async () => {
+      copy.textContent = await navigator.clipboard.writeText(reviewPrompt(row, ctx.root)).then(() => 'Copied', () => 'Copy failed');
+    },
+  }, 'Copy review prompt');
   const check = (field, label) => h('label', null,
     h('input', { type: 'checkbox', checked: !!u[field], onchange: (e) => patch({ [field]: e.target.checked }) }), ` ${label}`);
 
@@ -168,7 +178,7 @@ function controls(row, ctx) {
         h('button', { onclick: () => snoozeDate.value && patch({ snoozed_until: snoozeDate.value }) }, 'Snooze'),
         check('snooze_until_change', 'until change'),
         (u.snoozed_until || u.snooze_until_change) && h('button', { onclick: () => patch({ snoozed_until: null, snooze_until_change: false }) }, 'Clear')),
-      h('span', null, ''), h('div', null, check('pinned', 'Pinned'), check('deep_requested', 'Request deep pass'))));
+      h('span', null, ''), h('div', null, check('pinned', 'Pinned'), check('deep_requested', 'Request deep pass'), copy)));
 }
 
 /** The sections of the expanded area, in order, for the main and the side column. */

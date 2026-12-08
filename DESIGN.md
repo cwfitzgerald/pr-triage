@@ -180,7 +180,7 @@ assessment is rejected as a whole, with a message for each error. `triage schema
 
 | Field | Values |
 | --- | --- |
-| `depth` | `deep` (code review with findings), `light` (diff and conversation read, no line findings), `status` (state only) |
+| `depth` | `reviewed` (adversarial review of one PR, which can build and run code), `deep` (code review with findings), `light` (diff and conversation read, no line findings), `status` (state only) |
 | `classification` | `ready`, `mechanical`, `minor_work`, `major_work`, `needs_decision`, `close`, `status_only` |
 | `waiting_on.kind` | `maintainer`, `author`, `ci`, `external`, `nobody` |
 | `waiting_on.who` | GitHub logins. Required for `maintainer` if a person is known. |
@@ -233,8 +233,17 @@ base branch does not make it stale.
 - `deep`: ready PRs with `mech_waiting = maintainer`, and PRs for which the user requested a deep pass.
 - `light`: other ready PRs.
 
-A PR with `stale = conversation` and a current `deep` assessment keeps its findings; the worklist
-marks it `conversation_only` so the skill updates the status fields and does not review the code again.
+A PR with `stale = conversation` and a current `reviewed` or `deep` assessment keeps its findings;
+the worklist marks it `conversation_only` so the skill updates the status fields and does not
+review the code again.
+
+### Review
+
+The triage pass reads many PRs and does not run code. For one PR that needs more, the expanded row
+has "Copy review prompt". The prompt names `.claude/skills/pr-review/SKILL.md` by absolute path and
+the PR, for a Claude Code session that the user starts. That session reviews the PR as an adversary,
+can build and run its code in a workspace of its own, and submits an assessment with depth
+`reviewed`. A later triage pass keeps it while the code does not change.
 
 ## User state
 

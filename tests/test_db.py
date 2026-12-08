@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from pr_triage import db
 
 HEAD = "a" * 40
@@ -116,9 +118,10 @@ def put_assessment(conn, depth, at="2026-01-04T12:00:00Z"):
     )
 
 
-def test_worklist_conversation_only(conn):
+@pytest.mark.parametrize("depth", ["reviewed", "deep"])
+def test_worklist_conversation_only(conn, depth):
     put_pr(conn, state="open", merge_queue=False, title="t", author="a", areas=[], loc={})
-    put_assessment(conn, "deep")
+    put_assessment(conn, depth)
     [item] = db.worklist(conn, "o/r")
     assert item["stale"] == "conversation" and item["conversation_only"] is True
     db.update_user_state(conn, "o/r", 1, {"deep_requested": True})

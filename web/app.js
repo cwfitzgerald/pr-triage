@@ -278,6 +278,7 @@ function renderBody(rows, c) {
 
 const detailCtx = {
   get me() { return app.meta?.me; },
+  get root() { return app.meta?.root; },
   patch,
   loadHistory,
   history: app.history,
