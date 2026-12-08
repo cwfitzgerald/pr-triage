@@ -480,3 +480,151 @@ span.md p { display: inline; }
 .ctl-grid input[type="text"] { width: 7em; }
 
 :is(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/*
+ * Side panel: the diff and the discussion of one PR. It takes its width from the table, so the
+ * table still scrolls to its last column.
+ */
+
+#work { flex: 1; display: flex; min-height: 0; }
+#scroll { min-width: 0; }
+tr.row.paneled > td { background: var(--open); }
+tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.open-panel {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: var(--muted);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.3' stroke-linejoin='round' d='M3.5 1.5h6l3 3v10h-9zM8 5v4M6 7h4M6 11.5h4'/%3E%3C/svg%3E") center / 16px no-repeat;
+}
+.open-panel:hover, tr.paneled .open-panel { background: var(--accent); }
+
+#panel {
+  position: relative;
+  flex: none;
+  width: 58vw;
+  min-width: 360px;
+  max-width: calc(100vw - 200px);
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  container-type: inline-size;
+}
+#panel[hidden] { display: none; }
+.grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; }
+.grip:hover, .grip:active { background: var(--accent); opacity: 0.5; }
+.panel-head { flex: none; padding: 8px 12px 0; background: var(--bar); border-bottom: 1px solid var(--border); }
+.panel-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-bar { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+.panel-bar > button { margin-bottom: 4px; }
+.panel-assignees, .panel-assignees .people { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; }
+.tabs { display: flex; gap: 2px; align-self: flex-end; }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 4px 10px; color: var(--muted); }
+.tabs button[aria-selected="true"] { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+.panel-body { flex: 1; min-height: 0; }
+.pad { padding: 12px; margin: 0; }
+.dbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.fbtn { border-radius: var(--r-pill); padding: 0 10px; }
+.fbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.pm { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+.pm .add { color: var(--green); }
+.pm .del { color: var(--red); margin-left: 4px; }
+
+/* Diff tab: the bar, then the file tree and the files side by side. A narrow panel has no tree. */
+
+.tab-diff { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 260px) minmax(0, 1fr); }
+.tab-diff[hidden], .tab-discussion[hidden] { display: none; }
+.tab-diff > .dbar { grid-column: 1 / -1; }
+.dtree { overflow: auto; padding: 6px 4px 12px 8px; border-right: 1px solid var(--border); font-size: 12.5px; }
+@container (max-width: 700px) {
+  .tab-diff { grid-template-columns: minmax(0, 1fr); }
+  .dtree { display: none; }
+}
+.dtree ul { list-style: none; margin: 0; padding: 0; }
+.dtree ul ul { padding-left: 12px; }
+.dtree summary { cursor: pointer; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tfile { display: flex; gap: 6px; width: 100%; border: none; background: none; padding: 0 4px 0 13px; text-align: left; }
+.tfile:hover { background: var(--hover); }
+.tname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tfile.fs-added .tname { color: var(--green); }
+.tfile.fs-deleted .tname { color: var(--red); text-decoration: line-through; }
+.dscroll { overflow: auto; }
+.dfile { border-bottom: 1px solid var(--border); }
+.dhead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 6px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--border);
+}
+.dpath { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.caret { border: none; background: none; padding: 0 4px; color: var(--muted); }
+.caret::before { content: "▸"; }
+.caret[aria-expanded="true"]::before { content: "▾"; }
+.fs-added { --c: var(--green); }
+.fs-deleted { --c: var(--red); }
+
+/* Diff lines and syntax classes use the GitHub colors. */
+.dtable {
+  --add: light-dark(#e6ffec, #12261e);
+  --add-ln: light-dark(#ccffd8, #1a4028);
+  --del: light-dark(#ffebe9, #2d1418);
+  --del-ln: light-dark(#ffd7d5, #542426);
+  width: 100%;
+  min-width: 0;
+  table-layout: auto;
+  font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.dtable td { padding: 0; vertical-align: top; }
+.dtable .ln { width: 1%; min-width: 40px; padding: 0 8px; text-align: right; color: var(--muted); user-select: none; white-space: nowrap; }
+.dtable .code { padding-left: 22px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.dtable .code::before { display: inline-block; width: 14px; margin-left: -14px; color: var(--muted); }
+.dtable .add .code { background: var(--add); }
+.dtable .add .ln { background: var(--add-ln); }
+.dtable .add .code::before { content: "+"; }
+.dtable .del .code { background: var(--del); }
+.dtable .del .ln { background: var(--del-ln); }
+.dtable .del .code::before { content: "−"; }
+.dtable .hunk td { padding: 2px 12px; color: var(--muted); background: light-dark(#ddf4ff, #121d2f); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dtable .nonl td { padding-left: 110px; color: var(--muted); font-style: italic; }
+.s-c { color: light-dark(#59636e, #8b949e); }
+.s-k { color: light-dark(#cf222e, #ff7b72); }
+.s-s { color: light-dark(#0a3069, #a5d6ff); }
+.s-n { color: light-dark(#0550ae, #79c0ff); }
+.s-f { color: light-dark(#6639ba, #d2a8ff); }
+.s-t { color: light-dark(#953800, #ffa657); }
+
+/* Discussion tab: one reading column. Timeline events show only with `with-events`. */
+
+.tab-discussion { display: flex; flex-direction: column; }
+.disc { flex: 1; overflow: auto; padding: 4px 16px 24px; font-size: 13.5px; }
+.disc > * { max-width: 86ch; }
+.dc { padding: 8px 0; border-bottom: 1px solid var(--grid); }
+.dc-head { display: flex; align-items: center; gap: 6px; }
+.dc summary { cursor: pointer; }
+.dc summary > .dc-head { display: inline-flex; vertical-align: middle; }
+.dc .md { margin-top: 2px; }
+.dc .md > :first-child { margin-top: 0; }
+.dc .md > :last-child { margin-bottom: 0; }
+.dc .md :is(h1, h2, h3, h4) { margin: 10px 0 2px; font-size: 14px; }
+.dc .md :is(p, ul, ol) { margin: 4px 0; }
+.dc .md img { max-width: 100%; height: auto; }
+.dc .md pre { overflow: auto; padding: 6px 8px; background: var(--bar); border-radius: var(--r-ctl); }
+.dc .md blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--border); color: var(--fg2); }
+.dc.thread > summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dc-hunk { margin: 6px 0; padding: 4px 0; overflow: auto; background: var(--bar); border-radius: var(--r-ctl); }
+.dc-hunk span { display: block; padding: 0 8px; }
+.dc-hunk .add { background: light-dark(#e6ffec, #12261e); }
+.dc-hunk .del { background: light-dark(#ffebe9, #2d1418); }
+.dc-reply { margin: 6px 0 0 4px; padding-left: 10px; border-left: 2px solid var(--border); }
+.rv { font-weight: 500; }
+.rv-approved { color: var(--green); }
+.rv-changes_requested { color: var(--red); }
+.dc-event { display: none; padding: 2px 0; font-size: 12px; color: var(--muted); }
+.with-events > .dc-event { display: block; }

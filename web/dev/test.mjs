@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
-  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT,
+  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, fileTree,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -317,6 +317,13 @@ test('multi-valued column: filter matches any value, group by joined values', ()
   assert.deepEqual(nums(filterSort(rs, makeState({ filters: { assignees: ['x'] } }), ctx)).sort(), [1, 2]);
   assert.deepEqual(groupRows(rs, 'assignees', ctx).map((x) => x.key), ['me, x', 'x', '']);
   assert.deepEqual(valueCounts(rs, 'assignees', ctx), [['me', 1], ['x', 2], ['', 1]]);
+});
+
+test('file tree joins single directories', () => {
+  const t = fileTree(['a/b/c/x.rs', 'a/b/c/y.rs', 'a/b/d/z.rs', 'top.md'].map((path) => ({ path })));
+  assert.deepEqual(t.files.map((f) => f.name), ['top.md']);
+  assert.deepEqual(t.dirs.map((d) => d.name), ['a/b']);
+  assert.deepEqual(t.dirs[0].dirs.map((d) => [d.name, d.files.map((f) => f.name)]), [['c', ['x.rs', 'y.rs']], ['d', ['z.rs']]]);
 });
 
 test('500 rows filter and sort quickly', () => {

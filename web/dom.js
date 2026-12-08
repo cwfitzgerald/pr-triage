@@ -53,6 +53,16 @@ export function markdown(text, inline = false) {
   return el;
 }
 
+/**
+ * An element with HTML that GitHub rendered, sanitized. Images stay: they are the screenshots of
+ * a comment.
+ */
+export function githubHtml(html) {
+  const el = h('div', { class: 'md' });
+  el.innerHTML = DOMPurify.sanitize(html ?? '', { FORBID_TAGS: ['style', 'form', 'button'], FORBID_ATTR: ['style'] });
+  return el;
+}
+
 /** A short age such as `40m`, `5h` or `12d`. */
 export function age(iso, now) {
   if (!iso) return '';

@@ -158,6 +158,7 @@ source = { editable = "." }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
+    { name = "pygments" },
     { name = "starlette" },
     { name = "uvicorn" },
 ]
@@ -172,6 +173,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "jsonschema", specifier = ">=4.23" },
+    { name = "pygments", specifier = ">=2.21.0" },
     { name = "starlette", specifier = ">=0.46" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]

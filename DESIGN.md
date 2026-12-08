@@ -285,6 +285,20 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 - `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server.
 - `GET /api/layout` → `{layout}`, the global column layout, or null; `PUT /api/layout` with
   `{layout}` → `{layout}`. `layout` is an object that is opaque to the server.
+- `GET /api/diff/{slug}/{number}` → `{head, merge_base, files: [File]}`: the diff from the merge base
+  of the base branch and the PR head to the PR head, read from the checkout. The server fetches into
+  `refs/triage/*` first if the checkout does not have the head. A `File` is
+  `{path, old_path, status, class, binary, hunks}`; `status` is `added`, `deleted`, `modified` or
+  `renamed`, and `class` is `source`, `test` or `generated`. A hunk is `{header, lines}`, and a line
+  is `[kind, old line, new line, text]` with the kind ` `, `+`, `-` or `\`. `text` is a string, or
+  `[[class, text]]` tokens with a syntax class from Pygments: `c` comment, `k` keyword, `s` string,
+  `n` number or constant, `f` function, `t` type, or empty. A repository without a checkout gets 409.
+- `GET /api/discussion/{slug}/{number}` → `{author, role, avatar, created_at, html, items, older}`,
+  read from GitHub at each request. `html` is the description as GitHub renders it. `items` are in
+  time order, each with `kind`, `at`, `author`, `role` and `avatar`: a `comment` or a `review` (with
+  `state`) has `html` and `url`; a `thread` (inline review comments) has `path`, `line`, `resolved`,
+  `outdated`, `hunk` and `comments`; an `event` (a commit, a force push, a label, and so on) has
+  `text`. `older` counts the items of each connection after the newest 100, which are not read.
 
 ### Row
 
@@ -334,6 +348,15 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   as pictures.
 - **Hover.** A cut cell or header shows in full on hover, over the cells to its right. The next
   action shows as a wrapped card.
+- **Side panel.** The button after the title opens a panel at the right for that PR. The table
+  keeps the rest of the width and still scrolls to its last column. The panel edge drags to change
+  the width. Escape closes it. It has two tabs:
+  - **Diff.** A tree of the changed files, and each file as a unified diff with syntax colors. Three
+    filters (source, generated, test) select file classes; with none selected, all files show. A
+    file with more than 3000 diff lines starts collapsed.
+  - **Discussion.** The description, comments, reviews and inline threads, oldest first. Resolved
+    and outdated threads and bot comments start closed. Minimized comments do not show. A checkbox
+    adds the other timeline events. The assignees show in the panel header.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.

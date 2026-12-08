@@ -1,10 +1,13 @@
 """HTTP server: the JSON API and the static files of `web/`."""
 
+import functools
 import json
+import subprocess
 import threading
 import traceback
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
@@ -12,7 +15,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import assess, db, github, sync
+from . import assess, db, diff, discussion, github, sync
 from .config import Config
 
 
@@ -167,12 +170,58 @@ def app(config: Config) -> Starlette:
         row = conn.execute("SELECT value FROM layout").fetchone()
         return JSONResponse({"layout": json.loads(row[0]) if row else None})
 
+    @functools.cache
+    def client() -> github.Client:
+        return github.Client(github.token(config.root))
+
+    def known_pr(request: Request) -> tuple[dict, object]:
+        """Return the row and the repository config of the PR in the path, or raise 404."""
+        slug, number = pr_key(request)
+        row = db.row(conn, slug, number)
+        if row is None:
+            raise BadRequest(404, "unknown PR")
+        return row, config.repo(slug)
+
+    async def pr_diff(request: Request) -> JSONResponse:
+        row, repo = known_pr(request)
+        if repo.checkout is None:
+            raise BadRequest(409, f"{repo.slug} has no checkout in triage.toml")
+        try:
+            out = await run_in_threadpool(
+                diff.pr_diff, repo, row["number"], row["base_ref"], row["head_sha"]
+            )
+        except subprocess.CalledProcessError as e:
+            stderr = (
+                (e.stderr or b"").decode(errors="replace")
+                if isinstance(e.stderr, bytes)
+                else e.stderr
+            )
+            raise BadRequest(502, f"git failed: {(stderr or '').strip() or e}") from e
+        except Exception as e:
+            traceback.print_exc()
+            raise BadRequest(502, f"diff failed: {type(e).__name__}: {e}") from e
+        return JSONResponse(out)
+
+    async def pr_discussion(request: Request) -> JSONResponse:
+        row, repo = known_pr(request)
+        try:
+            out = await run_in_threadpool(
+                lambda: discussion.read(client(), conn, repo, row["number"])
+            )
+        except Exception as e:
+            raise BadRequest(502, f"GitHub read failed: {type(e).__name__}: {e}") from e
+        if out is None:
+            raise BadRequest(404, "GitHub has no such PR")
+        return JSONResponse(out)
+
     pr = "{owner}/{name}/{number:int}"
     routes = [
         Route("/api/meta", meta),
         Route("/api/rows", rows),
         Route(f"/api/history/{pr}", history),
         Route(f"/api/user-state/{pr}", user_state, methods=["PATCH"]),
+        Route(f"/api/diff/{pr}", pr_diff),
+        Route(f"/api/discussion/{pr}", pr_discussion),
         Route("/api/sync", start_sync, methods=["POST"]),
         Route("/api/views", views),
         Route("/api/layout", layout, methods=["GET", "PUT"]),

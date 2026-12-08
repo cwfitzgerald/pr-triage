@@ -7,6 +7,7 @@ import {
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
 import { h, age, stamp } from './dom.js';
+import { openPanel, closePanel, panelKey } from './panel.js';
 
 const $ = (id) => document.getElementById(id);
 const table = $('table');
@@ -46,6 +47,7 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
+  openPanel: (row) => openPanel(row, ctx()),
 });
 
 // API.
@@ -253,7 +255,7 @@ function renderBody(rows, c) {
       const key = rowKey(r);
       const open = app.expanded.has(key);
       out.push(h('tr', {
-        class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
+        class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}${key === panelKey() ? ' paneled' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
         'aria-expanded': String(open),
       }, cols.map((col) => h('td', { class: tdClass[col.id] }, col.id === 'title' ? CELLS.title(r, c) : h('span', { class: 'cell' }, CELLS[col.id](r, c)))), h('td', { class: 'filler' })));
       if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: span }, detailFor(r))));
@@ -715,6 +717,7 @@ function wireToolbar() {
         setState({ search: '' });
         e.target.blur();
       } else if (typing) e.target.blur();
+      else closePanel();
     }
   });
 }

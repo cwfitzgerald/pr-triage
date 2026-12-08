@@ -501,3 +501,30 @@ export function valueCounts(rows, colId, ctx) {
   for (const r of rows) for (const k of keysOf(col, r, ctx)) counts.set(k, (counts.get(k) ?? 0) + 1);
   return [...counts.entries()].sort(([a], [b]) => compare(rank(col, a), rank(col, b), 1) || (a < b ? -1 : 1));
 }
+
+/**
+ * The directory tree of changed files, as `{name, dirs, files}` nodes. Each entry of `files` is
+ * `{name, file}`. A directory whose only content is one directory joins it, as `a/b`.
+ */
+export function fileTree(files) {
+  const root = { name: '', dirs: new Map(), files: [] };
+  for (const file of files) {
+    const parts = file.path.split('/');
+    let node = root;
+    for (const p of parts.slice(0, -1)) {
+      if (!node.dirs.has(p)) node.dirs.set(p, { name: p, dirs: new Map(), files: [] });
+      node = node.dirs.get(p);
+    }
+    node.files.push({ name: parts.at(-1), file });
+  }
+  const pack = (node) => {
+    let { name, files } = node;
+    let dirs = [...node.dirs.values()].map(pack);
+    while (name && dirs.length === 1 && !files.length) {
+      name = `${name}/${dirs[0].name}`;
+      ({ dirs, files } = dirs[0]);
+    }
+    return { name, dirs, files };
+  };
+  return pack(root);
+}
