@@ -69,6 +69,15 @@ CREATE TABLE IF NOT EXISTS views (
     name TEXT PRIMARY KEY,
     state TEXT NOT NULL
 );
+-- Responses of the side panel as gzip JSON. `stamp` names the PR state that the body is for.
+CREATE TABLE IF NOT EXISTS panel_cache (
+    kind TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    stamp TEXT NOT NULL,
+    body BLOB NOT NULL,
+    PRIMARY KEY (kind, repo, number)
+);
 """
 
 USER_DEFAULTS = {

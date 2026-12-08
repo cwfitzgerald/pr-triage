@@ -1,4 +1,4 @@
-// The side panel of one PR, beside the table: a diff tab and a discussion tab.
+// The side panel of one PR, beside the table: a discussion tab and a diff tab.
 
 import { h, extLink } from './dom.js';
 import { rowKey } from './model.js';
@@ -6,10 +6,13 @@ import { people } from './cells.js';
 import { renderDiff } from './diff.js';
 import { renderDiscussion } from './discussion.js';
 
-/** Each tab reads `/api/<id>/<repo>/<number>` and gives the JSON to `render`. */
+/**
+ * Each tab reads `/api/<id>/<repo>/<number>`. `render(data, row, loads)` gives the nodes of the
+ * tab; `loads` holds the promise of the response of each tab.
+ */
 const TABS = [
-  { id: 'diff', label: 'Diff', render: renderDiff },
   { id: 'discussion', label: 'Discussion', render: renderDiscussion },
+  { id: 'diff', label: 'Diff', render: (data, row, loads) => renderDiff(data, row, loads.discussion) },
 ];
 const WIDTH_KEY = 'pr-triage.panel-width';
 const MIN_WIDTH = 360;
@@ -17,10 +20,10 @@ const MIN_WIDTH = 360;
 const TABLE_MIN = 200;
 
 const panel = document.getElementById('panel');
-/** The open PR as `{row, ctx, bodies, buttons}`. `bodies` holds the element of each loaded tab. */
+/** The open PR as `{row, bodies, buttons, load}`. `bodies` holds the element of each tab, and `load` names the newest read. */
 let current = null;
-/** The tab that shows. It stays when another PR opens. */
-let tab = 'diff';
+/** The tab that shows. */
+let tab = TABS[0].id;
 
 /** The key of the row whose panel is open, or null. */
 export const panelKey = () => current && rowKey(current.row);
@@ -37,13 +40,18 @@ export function closePanel() {
   panel.replaceChildren();
 }
 
-/** Opens the panel of the row. A second call for the same row closes it. */
-export function openPanel(row, ctx) {
-  const same = panelKey() === rowKey(row);
-  closePanel();
-  if (same) return;
+/** Opens the panel of the row at a tab. A second call for the same row and tab closes it. */
+export function openPanel(row, ctx, id) {
+  if (panelKey() === rowKey(row)) {
+    if (id === tab) closePanel();
+    else select(id);
+    return;
+  }
+  // The bodies of the PR before stay in view until the new ones are ready.
+  const bodies = new Map(TABS.map((t) => [t.id, current?.bodies.get(t.id) ?? h('div', { class: `panel-body tab-${t.id}` }, h('p', { class: 'muted pad' }, 'Loading.'))]));
+  if (current) mark(false);
   const buttons = new Map(TABS.map((t) => [t.id, h('button', { role: 'tab', onclick: () => select(t.id) }, t.label)]));
-  current = { row, ctx, bodies: new Map(), buttons };
+  current = { row, bodies, buttons };
   mark(true);
   panel.replaceChildren(
     grip(),
@@ -54,38 +62,44 @@ export function openPanel(row, ctx) {
         h('span', { class: 'panel-assignees' }, h('span', { class: 'muted' }, 'Assigned'),
           row.assignees?.length ? people(row.assignees, ctx, row.repo) : h('span', { class: 'muted' }, 'nobody')),
         h('span', { class: 'spacer' }),
-        h('button', { title: 'Load this tab again', onclick: reload }, '↻'),
-        h('button', { title: 'Close (Esc)', onclick: closePanel }, '✕'))));
+        extLink(row.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
+        h('button', { title: 'Read the diff and the discussion again', onclick: () => load(true) }, '↻'),
+        h('button', { title: 'Close (Esc)', onclick: closePanel }, '✕'))),
+    ...bodies.values());
   panel.style.width = localStorage.getItem(WIDTH_KEY) ?? '';
   panel.hidden = false;
-  select(tab);
+  select(id);
+  load(false);
 }
 
 function select(id) {
   tab = id;
-  if (!current.bodies.has(id)) load(TABS.find((t) => t.id === id));
   for (const [k, b] of current.buttons) b.setAttribute('aria-selected', String(k === id));
   for (const [k, body] of current.bodies) body.hidden = k !== id;
 }
 
-function reload() {
-  current.bodies.get(tab)?.remove();
-  current.bodies.delete(tab);
-  select(tab);
-}
-
-async function load(t) {
-  const { row, ctx, bodies } = current;
-  const body = h('div', { class: `panel-body tab-${t.id}` }, h('p', { class: 'muted pad' }, 'Loading.'));
-  bodies.set(t.id, body);
-  panel.append(body);
-  try {
-    const res = await fetch(`/api/${t.id}/${row.repo}/${row.number}`);
+/** Reads each tab and then replaces its body. `fresh` makes the server build the responses again. */
+function load(fresh) {
+  const mine = current;
+  const token = mine.load = {};
+  const { row, bodies } = mine;
+  const loads = Object.fromEntries(TABS.map((t) => [t.id, fetch(`/api/${t.id}/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then(async (res) => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error ?? res.statusText);
-    body.replaceChildren(...t.render(data, row, ctx));
-  } catch (e) {
-    body.replaceChildren(h('p', { class: 'bad pad' }, `${e.message} `, h('button', { onclick: reload }, 'Try again')));
+    return data;
+  })]));
+  for (const t of TABS) {
+    const old = bodies.get(t.id);
+    if (old.querySelector('.dbar')) old.classList.add('loading');
+    const done = (...nodes) => {
+      if (current !== mine || mine.load !== token) return;
+      const body = h('div', { class: `panel-body tab-${t.id}`, hidden: tab !== t.id }, nodes);
+      bodies.get(t.id).replaceWith(body);
+      bodies.set(t.id, body);
+    };
+    loads[t.id].then(
+      (data) => done(...t.render(data, row, loads)),
+      (e) => done(h('p', { class: 'bad pad' }, `${e.message} `, h('button', { onclick: () => load(false) }, 'Try again'))));
   }
 }
 

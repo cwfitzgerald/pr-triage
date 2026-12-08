@@ -96,4 +96,14 @@ def test_build_classes_follow_the_full_file(checkout):
     assert [line[:3] for line in files["cr.txt"]["hunks"][0]["lines"]] == [["+", None, 1]]
     # A change of file type is two patches for one file.
     assert [h["lines"][0][0] for h in files["link"]["hunks"]] == ["-", "+"]
-    assert files["gone.txt"].keys() == {"path", "old_path", "status", "binary", "hunks"}
+    keys = {"path", "old_path", "status", "binary", "hunks", "new_lines"}
+    assert files["gone.txt"].keys() == keys
+    assert {p: f["new_lines"] for p, f in files.items()} == {
+        "a.rs": 4,
+        "cr.txt": 1,
+        "gone.txt": None,
+        "link": None,
+    }
+    # Each line of the new file, for the context that the diff hides.
+    lines = diff.file_lines(checkout, "HEAD", "a.rs")
+    assert lines[2:4] == [[["c", "/* start"]], [["c", "end */"]]]

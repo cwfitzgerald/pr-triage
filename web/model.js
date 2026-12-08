@@ -528,3 +528,78 @@ export function fileTree(files) {
   };
   return pack(root);
 }
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/;
+
+/** True for an item of a diff that is not a diff line. */
+export const isGap = (item) => !Array.isArray(item);
+
+/**
+ * The items of a file, top to bottom. A diff line is `[kind, old, new, text]`. A gap is
+ * `{a, b, delta, label}`: the new lines `a` to `b - 1` are hidden, and their old line number is the
+ * new one minus `delta`. Only a file with `new_lines` has gaps.
+ */
+export function fileItems(file) {
+  const items = [];
+  const gaps = file.new_lines != null;
+  let next = 1;
+  let delta = 0;
+  for (const hunk of file.hunks) {
+    const m = HUNK.exec(hunk.header);
+    const count = (i) => (m[i] === undefined ? 1 : Number(m[i]));
+    // A side with no line names the line before the hunk.
+    const oldStart = Number(m[1]) + (count(2) === 0 ? 1 : 0);
+    const newStart = Number(m[3]) + (count(4) === 0 ? 1 : 0);
+    if (gaps && newStart > next) items.push({ a: next, b: newStart, delta: newStart - oldStart, label: m[5] });
+    items.push(...hunk.lines);
+    next = newStart + count(4);
+    delta = next - (oldStart + count(2));
+  }
+  if (gaps && file.hunks.length && next <= file.new_lines) items.push({ a: next, b: file.new_lines + 1, delta, label: '' });
+  return items;
+}
+
+/**
+ * The items with `count` lines of the gap shown: its first lines for `down`, its last lines for
+ * `up`. `lines` holds each line of the new file.
+ */
+export function expandGap(items, gap, dir, count, lines) {
+  const n = Math.min(count, gap.b - gap.a);
+  const from = dir === 'up' ? gap.b - n : gap.a;
+  const shown = Array.from({ length: n }, (_, k) => [' ', from + k - gap.delta, from + k, lines[from + k - 1] ?? '']);
+  const rest = dir === 'up' ? { ...gap, b: from } : { ...gap, a: from + n };
+  const parts = dir === 'up' ? [rest, ...shown] : [...shown, rest];
+  return items.flatMap((i) => (i === gap ? parts.filter((p) => !isGap(p) || p.b > p.a) : [i]));
+}
+
+/**
+ * The rows of the split view. A removed line pairs with the added line at the same place of its
+ * change; `{l, r}` holds the two, and one of them can be null. Other items stay as they are; a
+ * "no newline" mark goes after the pairs of its change.
+ */
+export function splitRows(items) {
+  const rows = [];
+  let dels = [];
+  let adds = [];
+  let marks = [];
+  const flush = () => {
+    for (let k = 0; k < Math.max(dels.length, adds.length); k++) rows.push({ l: dels[k] ?? null, r: adds[k] ?? null });
+    rows.push(...marks);
+    dels = [];
+    adds = [];
+    marks = [];
+  };
+  for (const item of items) {
+    if (!isGap(item) && item[0] === '-') {
+      if (adds.length) flush();
+      dels.push(item);
+    } else if (!isGap(item) && item[0] === '+') adds.push(item);
+    else if (!isGap(item) && item[0] === '\\' && dels.length + adds.length) marks.push(item);
+    else {
+      flush();
+      rows.push(!isGap(item) && item[0] === ' ' ? { l: item, r: item } : item);
+    }
+  }
+  flush();
+  return rows;
+}

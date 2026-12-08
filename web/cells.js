@@ -200,7 +200,8 @@ export const CELLS = {
     isSnoozed(r, ctx.today) && h('span', { class: 'chip snoozed', title: snoozeText(r) }, 'snoozed'),
     r.stale !== 'fresh' && chip('stale', r.stale, 'st', STALE_HELP[r.stale]),
     r.user?.note && h('span', { class: 'chip note', title: r.user.note }, 'note'),
-    h('button', { class: 'open-panel', title: 'Diff and discussion', 'aria-label': 'Diff and discussion', onclick: () => ctx.openPanel(r) })),
+    h('span', { class: 'title-btns' }, [['discussion', 'Discussion'], ['diff', 'Diff']].map(([id, label]) =>
+      h('button', { class: `icon icon-${id}`, title: label, 'aria-label': label, onclick: () => ctx.openPanel(r, id) })))),
   author: authorCell,
   authorType: (r) => chip('authorType', authorType(r), 'at'),
   loc: (r) => locCell(r, 'source'),

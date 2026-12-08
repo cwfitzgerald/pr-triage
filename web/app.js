@@ -47,7 +47,7 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
-  openPanel: (row) => openPanel(row, ctx()),
+  openPanel: (row, tab) => openPanel(row, ctx(), tab),
 });
 
 // API.
@@ -711,6 +711,8 @@ function wireToolbar() {
       $('search').focus();
     } else if (e.key === 'Escape') {
       const menus = document.querySelectorAll('details.menu[open]');
+      // The browser closes an open popover itself.
+      if (document.querySelector(':popover-open')) return;
       if (menus.length) for (const d of menus) d.open = false;
       else if (e.target === $('search')) {
         clearTimeout(searchTimer);

@@ -2,6 +2,7 @@
 
 import functools
 import json
+import re
 import subprocess
 import threading
 import traceback
@@ -11,11 +12,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import assess, db, diff, discussion, github, sync
+from . import assess, db, diff, github, panel, sync
 from .config import Config
 
 
@@ -50,12 +51,23 @@ async def bad_request(request: Request, exc: BadRequest) -> JSONResponse:
     return JSONResponse({"error": exc.message}, status_code=exc.status)
 
 
-class Syncer:
-    """Runs one sync at a time in a background thread."""
+def git_error(e: subprocess.CalledProcessError) -> str:
+    """Return the error text of a failed git command."""
+    stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr
+    return (stderr or "").strip() or str(e)
 
-    def __init__(self, config: Config):
+
+class Syncer:
+    """Runs one sync at a time in a background thread.
+
+    With `warm`, each sync then fills the panel store for the open PRs.
+    """
+
+    def __init__(self, config: Config, warm: bool):
         self.config = config
+        self.warm = warm
         self.lock = threading.Lock()
+        self.warm_lock = threading.Lock()
         self.running: list[str] = []
         self.errors: dict[str, str] = {}
 
@@ -89,11 +101,24 @@ class Syncer:
         finally:
             self.running = []
             self.lock.release()
+        self.start_warm(repos)
+
+    def start_warm(self, repos) -> None:
+        """Fill the panel store for `repos` in a background thread, one fill at a time."""
+
+        def run():
+            with self.warm_lock:
+                panel.warm(self.config, repos)
+
+        if self.warm:
+            threading.Thread(target=run, daemon=True).start()
 
 
-def app(config: Config) -> Starlette:
+def app(config: Config, warm: bool = False) -> Starlette:
+    """Return the application. `warm` fills the panel store at the start and after each sync."""
     conn = db.connect(config.db_path)
-    syncer = Syncer(config)
+    syncer = Syncer(config, warm)
+    syncer.start_warm(config.select(None))
 
     def pr_key(request: Request) -> tuple[str, int]:
         p = request.path_params
@@ -182,37 +207,40 @@ def app(config: Config) -> Starlette:
             raise BadRequest(404, "unknown PR")
         return row, config.repo(slug)
 
-    async def pr_diff(request: Request) -> JSONResponse:
+    async def pr_panel(request: Request, kind: str) -> Response:
+        """The diff or the discussion of a PR from the panel store. `?fresh=1` builds it again."""
         row, repo = known_pr(request)
-        if repo.checkout is None:
+        if kind == "diff" and repo.checkout is None:
             raise BadRequest(409, f"{repo.slug} has no checkout in triage.toml")
+        fresh = "fresh" in request.query_params
         try:
-            out = await run_in_threadpool(
-                diff.pr_diff, repo, row["number"], row["base_ref"], row["head_sha"]
+            body = await run_in_threadpool(
+                lambda: panel.response(kind, client(), conn, repo, row, fresh)
             )
         except subprocess.CalledProcessError as e:
-            stderr = (
-                (e.stderr or b"").decode(errors="replace")
-                if isinstance(e.stderr, bytes)
-                else e.stderr
-            )
-            raise BadRequest(502, f"git failed: {(stderr or '').strip() or e}") from e
+            raise BadRequest(502, f"git failed: {git_error(e)}") from e
         except Exception as e:
             traceback.print_exc()
-            raise BadRequest(502, f"diff failed: {type(e).__name__}: {e}") from e
-        return JSONResponse(out)
-
-    async def pr_discussion(request: Request) -> JSONResponse:
-        row, repo = known_pr(request)
-        try:
-            out = await run_in_threadpool(
-                lambda: discussion.read(client(), conn, repo, row["number"])
-            )
-        except Exception as e:
-            raise BadRequest(502, f"GitHub read failed: {type(e).__name__}: {e}") from e
-        if out is None:
+            raise BadRequest(502, f"{kind} failed: {type(e).__name__}: {e}") from e
+        if body is None:
             raise BadRequest(404, "GitHub has no such PR")
-        return JSONResponse(out)
+        return Response(body, media_type="application/json", headers={"Content-Encoding": "gzip"})
+
+    async def pr_file(request: Request) -> JSONResponse:
+        """The lines of one file at a commit, for the context that the diff hides."""
+        _, repo = known_pr(request)
+        commit = request.query_params.get("commit", "")
+        path = request.query_params.get("path", "")
+        if repo.checkout is None or not re.fullmatch(r"[0-9a-f]{40,64}", commit) or not path:
+            raise BadRequest(400, "needs a checkout, a commit id and a path")
+        try:
+            lines = await run_in_threadpool(diff.file_lines, repo.checkout, commit, path)
+        except subprocess.CalledProcessError as e:
+            raise BadRequest(502, f"git failed: {git_error(e)}") from e
+        except Exception as e:
+            traceback.print_exc()
+            raise BadRequest(502, f"file failed: {type(e).__name__}: {e}") from e
+        return JSONResponse({"lines": lines})
 
     pr = "{owner}/{name}/{number:int}"
     routes = [
@@ -220,8 +248,8 @@ def app(config: Config) -> Starlette:
         Route("/api/rows", rows),
         Route(f"/api/history/{pr}", history),
         Route(f"/api/user-state/{pr}", user_state, methods=["PATCH"]),
-        Route(f"/api/diff/{pr}", pr_diff),
-        Route(f"/api/discussion/{pr}", pr_discussion),
+        *(Route(f"/api/{k}/{pr}", functools.partial(pr_panel, kind=k)) for k in panel.KINDS),
+        Route(f"/api/file/{pr}", pr_file),
         Route("/api/sync", start_sync, methods=["POST"]),
         Route("/api/views", views),
         Route("/api/layout", layout, methods=["GET", "PUT"]),

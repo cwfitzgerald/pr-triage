@@ -6,10 +6,14 @@ Nothing here writes a ref outside `refs/triage/*`, the index or the working tree
 
 import re
 import subprocess
+import threading
 from pathlib import Path
 
 from .config import Repo
 from .facts import matches
+
+# Two fetches at the same time fail on the lock of a ref.
+FETCH_LOCK = threading.Lock()
 
 
 def fetch(repo: Repo, bases: dict[int, str]) -> None:
@@ -23,7 +27,8 @@ def fetch(repo: Repo, bases: dict[int, str]) -> None:
     # remote-tracking branches.
     flags = ["--no-tags", "--no-write-fetch-head", "--refmap=", "--quiet"]
     cmd = ["git", "-C", str(repo.checkout), "fetch", *flags, "--", repo.remote, *specs]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    with FETCH_LOCK:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
 def parse_merge_tree(returncode: int, stdout: str) -> list[str] | None:

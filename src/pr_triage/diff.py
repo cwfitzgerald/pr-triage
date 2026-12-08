@@ -191,14 +191,33 @@ def add_classes(files: list[dict], texts: dict[str, str]) -> None:
                     line[3] = tokens[n - 1]
 
 
+def line_count(text: str) -> int:
+    """Return the number of lines of `text`. A last line with no line end counts."""
+    return text.count("\n") + (not text.endswith("\n") and text != "")
+
+
+def file_lines(checkout_dir: Path, commit: str, path: str) -> list:
+    """Return each line of the file at `commit` as tokens, or as a string for no lexer.
+
+    A file that ends with a line end gives one more, empty line.
+    """
+    text = git(checkout_dir, "cat-file", "blob", f"{commit}:{path}")
+    plain = text.split("\n")
+    tokens = highlight(path, text)
+    # Pygments makes a line end of a lone carriage return, which moves the lines after it.
+    return tokens if tokens and len(tokens) == len(plain) else plain
+
+
 def file_type(mode: str) -> str:
     """Return the type digits of a git mode: `100` file, `120` symlink, `160` submodule."""
     return mode[:3]
 
 
-@functools.lru_cache(maxsize=32)
 def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
-    """Return the files of the diff from `base` to `head`, with hunks and syntax classes."""
+    """Return the files of the diff from `base` to `head`, with hunks and syntax classes.
+
+    `new_lines` is the line count of the new file, or None if the diff has no text of it.
+    """
     # The two config values and `--submodule` undo user settings that change the output shape.
     args = ["-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "diff"]
     args += ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "-M"]
@@ -220,8 +239,12 @@ def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
         for k in ("old", "new")
         if file_type(f[k + "_mode"]) == "100"
     }
-    add_classes(files, blobs(checkout_dir, sorted(ids)))
+    texts = blobs(checkout_dir, sorted(ids))
+    add_classes(files, texts)
     for f in files:
+        # The context that the diff hides comes from the new file, so only a regular file has it.
+        new = texts.get(f["new_blob"]) if file_type(f["new_mode"]) == "100" else None
+        f["new_lines"] = None if new is None else line_count(new)
         for k in ("old_blob", "new_blob", "old_mode", "new_mode"):
             del f[k]
     return files

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
-  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, fileTree,
+  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, fileTree, fileItems, expandGap, splitRows, isGap,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -324,6 +324,25 @@ test('file tree joins single directories', () => {
   assert.deepEqual(t.files.map((f) => f.name), ['top.md']);
   assert.deepEqual(t.dirs.map((d) => d.name), ['a/b']);
   assert.deepEqual(t.dirs[0].dirs.map((d) => [d.name, d.files.map((f) => f.name)]), [['c', ['x.rs', 'y.rs']], ['d', ['z.rs']]]);
+});
+
+test('diff items: gaps, expand and split rows', () => {
+  const file = { status: 'modified', new_lines: 40, hunks: [
+    { header: '@@ -10,3 +10,4 @@ fn a()', lines: [[' ', 10, 10, 'a'], ['-', 11, null, 'b'], ['+', null, 11, 'B'], ['+', null, 12, 'C'], [' ', 12, 13, 'd']] },
+    { header: '@@ -30,0 +32 @@', lines: [['+', null, 32, 'x']] },
+  ] };
+  const items = fileItems(file);
+  const gaps = items.filter(isGap);
+  assert.deepEqual(gaps, [{ a: 1, b: 10, delta: 0, label: 'fn a()' }, { a: 14, b: 32, delta: 1, label: '' }, { a: 33, b: 41, delta: 2, label: '' }]);
+  assert.deepEqual(fileItems({ ...file, new_lines: null }).filter(isGap), []);
+  const lines = Array.from({ length: 40 }, (_, i) => `L${i + 1}`);
+  const up = expandGap(items, gaps[1], 'up', 2, lines);
+  assert.deepEqual(up.slice(6, 9), [{ a: 14, b: 30, delta: 1, label: '' }, [' ', 29, 30, 'L30'], [' ', 30, 31, 'L31']]);
+  const all = expandGap(items, gaps[0], 'down', 9, lines);
+  assert.deepEqual([all.filter(isGap).length, all[0], all[8]], [2, [' ', 1, 1, 'L1'], [' ', 9, 9, 'L9']]);
+  assert.deepEqual(splitRows([['-', 1, null, 'x'], ['\\', null, null, 'n'], ['+', null, 1, 'y'], ['\\', null, null, 'n']]).map((r) => (r.l ? [r.l[3], r.r[3]] : r[3])), [['x', 'y'], 'n', 'n']);
+  const rows = splitRows(items);
+  assert.deepEqual(rows.slice(1, 5).map((r) => [r.l?.[3] ?? null, r.r?.[3] ?? null]), [['a', 'a'], ['b', 'B'], [null, 'C'], ['d', 'd']]);
 });
 
 test('500 rows filter and sort quickly', () => {

@@ -20,7 +20,7 @@ def cmd_serve(cfg: config.Config, args) -> None:
     from . import server
 
     print(f"http://127.0.0.1:{args.port}/", flush=True)
-    uvicorn.run(server.app(cfg), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(server.app(cfg, warm=True), host="127.0.0.1", port=args.port, log_level="warning")
 
 
 def cmd_sync(cfg: config.Config, args) -> None:

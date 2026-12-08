@@ -36,6 +36,7 @@ def test_build_orders_items_and_drops_noise(repo):
         "path": "a.rs",
         "line": None,
         "originalLine": 7,
+        "diffSide": "RIGHT",
         "comments": page(
             {**comment("2026-01-03T00:00:00Z"), "diffHunk": "@@\n" + "x\n" * 9 + "+y"}, total=3
         ),

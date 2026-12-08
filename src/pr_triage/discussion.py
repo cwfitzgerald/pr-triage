@@ -29,7 +29,7 @@ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
     author {{ {ACTOR} }} authorAssociation state bodyHTML submittedAt url
   }} }}
   reviewThreads(last: 100) {{ totalCount nodes {{
-    isResolved isOutdated path line originalLine
+    isResolved isOutdated path line originalLine diffSide
     comments(first: 50) {{ totalCount nodes {{
       author {{ {ACTOR} }} authorAssociation bodyHTML createdAt url diffHunk
     }} }}
@@ -131,6 +131,7 @@ def thread(repo: Repo, t: dict) -> dict | None:
         "at": comments[0]["createdAt"],
         "path": t["path"],
         "line": t["line"] or t["originalLine"],
+        "side": t["diffSide"],
         "resolved": t["isResolved"],
         "outdated": t["isOutdated"],
         "hunk": "\n".join(comments[0]["diffHunk"].split("\n")[-HUNK_LINES:]),
@@ -184,6 +185,7 @@ def build(repo: Repo, pr: dict) -> dict:
         for k in ("comments", "reviews", "reviewThreads", "timelineItems")
     }
     return {
+        "read_at": db.now(),
         "created_at": pr["createdAt"],
         **person(repo, pr["author"], pr["authorAssociation"]),
         "html": pr["bodyHTML"],
