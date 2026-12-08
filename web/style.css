@@ -215,11 +215,8 @@ td {
   line-height: 24px;
 }
 /* The panel buttons stay at the right edge of the cell, over the title when it shows in full. */
-td.col-title { color: var(--fg); font-size: 13.5px; padding-right: 52px; }
-@media (max-width: 899.98px) {
-  td.col-title { position: relative; }
-  td.col-title:hover { z-index: 1; }
-}
+td.col-title { position: relative; color: var(--fg); font-size: 13.5px; padding-right: 52px; }
+td.col-title:hover { z-index: 1; }
 /* A long title is cut. On hover it shows in full, over the cells to its right. */
 .title-cell { display: inline-flex; gap: 5px; align-items: center; height: 24px; max-width: 100%; background: inherit; vertical-align: top; }
 .title { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -243,7 +240,7 @@ td.col-number, td.col-loc, td.col-tloc, td.col-gloc, td.col-wait, td.col-opened,
 tr.row { cursor: pointer; }
 /* Sticky columns stay at the left when the table scrolls sideways. A narrow window has no room for them. */
 @media (min-width: 900px) {
-  .stick { position: sticky; z-index: 2; }
+  .stick, td.col-title.stick { position: sticky; z-index: 2; }
   .stick.col-pin { left: var(--left-pin); }
   .stick.col-number { left: var(--left-number); }
   .stick.col-title { left: var(--left-title); }
