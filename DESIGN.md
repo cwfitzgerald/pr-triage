@@ -384,7 +384,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Assignee picker.** The assignees in a table row and in the panel header are a button. It opens
   a box with a text search. The box lists the assigned people, then the people with triage
   permission or more, and then the typed text as a login, so that any user can be assigned. A click
-  on a person assigns or removes that person on GitHub at once; the box stays open.
+  on a person only marks the change. A second click on the assignees makes the marked changes on
+  GitHub and closes the box. Escape, or a click outside the box, closes it with no change.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.

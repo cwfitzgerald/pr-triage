@@ -720,7 +720,8 @@ tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity:
   border-radius: 8px;
   box-shadow: 0 8px 28px rgb(0 0 0 / 0.3);
 }
-.apop-title { margin-bottom: 6px; font-weight: 600; }
+.apop-title { font-weight: 600; }
+.apop-title + p { margin: 2px 0 6px; font-size: 12px; }
 .apop input { width: 100%; }
 .apop p { margin: 6px 2px 0; }
 .apop p:empty { display: none; }
