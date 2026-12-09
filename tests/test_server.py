@@ -490,6 +490,16 @@ def test_full_sync(client, monkeypatch):
     assert calls == [False]
 
 
+def test_quick_sync_with_no_permissions_is_full(client, monkeypatch, tmp_path):
+    conn = db.connect(tmp_path / "var" / "triage.db")
+    with conn:
+        conn.execute("DELETE FROM permissions")
+    calls = []
+    monkeypatch.setattr(server.sync, "sync_facts", lambda *a: calls.append(a[5]) or ({}, []))
+    assert sync_once(client)["last_run"]["full"] is True
+    assert calls == [False]
+
+
 def test_sync_errors(client, monkeypatch):
     def fail(*a):
         raise RuntimeError("boom")

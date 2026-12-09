@@ -290,6 +290,10 @@ def agent_disclosure(body: str | None) -> str:
     return "none" if NO_LLM.match(answer) else "assisted"
 
 
+FIRST_TIME = ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER")
+"""The author associations of GitHub that can be of a `first_timer`."""
+
+
 def author_association(node: dict) -> str:
     """Return the author association in lower case.
 
@@ -298,7 +302,7 @@ def author_association(node: dict) -> str:
     """
     association = node["authorAssociation"]
     total = ((node["author"] or {}).get("pullRequests") or {}).get("totalCount")
-    first = association in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER")
+    first = association in FIRST_TIME
     return "first_timer" if first and total is not None and total <= 1 else association.lower()
 
 

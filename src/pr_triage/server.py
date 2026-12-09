@@ -179,7 +179,8 @@ class Syncer:
     def start(self, slug: str | None, full: bool) -> bool:
         """Start a sync of `slug`, or of all repositories. Return False if one runs already.
 
-        A sync that is not `full` is a quick sync.
+        A sync that is not `full` is a quick sync, except for a repository with no stored
+        permissions: the facts that come from them need a full sync.
         """
         repos = self.config.select(slug)
         if not self.lock.acquire(blocking=False):
@@ -191,7 +192,7 @@ class Syncer:
     def run(self, repos, full: bool) -> None:
         started_at = db.now()
 
-        def stepper(slug, phase):
+        def stepper(slug, phase, full):
             def step(name, done=None, total=None):
                 self.progress = {
                     "repo": slug,
@@ -213,10 +214,10 @@ class Syncer:
             git = []
             for repo in repos:
                 start, cost = time.monotonic(), client.cost
+                whole = full or not db.permissions(conn, repo.slug)
                 try:
-                    _, nodes = sync.sync_facts(
-                        client, conn, self.config, repo, stepper(repo.slug, "github"), not full
-                    )
+                    step = stepper(repo.slug, "github", whole)
+                    _, nodes = sync.sync_facts(client, conn, self.config, repo, step, not whole)
                     git.append((repo, nodes))
                     self.errors.pop(repo.slug, None)
                 except Exception as e:
@@ -226,13 +227,14 @@ class Syncer:
                 self.last_run[repo.slug] = {
                     "seconds": round(time.monotonic() - start, 1),
                     "cost": client.cost - cost,
-                    "full": full,
+                    "full": whole,
                 }
             # The table shows the new facts while the git steps run.
             for repo, nodes in git:
                 start = time.monotonic()
                 try:
-                    result = sync.sync_git(conn, repo, nodes, stepper(repo.slug, "git"))
+                    step = stepper(repo.slug, "git", self.last_run[repo.slug]["full"])
+                    result = sync.sync_git(conn, repo, nodes, step)
                     if result["git_error"]:
                         self.errors[repo.slug] = result["git_error"]
                 except Exception as e:

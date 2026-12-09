@@ -162,13 +162,16 @@ def complete_pages(client: Client, nodes: list[dict]) -> None:
                 nodes[i][conn]["pageInfo"] = page["pageInfo"]
 
 
-def read_nodes(client: Client, ids: list[str], fields: str, size: int = 100) -> dict[str, dict]:
+def read_nodes(
+    client: Client, ids: list[str], fields: str, size: int = 100, threads: int = 1
+) -> dict[str, dict]:
     """Read PRs by node ID, at most `size` for each query. A deleted PR has no entry.
 
-    Up to 4 queries run at the same time: GitHub is slow to give some fields, such as `ROLLUP`.
+    Up to `threads` queries run at the same time. Only light reads that GitHub is slow to give,
+    such as `ROLLUP`, run in parallel: parallel heavy reads can hit the secondary rate limit.
     """
     query = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequest { id " + fields + " } } }"
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(threads) as pool:
         pages = pool.map(
             lambda k: client.query(query, ids=ids[k : k + size]), range(0, len(ids), size)
         )
@@ -183,7 +186,7 @@ def read_first_pr_counts(client: Client, nodes: list[dict]) -> None:
     first = [
         n
         for n in nodes
-        if n["authorAssociation"] in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER")
+        if n["authorAssociation"] in facts.FIRST_TIME
         and (n["author"] or {}).get("__typename") == "User"
     ]
     logins = sorted({n["author"]["login"] for n in first})
@@ -394,9 +397,6 @@ def read_permissions(client: Client, repo: Repo) -> dict[str, str] | None:
         return None
 
 
-FIRST_TIME = ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER")
-
-
 def changed(f: dict | None, n: dict) -> bool:
     """True if the light node `n` shows a change of the facts `f` that only a full read gives."""
     if f is None or f["state"] != "open":
@@ -405,7 +405,7 @@ def changed(f: dict | None, n: dict) -> bool:
     if was != (n["updatedAt"], n["headRefOid"], n["baseRefName"], n["reviewDecision"]):
         return True
     # A full read finds a `first_timer` again with the count of PRs of the author.
-    first = f["author_association"] == "first_timer" and n["authorAssociation"] in FIRST_TIME
+    first = f["author_association"] == "first_timer" and n["authorAssociation"] in facts.FIRST_TIME
     return not first and f["author_association"] != n["authorAssociation"].lower()
 
 
@@ -464,13 +464,13 @@ def sync_facts(
         repo.permissions = db.permissions(conn, repo.slug)
         light = read_open(client, repo, LIGHT_PRS, step)
         todo = {n["id"] for n in light if changed(stored.get(n["number"]), n)}
-        step("Changed PRs", 0, len(todo))
+        step(f"{len(todo)} changed PRs")
         built = list(read_nodes(client, sorted(todo), PR_FIELDS, PAGE_SIZE).values())
         step("More pages")
         complete_pages(client, built)
         step("CI")
         rest = [n for n in light if n["id"] not in todo]
-        rollups = read_nodes(client, [n["id"] for n in rest], ROLLUP, 50)
+        rollups = read_nodes(client, [n["id"] for n in rest], ROLLUP, 50, threads=4)
         # A PR with no node now is gone; the next sync reads its state.
         patched = [n | rollups[n["id"]] for n in rest if n["id"] in rollups]
     else:

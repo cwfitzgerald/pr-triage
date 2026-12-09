@@ -84,6 +84,8 @@ A **full sync** reads all fields of each open PR, as above, and the permissions.
 reads the light fields of each open PR, 100 to a page: the head, the base, `mergeable`,
 `updatedAt`, `reviewDecision` and the author association. It reads the check rollup of each PR
 by node ID, 50 to a query, up to 4 queries at a time, because GitHub is slow to give it in a page.
+All other reads run one query at a time, because parallel heavy reads can hit the secondary rate
+limit of GitHub.
 It reads all fields only of the PRs that are new, or whose `updatedAt`, head, base branch,
 `reviewDecision` or author association differs from the stored facts. For the other PRs it changes
 only `mergeable` and `ci`; their other facts change only with `updatedAt`. It reads closed PRs as a
@@ -372,7 +374,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 - `PATCH /api/user-state/{slug}/{number}` with the changed fields of the user state → the new `Row`.
   Null clears an override or `snoozed_until`. `snoozed_until` is `YYYY-MM-DD`.
 - `POST /api/sync` with `{slug?, full?}` → starts a sync in the background; without `slug`, of all
-  repositories. It is a quick sync, or a full sync with `full: true`. One sync runs at a time; a
+  repositories. It is a quick sync, or a full sync with `full: true`; a repository with no stored
+  permissions gets a full sync, because a quick sync does not read them. One sync runs at a time; a
   second request gets 409. `GET /api/meta` reports progress.
 - `POST /api/refresh/{slug}/{number}` with `{}` → `{row, error}`: refreshes the PR (see "GitHub
   facts"). `row` is the new `Row`; `error` is the error of the git fetch, or null. It gets 409
