@@ -22,6 +22,7 @@ def client(tmp_path, monkeypatch):
     cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[Repo(slug="o/r")])
     conn = db.connect(cfg.db_path)
     f = {"head_sha": "a" * 40, "last_human_activity_at": None, "last_push_at": None}
+    f |= {"updated_at": "t", "approvals": [], "changes_requested": []}
     conn.execute("INSERT INTO prs VALUES ('o/r', 1, 'id', 'open', NULL, ?)", (json.dumps(f),))
     conn.execute("INSERT INTO permissions VALUES ('o/r', 'bob', 'write')")
     conn.commit()
@@ -75,6 +76,7 @@ def test_meta_has_no_enums(client):
                 "last_error": None,
                 "last_run": None,
                 "permissions": {"bob": "write"},
+                "queue_command": None,
             }
         ],
         "sync": None,
@@ -118,6 +120,77 @@ def test_layout(client):
     assert client.put("/api/layout", json={"layout": [1]}).status_code == 400
     plain = {"content-type": "text/plain"}
     assert client.put("/api/layout", content="{}", headers=plain).status_code == 415
+
+
+class ReviewClient:
+    """Records the review mutations. The PR has no pending review."""
+
+    def __init__(self, token):
+        self.calls = []
+
+    def run(self, query, **v):
+        if "headRefOid" in query:
+            return {"node": {"headRefOid": "a" * 40, "reviews": {"nodes": []}}}
+        name = query.split("{")[1].split("(")[0].strip()
+        self.calls.append(name)
+        if name == "addComment":
+            raise RuntimeError("down")
+        return {name: {"pullRequestReview": {"id": "R"}}}
+
+
+def test_review_writes(client, monkeypatch):
+    fake = ReviewClient("t")
+    monkeypatch.setattr(server.github, "token", lambda root: "t")
+    monkeypatch.setattr(server.github, "Client", lambda token: fake)
+    monkeypatch.setattr(
+        server.panel.discussion, "read", lambda *a: {"items": [], "n": len(fake.calls)}
+    )
+    url = "/api/review/o/r/1"
+    thread = {"head": "a" * 40, "path": "a.rs", "line": 3, "side": "RIGHT", "body": "x"}
+    out = client.post(f"{url}/thread", json=thread).json()
+    assert out["discussion"]["n"] == 2 and out["error"] is None and out["row"]["number"] == 1
+    assert fake.calls == ["addPullRequestReview", "addPullRequestReviewThread"]
+    stale = client.post(f"{url}/thread", json={**thread, "head": "b" * 40})
+    assert stale.status_code == 422 and "Sync" in stale.json()["error"]
+    assert client.post(f"{url}/thread", json={**thread, "side": "UP"}).status_code == 400
+    assert client.post(f"{url}/thread", json={**thread, "start_line": 2}).status_code == 400
+    assert client.post(f"{url}/edit", json={"comment": "C", "body": ""}).status_code == 400
+    assert client.post(f"{url}/nope", json={}).status_code == 404
+    assert client.post("/api/review/o/r/2/discard", json={}).status_code == 404
+    # The repository has no queue command.
+    approve = {"event": "APPROVE", "body": "", "queue": True}
+    assert client.post(f"{url}/submit", json=approve).status_code == 400
+    fake.calls.clear()
+    assert client.post(f"{url}/submit", json={**approve, "queue": False}).is_success
+    assert fake.calls == ["addPullRequestReview"]
+
+    # After the write, a failed read is no failure of the request.
+    def fail(*a):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(server.panel.discussion, "read", fail)
+    out = client.post(f"{url}/reply", json={"thread": "T", "body": "y"}).json()
+    assert out["discussion"] is None and out["error"].startswith("Saved on GitHub")
+
+
+def test_queue_failure_after_the_approval(tmp_path, monkeypatch):
+    cfg = Config(
+        me="me", root=tmp_path, closed_retention_days=30, repos=[Repo("o/r", queue_command="q")]
+    )
+    conn = db.connect(cfg.db_path)
+    f = {"approvals": [], "changes_requested": [], "updated_at": "t"}
+    conn.execute("INSERT INTO prs VALUES ('o/r', 1, 'id', 'open', NULL, ?)", (json.dumps(f),))
+    conn.commit()
+    fake = ReviewClient("t")
+    monkeypatch.setattr(server.github, "token", lambda root: "t")
+    monkeypatch.setattr(server.github, "Client", lambda token: fake)
+    monkeypatch.setattr(server.panel.discussion, "read", lambda *a: {"items": []})
+    client = TestClient(server.app(cfg), base_url="http://127.0.0.1")
+    approve = {"event": "APPROVE", "body": "", "queue": True}
+    out = client.post("/api/review/o/r/1/submit", json=approve).json()
+    assert out["error"].startswith("Approved, but not queued")
+    assert out["row"]["approvals"] == [{"login": "me", "counts": False}]
+    assert fake.calls == ["addPullRequestReview", "addComment"]
 
 
 def wait_idle(client):

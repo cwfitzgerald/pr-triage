@@ -1,6 +1,7 @@
 """HTTP server: the JSON API and the static files of `web/`."""
 
 import functools
+import gzip
 import json
 import re
 import subprocess
@@ -17,7 +18,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import assess, assign, db, diff, github, panel, sync
+from . import assess, assign, db, diff, github, panel, review, sync
 from .config import Config
 
 
@@ -67,6 +68,51 @@ ASSIGNEE_SCHEMA = {
         "login": {"type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"},
         "assigned": {"type": "boolean"},
     },
+}
+
+
+# The bodies of the review writes, by the last part of the path.
+_ID = {"type": "string", "minLength": 1, "maxLength": 200}
+_BODY = {"type": "string", "minLength": 1, "maxLength": 65536}
+_SIDE = {"enum": ["LEFT", "RIGHT"]}
+_LINE = {"type": "integer", "minimum": 1}
+
+
+def _object(required: list[str], **properties) -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": required,
+        "properties": properties,
+    }
+
+
+_HEAD = {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
+
+
+REVIEW_SCHEMAS = {
+    "thread": _object(
+        ["head", "path", "line", "side", "body"],
+        head=_HEAD,
+        path={"type": "string", "minLength": 1},
+        line=_LINE,
+        side=_SIDE,
+        start_line=_LINE,
+        start_side=_SIDE,
+        body=_BODY,
+    )
+    | {"dependentRequired": {"start_line": ["start_side"], "start_side": ["start_line"]}},
+    "reply": _object(["thread", "body"], thread=_ID, body=_BODY),
+    "edit": _object(["comment", "body"], comment=_ID, body=_BODY),
+    "delete": _object(["comment"], comment=_ID),
+    "discard": _object([]),
+    "submit": _object(
+        ["event", "body"],
+        event={"enum": ["COMMENT", "APPROVE", "REQUEST_CHANGES"]},
+        body={"type": "string", "maxLength": 65536},
+        head=_HEAD,
+        queue={"type": "boolean"},
+    ),
 }
 
 
@@ -200,6 +246,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 "last_error": syncer.errors.get(r.slug),
                 "last_run": syncer.last_run.get(r.slug),
                 "permissions": db.permissions(conn, r.slug),
+                "queue_command": r.queue_command,
             }
             for r in config.repos
         ]
@@ -305,6 +352,62 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(502, f"GitHub write failed: {type(e).__name__}: {e}") from e
         return JSONResponse(db.row(conn, repo.slug, row["number"]))
 
+    def write_review(row: dict, repo, action: str, body: dict) -> str | None:
+        """Make one review write on GitHub. Return the error of a failed queue command."""
+        number = row["number"]
+        pr_id = review.node_id(conn, repo.slug, number)
+        c = client()
+        if action == "thread":
+            target = {k: body.get(k) for k in ("path", "line", "side", "start_line", "start_side")}
+            review.add_thread(c, pr_id, body["head"], target, body["body"])
+        elif action == "reply":
+            review.reply(c, pr_id, body["thread"], body["body"])
+        elif action == "edit":
+            review.edit(c, body["comment"], body["body"])
+        elif action == "delete":
+            review.delete(c, body["comment"])
+        elif action == "discard":
+            review.discard(c, pr_id)
+        else:
+            text = body["body"] or None
+            review.submit(c, conn, repo, config.me, number, body["event"], text, body.get("head"))
+            if body.get("queue"):
+                try:
+                    review.queue(c, pr_id, repo.queue_command)
+                except Exception as e:
+                    return f"Approved, but not queued: the queue comment failed: {e}"
+        return None
+
+    async def review_write(request: Request) -> JSONResponse:
+        """Make one review write on GitHub. Returns `{row, discussion, error}` after it."""
+        row, repo = known_pr(request)
+        action = request.path_params["action"]
+        if action not in REVIEW_SCHEMAS:
+            raise BadRequest(404, f"unknown review action {action}")
+        body = await json_body(request)
+        if errs := assess.errors(REVIEW_SCHEMAS[action], body):
+            raise BadRequest(400, f"invalid body: {errs}")
+        if body.get("queue") and (body["event"] != "APPROVE" or not repo.queue_command):
+            raise BadRequest(400, "only an approval in a repository with a queue_command queues")
+        try:
+            error = await run_in_threadpool(write_review, row, repo, action, body)
+        except review.ReviewError as e:
+            raise BadRequest(422, str(e)) from e
+        except Exception as e:
+            raise BadRequest(502, f"GitHub write failed: {type(e).__name__}: {e}") from e
+        row = db.row(conn, repo.slug, row["number"])
+        data = None
+        # The write is done, so a failed read is no failure of the request: a retry writes again.
+        try:
+            found = await run_in_threadpool(
+                panel.response, "discussion", client(), conn, repo, row, True
+            )
+            data = found and json.loads(gzip.decompress(found))
+        except Exception as e:
+            traceback.print_exc()
+            error = f"Saved on GitHub, but the read of the discussion failed: {e}"
+        return JSONResponse({"row": row, "discussion": data, "error": error})
+
     async def pr_panel(request: Request, kind: str) -> Response:
         """The diff or the discussion of a PR from the panel store. `?fresh=1` builds it again."""
         row, repo = known_pr(request)
@@ -349,6 +452,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         *(Route(f"/api/{k}/{pr}", functools.partial(pr_panel, kind=k)) for k in panel.KINDS),
         Route(f"/api/file/{pr}", pr_file),
         Route(f"/api/assignee/{pr}", assignee, methods=["POST"]),
+        Route(f"/api/review/{pr}/{{action}}", review_write, methods=["POST"]),
         Route("/api/sync", start_sync, methods=["POST"]),
         Route("/api/views", views),
         Route("/api/layout", layout, methods=["GET", "PUT"]),

@@ -1,7 +1,10 @@
 """The discussion of one PR, read from GitHub when the user opens it.
 
-GitHub renders the bodies (`bodyHTML`). The frontend sanitizes them.
+GitHub renders the bodies (`bodyHTML`). The frontend sanitizes them. GitHub gives the pending
+review of the user, and its comments, only to the user: the token is the token of the user.
 """
+
+from collections import Counter
 
 from . import db
 from .config import Repo
@@ -26,12 +29,15 @@ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
     author {{ {ACTOR} }} authorAssociation bodyHTML createdAt isMinimized url
   }} }}
   reviews(last: 100) {{ totalCount nodes {{
-    author {{ {ACTOR} }} authorAssociation state bodyHTML submittedAt url
+    id author {{ {ACTOR} }} authorAssociation state bodyHTML createdAt submittedAt url
+    viewerDidAuthor
   }} }}
   reviewThreads(last: 100) {{ totalCount nodes {{
-    isResolved isOutdated path line originalLine diffSide
+    id isResolved isOutdated path line originalLine diffSide startLine originalStartLine
+    startDiffSide viewerCanReply
     comments(first: 50) {{ totalCount nodes {{
-      author {{ {ACTOR} }} authorAssociation bodyHTML createdAt url diffHunk
+      id author {{ {ACTOR} }} authorAssociation body bodyHTML createdAt url diffHunk state
+      viewerDidAuthor pullRequestReview {{ id }}
     }} }}
   }} }}
   timelineItems(last: 100, itemTypes: {EVENT_TYPES}) {{ totalCount nodes {{
@@ -121,29 +127,53 @@ def event(repo: Repo, node: dict) -> dict:
     return out
 
 
+def review_of(comment: dict) -> str | None:
+    """Return the node ID of the review that holds an inline comment."""
+    return (comment["pullRequestReview"] or {}).get("id")
+
+
 def thread(repo: Repo, t: dict) -> dict | None:
-    """Return an inline review thread as `{kind: thread, ...}`, or None if it has no comment."""
+    """Return an inline review thread as `{kind: thread, ...}`, or None if it has no comment.
+
+    A pending comment of the user also has its markdown `body`, for an edit.
+    """
     comments = t["comments"]["nodes"]
     if not comments:
         return None
-    return {
-        "kind": "thread",
-        "at": comments[0]["createdAt"],
-        "path": t["path"],
-        "line": t["line"] or t["originalLine"],
-        "side": t["diffSide"],
-        "resolved": t["isResolved"],
-        "outdated": t["isOutdated"],
-        "hunk": "\n".join(comments[0]["diffHunk"].split("\n")[-HUNK_LINES:]),
-        "comments": [
+    # An outdated thread has no current line; the original line names its place.
+    current = t["line"] is not None
+    # A thread on one line has no start side. GitHub can give it a start line equal to the line.
+    start = (t["startLine"] if current else t["originalStartLine"]) if t["startDiffSide"] else None
+    out = []
+    for c in comments:
+        pending = c["state"] == "PENDING"
+        out.append(
             {
+                "id": c["id"],
                 "at": c["createdAt"],
                 **person(repo, c["author"], c["authorAssociation"]),
                 "html": c["bodyHTML"],
                 "url": c["url"],
+                "pending": pending,
+                "mine": c["viewerDidAuthor"],
+                **({"body": c["body"]} if pending and c["viewerDidAuthor"] else {}),
             }
-            for c in comments
-        ],
+        )
+    return {
+        "kind": "thread",
+        "id": t["id"],
+        "at": comments[0]["createdAt"],
+        "path": t["path"],
+        "line": t["line"] if current else t["originalLine"],
+        "side": t["diffSide"],
+        "start_line": start,
+        "start_side": t["startDiffSide"],
+        "resolved": t["isResolved"],
+        "outdated": t["isOutdated"],
+        "can_reply": t["viewerCanReply"],
+        "pending": any(c["pending"] for c in out),
+        "hunk": "\n".join(comments[0]["diffHunk"].split("\n")[-HUNK_LINES:]),
+        "comments": out,
         "more_comments": t["comments"]["totalCount"] - len(comments),
     }
 
@@ -163,21 +193,32 @@ def build(repo: Repo, pr: dict) -> dict:
                     "url": c["url"],
                 }
             )
+    threads = pr["reviewThreads"]["nodes"]
+    # The inline comments of each review, and the reviews that start a thread.
+    counts = Counter(review_of(c) for t in threads for c in t["comments"]["nodes"])
+    starts = {review_of(t["comments"]["nodes"][0]) for t in threads if t["comments"]["nodes"]}
+    pending = None
     for r in pr["reviews"]["nodes"]:
-        # A COMMENTED review with no body only holds inline comments; the threads show them.
-        if r["state"] == "PENDING" or (r["state"] == "COMMENTED" and not r["bodyHTML"].strip()):
+        if r["state"] == "PENDING":
+            if not r["viewerDidAuthor"]:
+                continue
+            pending = {"id": r["id"], "comments": counts[r["id"]]}
+        # A COMMENTED review with no body that starts no thread only holds replies, which the
+        # threads show.
+        elif r["state"] == "COMMENTED" and not r["bodyHTML"].strip() and r["id"] not in starts:
             continue
         items.append(
             {
                 "kind": "review",
-                "at": r["submittedAt"],
+                "at": r["submittedAt"] or r["createdAt"],
                 **person(repo, r["author"], r["authorAssociation"]),
                 "state": r["state"].lower(),
                 "html": r["bodyHTML"],
                 "url": r["url"],
+                "comments": counts[r["id"]],
             }
         )
-    items += filter(None, (thread(repo, t) for t in pr["reviewThreads"]["nodes"]))
+    items += filter(None, (thread(repo, t) for t in threads))
     items += [event(repo, n) for n in pr["timelineItems"]["nodes"]]
     items.sort(key=lambda i: i["at"] or "")
     older = {
@@ -190,6 +231,7 @@ def build(repo: Repo, pr: dict) -> dict:
         **person(repo, pr["author"], pr["authorAssociation"]),
         "html": pr["bodyHTML"],
         "items": items,
+        "pending": pending,
         "older": {k: v for k, v in older.items() if v},
     }
 

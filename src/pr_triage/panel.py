@@ -14,7 +14,7 @@ import traceback
 from . import db, diff, discussion, github
 from .config import Config, Repo
 
-VERSION = 1
+VERSION = 2
 """Changes when the shape of a stored response changes."""
 
 KINDS = ("diff", "discussion")

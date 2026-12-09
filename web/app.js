@@ -50,7 +50,8 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
   openPanel: (row, tab) => openPanel(row, ctx(), tab),
-  assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees,
+  assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees, replaceRow,
+  queueCommand: (slug) => app.meta?.repos.find((r) => r.slug === slug)?.queue_command,
 });
 
 // API.

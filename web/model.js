@@ -624,6 +624,36 @@ export function fileItems(file) {
   return items;
 }
 
+/** The hunk index of each line of a file. A line that the user expanded between hunks has none. */
+export const hunkIndex = (file) => new Map(file.hunks.flatMap((hunk, k) => hunk.lines.map((line) => [line, k])));
+
+/**
+ * The place of a review comment on one diff line as `{side, line, hunk}`, or null if GitHub takes
+ * no comment there. `col` is `both` in the unified view, else `old` or `new`.
+ */
+export function commentPlace(hunks, item, col) {
+  if (!hunks.has(item) || item[0] === '\\') return null;
+  const side = col === 'old' || (col === 'both' && item[0] === '-') ? 'LEFT' : 'RIGHT';
+  return { side, line: side === 'LEFT' ? item[1] : item[2], hunk: hunks.get(item) };
+}
+
+/**
+ * The target of a review comment from line `a` to line `b` (each `{i, place}`, `i` the row index;
+ * in any order) as `{line, side, start_line, start_side}`, or null if the lines are in two hunks.
+ */
+export function commentTarget(a, b) {
+  const [first, last] = a.i <= b.i ? [a, b] : [b, a];
+  if (first.place.hunk !== last.place.hunk) return null;
+  const one = first.i === last.i;
+  return {
+    line: last.place.line, side: last.place.side,
+    start_line: one ? null : first.place.line, start_side: one ? null : first.place.side,
+  };
+}
+
+/** The text of a diff line. */
+export const lineText = (item) => (typeof item[3] === 'string' ? item[3] : item[3].map((t) => t[1]).join(''));
+
 /**
  * The items with `count` lines of the gap shown: its first lines for `down`, its last lines for
  * `up`. `lines` holds each line of the new file.

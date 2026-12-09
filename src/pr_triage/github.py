@@ -1,4 +1,4 @@
-"""GitHub GraphQL client. The one write of the tool is in `assign.py`.
+"""GitHub GraphQL client. The writes of the tool are in `assign.py` and `review.py`.
 
 The one REST read is the rate limits, which cost nothing.
 """
@@ -25,6 +25,14 @@ def token(cwd: Path) -> str:
     except (OSError, subprocess.CalledProcessError) as e:
         raise SystemExit(f"no GitHub token: set GH_TOKEN or log in with gh ({e})") from e
     return out.stdout.strip()
+
+
+class GraphQLError(RuntimeError):
+    """A request that GitHub answered with errors. `messages` holds the text of each error."""
+
+    def __init__(self, errors: list[dict] | None):
+        super().__init__(f"GraphQL errors: {errors}")
+        self.messages = [e.get("message", "") for e in errors or []]
 
 
 class Client:
@@ -71,5 +79,5 @@ class Client:
         # A deleted PR gives a NOT_FOUND error and a null node. The caller handles the null.
         errors = [e for e in out.get("errors", []) if e.get("type") != "NOT_FOUND"]
         if errors or not out.get("data"):
-            raise RuntimeError(f"GraphQL errors: {out.get('errors')}")
+            raise GraphQLError(out.get("errors"))
         return out["data"]

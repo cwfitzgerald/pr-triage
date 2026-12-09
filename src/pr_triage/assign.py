@@ -1,4 +1,4 @@
-"""The change of the assignees of a PR. This is the one write of the tool to GitHub.
+"""The change of the assignees of a PR on GitHub.
 
 The user starts each change in the UI. Nothing else calls this module.
 """

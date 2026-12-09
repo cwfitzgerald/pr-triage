@@ -6,6 +6,7 @@ import {
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, span, limitText,
+  hunkIndex, commentPlace, commentTarget, lineText,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -376,6 +377,29 @@ test('diff items: gaps, expand and split rows', () => {
   assert.deepEqual(splitRows([['-', 1, null, 'x'], ['\\', null, null, 'n'], ['+', null, 1, 'y'], ['\\', null, null, 'n']]).map((r) => (r.l ? [r.l[3], r.r[3]] : r[3])), [['x', 'y'], 'n', 'n']);
   const rows = splitRows(items);
   assert.deepEqual(rows.slice(1, 5).map((r) => [r.l?.[3] ?? null, r.r?.[3] ?? null]), [['a', 'a'], ['b', 'B'], [null, 'C'], ['d', 'd']]);
+});
+
+test('review comments: only hunk lines, the side of each view, one hunk for a range', () => {
+  const file = { status: 'modified', new_lines: 40, hunks: [
+    { header: '@@ -10,3 +10,3 @@', lines: [[' ', 10, 10, 'a'], ['-', 11, null, 'b'], ['+', null, 11, [['k', 'f'], ['', 'n B']]], ['\\', null, null, 'no newline']] },
+    { header: '@@ -30,0 +31 @@', lines: [['+', null, 31, 'x']] },
+  ] };
+  const hunks = hunkIndex(file);
+  const items = fileItems(file);
+  const [ctx0, del, add, mark] = file.hunks[0].lines;
+  assert.deepEqual(commentPlace(hunks, del, 'both'), { side: 'LEFT', line: 11, hunk: 0 });
+  assert.deepEqual(commentPlace(hunks, ctx0, 'both'), { side: 'RIGHT', line: 10, hunk: 0 });
+  assert.deepEqual(commentPlace(hunks, ctx0, 'old'), { side: 'LEFT', line: 10, hunk: 0 });
+  assert.equal(commentPlace(hunks, mark, 'both'), null);
+  // A line that the user expanded between hunks takes no comment.
+  const expanded = expandGap(items, items.find(isGap), 'down', 1, Array(40).fill('z'));
+  assert.equal(commentPlace(hunks, expanded[0], 'both'), null);
+  const at = (i, item, col = 'both') => ({ i, place: commentPlace(hunks, item, col) });
+  assert.deepEqual(commentTarget(at(5, add), at(2, ctx0)), { line: 11, side: 'RIGHT', start_line: 10, start_side: 'RIGHT' });
+  assert.deepEqual(commentTarget(at(3, del), at(4, add)), { line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' });
+  assert.deepEqual(commentTarget(at(3, del), at(3, del)), { line: 11, side: 'LEFT', start_line: null, start_side: null });
+  assert.equal(commentTarget(at(2, ctx0), at(9, file.hunks[1].lines[0])), null);
+  assert.equal(lineText(add), 'fn B');
 });
 
 test('assignee options: assigned first, then triage or more, then the typed login', () => {

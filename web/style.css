@@ -550,7 +550,7 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .grip:hover, .grip:active { background: var(--accent); opacity: 0.5; }
 .panel-head { flex: none; padding: 8px 12px 0; background: var(--bar); border-bottom: 1px solid var(--border); }
 .panel-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.panel-bar { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+.panel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 4px; }
 .panel-bar > :is(button, a) { margin-bottom: 4px; }
 .panel-assignees, .panel-assignees .people { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; }
 .tabs { display: flex; gap: 2px; align-self: flex-end; }
@@ -562,14 +562,16 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .pad { padding: 12px; margin: 0; }
 .dbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
 .fbtn { border-radius: var(--r-pill); padding: 0 10px; }
-.fbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.fbtn[aria-pressed="true"], button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+button.danger { color: var(--red); }
+button:disabled { opacity: 0.6; cursor: default; }
 .pm { display: inline-flex; gap: 4px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
 .pm .add { color: var(--green); }
 .pm .del { color: var(--red); }
 
 /* Diff tab: the bar, then the file tree and the files side by side. A narrow panel has no tree. */
 
-.tab-diff { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 280px) minmax(0, 1fr); }
+.tab-diff { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 280px) minmax(0, 1fr); }
 .tab-diff[hidden], .tab-discussion[hidden] { display: none; }
 .tab-diff > .dbar { grid-column: 1 / -1; }
 .dtree { overflow: auto; padding: 6px 4px 12px 8px; border-right: 1px solid var(--border); font-size: 12.5px; }
@@ -625,7 +627,7 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .dl { display: flex; }
 .half { display: flex; flex: 1 1 0; min-width: 0; }
 .half + .half { border-left: 1px solid var(--border); }
-.ln { flex: none; box-sizing: content-box; width: var(--lnw); padding: 0 6px; text-align: right; color: var(--muted); background: var(--bg); user-select: none; }
+.ln { position: relative; flex: none; box-sizing: content-box; width: var(--lnw); padding: 0 6px; text-align: right; color: var(--muted); background: var(--bg); user-select: none; }
 .code { flex: 1; min-width: 0; padding-left: 22px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 .d-nowrap .code { flex: 1 0 auto; padding-right: 12px; white-space: pre; overflow-wrap: normal; }
 .d-nowrap .ln { position: sticky; left: 0; z-index: 1; }
@@ -639,6 +641,26 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .code.del::before { content: "−"; }
 :is(.ln, .code).none { background: var(--none); }
 .dl.nonl { padding-left: 110px; color: var(--muted); font-style: italic; }
+/* The button that adds a review comment stands over the edge of the line number and the code. */
+.cadd {
+  position: absolute;
+  top: 1px;
+  right: -11px;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-ctl);
+  font: 700 14px/18px system-ui, sans-serif;
+  color: var(--bg);
+  background: var(--accent);
+  opacity: 0;
+}
+.dl:hover > .ln > .cadd, .half:hover > .ln > .cadd, .cadd:focus-visible { opacity: 1; }
+/* The selected lines of a new review comment. */
+.sel > :is(.ln, .code) { background: var(--flash); }
+.sel > .ln { box-shadow: inset 2px 0 0 var(--orange); }
 .dgap { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0 12px; color: var(--muted); background: light-dark(#ddf4ff, #121d2f); white-space: nowrap; overflow: hidden; }
 .dgap button { height: 16px; padding: 0 6px; font: inherit; line-height: 14px; }
 .dgap-label { overflow: hidden; text-overflow: ellipsis; }
@@ -672,7 +694,8 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .tmark:not(:has(.av + *)) { padding: 0 1px; }
 .tmark.closed { color: var(--muted); box-shadow: 0 0 0 1px var(--border); }
 .tmark.closed .av { filter: grayscale(1); opacity: 0.6; }
-.tpop {
+.tmark.pending { color: var(--orange); box-shadow: 0 0 0 1px var(--orange); outline: 1px dashed var(--orange); outline-offset: 2px; }
+.tpop, .cbox {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -727,6 +750,19 @@ details[open] > summary.dc-head::before { content: "▾"; }
 .rv-changes_requested > .dc-head .rv { color: var(--red); }
 .dc-event { display: none; margin: 6px 0 -6px 14px; padding-left: 12px; border-left: 2px solid var(--border); font-size: 12px; color: var(--muted); }
 .with-events > .dc-event { display: block; }
+/* The editor of a new review comment stands over the code of the diff tab and moves with its lines. */
+.cbox { position: absolute; z-index: 5; padding: 8px; overflow: visible; }
+.cbox[hidden] { display: none; }
+.cbox .apop-title { overflow-wrap: anywhere; }
+.editor textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; }
+.editor p:empty { display: none; }
+.editor p { margin: 4px 0 0; }
+.editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.dc-answer { border-top: 1px solid var(--grid); }
+.reply-btn { width: 100%; text-align: left; color: var(--muted); }
+.chip.pending { --c: var(--orange); }
+.dc.thread.pending { border-color: color-mix(in srgb, var(--orange) 50%, var(--border)); }
+.no-threads > .thread { display: none; }
 .tpop > .dc { margin: 0; border: none; border-radius: 0; overflow: visible; }
 .tpop > .dc + .dc { border-top: 1px solid var(--border); }
 
@@ -764,3 +800,11 @@ tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity:
 .aopt .login { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .acheck { flex: none; width: 14px; color: var(--accent); font-weight: 700; }
 .assign-btn.panel-assignees { padding: 1px 8px; }
+
+/* The review buttons of the panel header and their boxes. */
+.panel-review { display: inline-flex; gap: 6px; margin-bottom: 4px; white-space: nowrap; }
+.rcount { margin-left: 5px; padding: 0 5px; border-radius: var(--r-pill); font-size: 11px; color: var(--bg); background: var(--orange); }
+button.approved { color: var(--green); border-color: color-mix(in srgb, var(--green) 50%, var(--border)); }
+.rpop p { margin: 0 0 6px; }
+.rchoice { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 6px; }
+.rchoice input { width: auto; margin: 0; }

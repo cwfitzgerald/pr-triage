@@ -20,25 +20,47 @@ def test_build_orders_items_and_drops_noise(repo):
             "url": "u",
         }
 
-    def review(at, state, body):
+    def review(at, state, body, rid="R1", mine=False):
         return {
+            "id": rid,
             "author": user("m"),
             "authorAssociation": "MEMBER",
             "state": state,
             "bodyHTML": body,
-            "submittedAt": at,
+            "createdAt": at,
+            "submittedAt": None if state == "PENDING" else at,
             "url": "u",
+            "viewerDidAuthor": mine,
+        }
+
+    def inline(at, rid, state="SUBMITTED", mine=False):
+        return {
+            **comment(at),
+            "id": f"C{at}",
+            "body": "raw",
+            "diffHunk": "@@\n" + "x\n" * 9 + "+y",
+            "state": state,
+            "viewerDidAuthor": mine,
+            "pullRequestReview": {"id": rid},
         }
 
     thread = {
+        "id": "T1",
         "isResolved": True,
-        "isOutdated": False,
+        "isOutdated": True,
         "path": "a.rs",
         "line": None,
         "originalLine": 7,
+        "startLine": None,
+        "originalStartLine": 5,
         "diffSide": "RIGHT",
+        "startDiffSide": "RIGHT",
+        "viewerCanReply": True,
         "comments": page(
-            {**comment("2026-01-03T00:00:00Z"), "diffHunk": "@@\n" + "x\n" * 9 + "+y"}, total=3
+            inline("2026-01-03T00:00:00Z", "R2"),
+            inline("2026-01-06T00:00:00Z", "R3"),
+            inline("2026-01-07T00:00:00Z", "RP", "PENDING", mine=True),
+            total=4,
         ),
     }
     label = {
@@ -57,7 +79,13 @@ def test_build_orders_items_and_drops_noise(repo):
         ),
         "reviews": page(
             review("2026-01-02T00:00:00Z", "APPROVED", ""),
-            review("2026-01-02T01:00:00Z", "COMMENTED", ""),
+            # Starts the thread: it shows with no body.
+            review("2026-01-02T01:00:00Z", "COMMENTED", "", "R2"),
+            # Only a reply: the thread shows it.
+            review("2026-01-06T00:00:00Z", "COMMENTED", "", "R3"),
+            # The pending review of another user does not show; GitHub does not give it.
+            review("2026-01-08T00:00:00Z", "PENDING", "", "RX"),
+            review("2026-01-09T00:00:00Z", "PENDING", "", "RP", mine=True),
         ),
         "reviewThreads": page(thread),
         "timelineItems": page(label),
@@ -66,12 +94,56 @@ def test_build_orders_items_and_drops_noise(repo):
     assert [(i["kind"], i["at"][8:10]) for i in out["items"]] == [
         ("event", "01"),
         ("review", "02"),
+        ("review", "02"),
         ("thread", "03"),
         ("comment", "04"),
+        ("review", "09"),
     ]
-    event, review_item, thread_item, _ = out["items"]
+    event, approval, starter, thread_item, _, pending = out["items"]
     assert (event["author"], event["text"]) == ("ghost", "added the label bug")
-    assert (review_item["state"], review_item["role"]) == ("approved", "maintainer")
-    assert thread_item["line"] == 7 and thread_item["more_comments"] == 2
+    assert (approval["state"], approval["role"]) == ("approved", "maintainer")
+    assert (starter["state"], starter["comments"]) == ("commented", 1)
+    assert (pending["state"], pending["comments"]) == ("pending", 1)
+    assert out["pending"] == {"id": "RP", "comments": 1}
+    # An outdated thread names the original lines.
+    assert (thread_item["start_line"], thread_item["line"]) == (5, 7)
+    assert thread_item["more_comments"] == 1 and thread_item["pending"]
+    assert [(c["pending"], c.get("body")) for c in thread_item["comments"]] == [
+        (False, None),
+        (False, None),
+        (True, "raw"),
+    ]
     assert thread_item["hunk"].count("\n") == discussion.HUNK_LINES - 1
     assert out["older"] == {"comments": 3}
+
+
+def test_thread_on_one_line_has_no_start(repo):
+    c = {
+        "id": "C",
+        "author": user("a"),
+        "authorAssociation": "NONE",
+        "body": "b",
+        "bodyHTML": "b",
+        "createdAt": "t",
+        "url": "u",
+        "diffHunk": "@@",
+        "state": "SUBMITTED",
+        "viewerDidAuthor": False,
+        "pullRequestReview": None,
+    }
+    t = {
+        "id": "T",
+        "isResolved": False,
+        "isOutdated": False,
+        "path": "a.rs",
+        "line": 9,
+        "originalLine": 9,
+        "startLine": 9,
+        "originalStartLine": 9,
+        "diffSide": "LEFT",
+        "startDiffSide": None,
+        "viewerCanReply": True,
+        "comments": page(c),
+    }
+    item = discussion.thread(repo, t)
+    assert (item["start_line"], item["line"], item["side"]) == (None, 9, "LEFT")

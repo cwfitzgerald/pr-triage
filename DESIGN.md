@@ -8,8 +8,10 @@ long, and give the maintainer a head start on each review.
 
 ## Non-goals
 
-- The tool makes one write to GitHub: the change of the assignees of a PR, which the user starts in
-  the UI. All other GitHub access is read only.
+- The tool writes to GitHub only when the user starts the write in the UI: the change of the
+  assignees of a PR (`assign.py`), and the review of the user (`review.py`): pending inline comments
+  and replies, their edit and delete, the submit or the discard of the review, and the queue
+  command comment after an approval. All other GitHub access is read only.
 - In the local checkout of a repository, the tool writes only refs under `refs/triage/*` and git
   objects. It does not change other refs, the index or the working tree.
 - The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
@@ -47,6 +49,7 @@ guidance = "gfx-rs-wgpu.md"     # file in the skill's repos/ directory
 extra_maintainers = ["andyleiserson", "Vecvec"]   # maintainers that GitHub reports as CONTRIBUTOR
 bots = ["renovate", "mergify"]
 queue_label = "queue: queued"   # optional; the label that the merge queue sets on a queued PR
+queue_command = "@mergifyio queue"   # optional; the comment that queues a PR, offered after an approval
 trivial_conflict_paths = ["CHANGELOG.md"]   # optional; conflicts in these files are trivial
 test_paths = ["tests/**", "**/tests/**", "cts_runner/**"]
 generated_paths = ["naga/tests/out/**", "**/Cargo.lock", "**/*.snap"]
@@ -302,10 +305,11 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 415; invalid JSON gets 400. API errors have the body `{error}`.
 
 - `GET /api/meta` → `{me, root, repos: [Repo], sync, warm, rate_limits}`.
-  - A `Repo` is `{slug, last_sync_at, syncing, last_error, last_run, permissions}`. `last_error`
-    is the error of the last sync, or null. `last_run` is `{seconds, cost}` of the last sync since
-    the server started (`cost` is the GraphQL cost), or null. `permissions` is `{login: level}` for
-    the collaborators of the repository.
+  - A `Repo` is `{slug, last_sync_at, syncing, last_error, last_run, permissions, queue_command}`.
+    `last_error` is the error of the last sync, or null. `last_run` is `{seconds, cost}` of the
+    last sync since the server started (`cost` is the GraphQL cost), or null. `permissions` is
+    `{login: level}` for the collaborators of the repository. `queue_command` is the config value,
+    or null.
   - `sync` is the current step of the sync, `{repo, step, done, total, started_at}`, or null.
     `step` is a short text for the user. `done` and `total` count the items of the step, or are
     null if the step has no count. `started_at` is the start of the sync.
@@ -333,12 +337,23 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   string, `n` number or constant, `f` function, `t` type, or empty. A repository without a checkout
   gets 409.
 - `GET /api/discussion/{slug}/{number}` →
-  `{read_at, author, role, avatar, created_at, html, items, older}`, read from GitHub. `html` is the
-  description as GitHub renders it. `items` are in time order, each with `kind`, `at`, `author`,
-  `role` and `avatar`: a `comment` or a `review` (with `state`) has `html` and `url`; a `thread`
-  (inline review comments) has `path`, `line`, `side` (`LEFT` or `RIGHT`), `resolved`, `outdated`,
-  `hunk` and `comments`; an `event` (a commit, a force push, a label, and so on) has `text`. `older`
-  counts the items of each connection after the newest 100, which are not read.
+  `{read_at, author, role, avatar, created_at, html, items, pending, older}`, read from GitHub.
+  `html` is the description as GitHub renders it. `items` are in time order, each with `kind`,
+  `at`, `author`, `role` and `avatar`:
+  - A `comment` has `html` and `url`.
+  - A `review` has `state` (`approved`, `changes_requested`, `commented`, `dismissed`, `pending`),
+    `html`, `url` and `comments`, the count of its inline comments. A `commented` review with no
+    body that starts no thread holds only replies, which the threads show, so it is not an item.
+    A `pending` review is the pending review of the user; GitHub gives it only to its author.
+  - A `thread` (inline review comments) has `id`, `path`, `line`, `side` (`LEFT` or `RIGHT`),
+    `start_line` and `start_side` (null for one line), `resolved`, `outdated`, `can_reply`,
+    `pending` (it has a pending comment), `hunk` and `comments`. A comment has `id`, `at`, the
+    person, `html`, `url`, `pending` and `mine`; a pending comment of the user also has `body`, the
+    markdown for an edit.
+  - An `event` (a commit, a force push, a label, and so on) has `text`.
+
+  `pending` is the pending review of the user as `{id, comments}`, or null. `older` counts the
+  items of each connection after the newest 100, which are not read.
 - The server stores the two responses above in the table `panel_cache`, as gzip JSON with a stamp:
   the head commit, the base branch and the path classes for the diff, `updated_at` for the discussion. A request
   gets the stored response if its stamp agrees with the row of the PR; `?fresh=1` builds it again.
@@ -349,6 +364,27 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   the PR on GitHub, or removes the user, and stores the assignees that GitHub returns. It gives 422
   if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
   user that it cannot assign to the PR).
+- `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review
+  of the user, and then the discussion read again from GitHub (and stored), and the row. If that
+  read fails, `discussion` is null and `error` tells so; the write is done. Each new
+  comment goes into the pending review of the user; the server makes that review first if there is
+  none, so nothing is published before the submit. The actions and their bodies:
+  - `thread` `{head, path, line, side, start_line?, start_side?, body}`: a new thread on the lines.
+    `start_line` and `start_side` come together. `head` is the commit of the diff that the user
+    read. If GitHub has another head, the server refuses, because the lines can differ.
+  - `reply` `{thread, body}`, `edit` `{comment, body}`, `delete` `{comment}`: a reply to a thread,
+    and the change or the delete of a comment of the user. The UI offers the last two only for a
+    pending comment.
+  - `submit` `{event, body, head?, queue?}` with `event` `COMMENT`, `APPROVE` or
+    `REQUEST_CHANGES`: submits the pending review, or makes a review at once if there is none. An
+    empty body sends none. With `head`, the server refuses if GitHub has another head. An approval
+    or a change request goes into `approvals` or `changes_requested` of the stored row. With `queue`, only for an approval in a
+    repository with a `queue_command`, the server then adds that comment to the PR. If that comment
+    fails, the response has `error`, and the approval stays.
+  - `discard` `{}`: deletes the pending review with its comments.
+
+  A refusal by GitHub or by the head check gives 422 with the text of the refusal; another failure
+  of the write gives 502.
 - `GET /api/file/{slug}/{number}?commit=&path=` → `{lines}`: each line of the file at the commit, as
   a string or as tokens. A file that ends with a line end gives one more, empty line. The diff tab
   reads it to show lines that the diff hides.
@@ -412,8 +448,11 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   tabs when it opens; the tabs of the PR before stay in view until the new ones are ready. The
   header has the assignees, a link to GitHub and a button that reads both tabs again.
   - **Discussion.** The description, comments, reviews and inline threads as cards, oldest first.
-    Resolved and outdated threads and bot comments start closed. Minimized comments do not show. A
-    checkbox adds the other timeline events.
+    A review shows its verdict and the count of its inline comments. Resolved and outdated threads
+    and bot comments start closed. Minimized comments do not show. A checkbox shows the inline
+    threads (on by default; the browser keeps it), and a checkbox adds the other timeline events.
+    A thread has a reply field. A pending comment, and the pending review, have a `pending` mark;
+    the user can edit and delete a pending comment of the user.
   - **Diff.** A tree of the changed files, and each file as a diff with syntax colors. Three
     filters (source, generated, test) select file classes; with none selected, all files show.
     `Split` shows the old and the new file side by side, and `Wrap` wraps long lines; the browser
@@ -421,7 +460,25 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     20 of them or all. The rows of a file are in chunks of 100, and only the chunks near the view
     have elements. An inline thread shows as a button with the picture of its first author at the
     right of its line, and opens as a box over the code. A thread on a line that the diff does not
-    show, or that is outdated, has its button in the head of the file.
+    show, or that is outdated, has its button in the head of the file. A thread with a pending
+    comment has a dashed orange ring.
+  - **New review comments.** Each line of a hunk shows an add button on hover and on keyboard
+    focus; lines that the user expanded between hunks have none. A click opens an editor for that
+    line in a box over the code, below the line; the code does not move. A drag from the button,
+    or a click and then a shift-click, selects lines of one column and one hunk; the selected
+    lines are marked while the editor is open. In the unified view a removed line is on side
+    `LEFT` and other lines are on `RIGHT`; in the split view the column gives the side. On `RIGHT`
+    lines, `Suggest` puts a GitHub suggestion with the selected lines into the text. Cmd/Ctrl+Enter
+    adds the comment to the pending review, and Escape closes the editor. A closed editor keeps its
+    text for its lines. The box follows its lines when the view scrolls, and closes when the rows
+    change (a split, a wrap or an expand).
+  - **Review.** The header has `Review`, with the count of pending comments, and `Approve now`,
+    which a PR of the user does not have; it shows `Approved ✓` after an approval of the user. Each
+    opens a box. The Review box has the body, Comment, Approve or Request changes, and `Discard
+    pending comments`. The Approve box has an optional message, `Approve` and, for a repository
+    with a `queue_command`, `Approve and queue for merge`. An approval submits the pending review,
+    so the box says how many pending comments it publishes. After each write, the panel shows the
+    discussion that the server returns, and the row shows a new approval.
 - **Assignee picker.** The assignees in a table row and in the panel header are a button. It opens
   a box with a text search. The box lists the assigned people, then the people with triage
   permission or more, and then the typed text as a login, so that any user can be assigned. A click
