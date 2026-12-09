@@ -3,7 +3,7 @@
 import { h, extLink } from './dom.js';
 import { rowKey } from './model.js';
 import { assigneesButton } from './cells.js';
-import { renderDiff } from './diff.js';
+import { diffTab } from './diff.js';
 import { renderDiscussion, readerState, restoreScroll, editButton } from './discussion.js';
 import { makeReview, reviewButtons, closeReviewBox } from './review.js';
 
@@ -17,7 +17,8 @@ const panel = document.getElementById('panel');
 /**
  * The open PR as `{row, bodies, buttons, load, rv, title, titleEdit}`. `bodies` holds the element of
  * each tab, `load` names the newest read of the diff, `rv` is the review state, and `title` and
- * `titleEdit` are the title in the header and its Edit button.
+ * `titleEdit` are the title in the header and its Edit button. The diff tab adds the commit that
+ * it shows (see `diffTab`).
  */
 let current = null;
 /** The tab that shows. */
@@ -201,7 +202,7 @@ function load(fresh) {
     bodies.get('diff').replaceWith(body);
     bodies.set('diff', body);
   };
-  getJson(`api/diff/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then((data) => done(renderDiff(data, row, rv)), (e) => done(failed(e)));
+  getJson(`api/diff/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then((data) => done(diffTab(data, row, rv, mine)), (e) => done(failed(e)));
 }
 
 /** The handle at the left edge that changes the panel width. */

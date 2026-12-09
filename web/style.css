@@ -603,11 +603,20 @@ button.danger { color: var(--red); }
 .pm .add { color: var(--green); }
 .pm .del { color: var(--red); }
 
-/* Diff tab: the bar, then the file tree and the files side by side. A narrow panel has no tree. */
+/*
+ * Diff tab: the commit bar and the bar, then the file tree and the files side by side. A narrow
+ * panel has no tree.
+ */
 
-.tab-diff { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 280px) minmax(0, 1fr); }
+.tab-diff { position: relative; display: grid; grid-template: auto auto minmax(0, 1fr) / minmax(0, 280px) minmax(0, 1fr); }
 .tab-diff[hidden], .tab-discussion[hidden] { display: none; }
-.tab-diff > .dbar { grid-column: 1 / -1; }
+.tab-diff > :is(.dbar, p) { grid-column: 1 / -1; }
+/* The diff of the commit before, while the new one loads. */
+.tab-diff > .loading { opacity: 0.45; pointer-events: none; }
+.dcommits { flex-wrap: nowrap; }
+.dcommits select { flex: 1; min-width: 0; }
+.dmsg { padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dmsg-subject { font-weight: 600; }
 .dtree { overflow: auto; padding: 6px 4px 12px 8px; border-right: 1px solid var(--border); font-size: 12.5px; }
 @container (max-width: 700px) {
   .tab-diff { grid-template-columns: minmax(0, 1fr); }
@@ -701,6 +710,8 @@ button.danger { color: var(--red); }
 .cadd:focus-visible { outline-color: var(--fg); }
 /* A line with an unsent comment. */
 .cadd.drafted { background: var(--orange); }
+/* A line of a commit with no place in the PR diff: its title tells why it takes no comment. */
+.ln.nomap { cursor: help; }
 /* The selected lines of a new review comment. */
 .sel > :is(.ln, .code) { background: var(--flash); }
 .sel > .ln { box-shadow: inset 2px 0 0 var(--orange); }

@@ -753,6 +753,59 @@ export function nestThreads(items) {
   return items.filter((i) => !nested(i)).map((i) => [i, under.get(i.id) ?? []]);
 }
 
+/**
+ * The lines of the PR diff that take a review comment, as `{LEFT, RIGHT}`. Each maps the old
+ * (`LEFT`) or new (`RIGHT`) path of a file to a map from the line number to `{path, i, place}`:
+ * the path of the file, the index of the line in its hunks and its `commentPlace`.
+ */
+export function prLines(files) {
+  const out = { LEFT: new Map(), RIGHT: new Map() };
+  for (const f of files) {
+    const hunks = hunkIndex(f);
+    const sides = { LEFT: new Map(), RIGHT: new Map() };
+    f.hunks.flatMap((hunk) => hunk.lines).forEach((item, i) => {
+      for (const [side, col, skip] of [['LEFT', 'old', '+'], ['RIGHT', 'new', '-']]) {
+        const place = item[0] !== skip && commentPlace(hunks, item, col);
+        if (place) sides[side].set(place.line, { path: f.path, i, place });
+      }
+    });
+    // An added file has no old lines, and a deleted file no new lines.
+    if (sides.LEFT.size) out.LEFT.set(f.old_path ?? f.path, sides.LEFT);
+    if (sides.RIGHT.size) out.RIGHT.set(f.path, sides.RIGHT);
+  }
+  return out;
+}
+
+/**
+ * The place in the PR diff (`pr` from `prLines`) of line `n` on `side` of a commit file with the
+ * line map `map` (see `/api/commit`), as `{path, i, place}`, or as `{why}` if it has none.
+ */
+export function prPlace(pr, map, side, n) {
+  const to = map[side]?.[1][n];
+  if (to == null) return { why: side === 'RIGHT' ? 'A later commit of the PR changes this line.' : 'The merge base does not have this line.' };
+  return pr[side].get(map[side][0])?.get(to) ?? { why: 'The PR diff at the head does not show this line.' };
+}
+
+/** The lines of a commit file by their place in the PR diff: a map from `side line path` to the commit line. */
+export function commitLines(pr, map) {
+  const out = new Map();
+  for (const side of ['LEFT', 'RIGHT']) {
+    for (const n of Object.keys(map[side]?.[1] ?? {})) {
+      const at = prPlace(pr, map, side, Number(n));
+      if (at.place) out.set(`${side}${at.place.line} ${at.path}`, Number(n));
+    }
+  }
+  return out;
+}
+
+/** The PR diff target `t` on the lines of a commit file (`lines` from `commitLines`), or null if an end is not there. */
+export function commitTarget(lines, t) {
+  const at = (side, n) => lines.get(`${side}${n} ${t.path}`);
+  const line = at(t.side, t.line);
+  const start = t.start_line == null ? null : at(t.start_side, t.start_line);
+  return line == null || start === undefined ? null : { ...t, line, start_line: start };
+}
+
 /** The days that a draft stays. */
 const DRAFT_DAYS = 60;
 

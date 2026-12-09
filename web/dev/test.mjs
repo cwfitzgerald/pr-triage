@@ -7,7 +7,7 @@ import {
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
   hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, targetLines, liveDrafts, myApproval, nestThreads,
-  skipReason, bulkPlan, clickSelect, selectAll,
+  skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -409,6 +409,36 @@ test('review comments: only hunk lines, the side of each view, one hunk for a ra
   assert.equal(suggestion(['a', 'b']), '```suggestion\na\nb\n```\n');
   assert.equal(suggestion(['x ```` y', '`']), '`````suggestion\nx ```` y\n`\n`````\n');
   assert.equal(lineText(add), 'fn B');
+});
+
+test('commit lines map to the PR diff: kept, later changed, moved, renamed, not in the PR diff', () => {
+  const pr = prLines([
+    { path: 'a.txt', old_path: null, status: 'modified', hunks: [{ header: '@@ -1,4 +1,5 @@', lines: [
+      [' ', 1, 1, 'a'], ['-', 2, null, 'b'], ['+', null, 2, 'B'], ['+', null, 3, 'n'], [' ', 3, 4, 'c'], [' ', 4, 5, 'd']] }] },
+    { path: 'new.txt', old_path: 'old.txt', status: 'renamed', hunks: [{ header: '@@ -10,2 +10,2 @@', lines: [
+      ['-', 10, null, 'x'], ['+', null, 10, 'y'], [' ', 11, 11, 'z']] }] },
+  ]);
+  // The commit line maps to the head (RIGHT) or to the merge base (LEFT); `3: 4` moved by a line that a later commit added.
+  const map = { RIGHT: ['a.txt', { 2: 2, 3: 4, 9: 9 }], LEFT: ['a.txt', { 2: 2, 5: 3 }] };
+  assert.deepEqual(prPlace(pr, map, 'RIGHT', 2), { path: 'a.txt', i: 2, place: { side: 'RIGHT', line: 2, old: null, hunk: 0 } });
+  assert.deepEqual(prPlace(pr, map, 'RIGHT', 3), { path: 'a.txt', i: 4, place: { side: 'RIGHT', line: 4, old: 3, hunk: 0 } });
+  assert.deepEqual(prPlace(pr, map, 'LEFT', 2), { path: 'a.txt', i: 1, place: { side: 'LEFT', line: 2, old: 2, hunk: 0 } });
+  assert.match(prPlace(pr, map, 'RIGHT', 7).why, /later commit/);
+  assert.match(prPlace(pr, map, 'LEFT', 4).why, /merge base/);
+  assert.match(prPlace(pr, map, 'RIGHT', 9).why, /does not show/);
+  // A range takes the rule of the PR diff.
+  assert.deepEqual(commentTarget(prPlace(pr, map, 'RIGHT', 2), prPlace(pr, map, 'RIGHT', 3)), { line: 4, side: 'RIGHT', start_line: 2, start_side: 'RIGHT' });
+  // The old side of a renamed file has the old path; the target has the path at the head.
+  const renamed = { RIGHT: null, LEFT: ['old.txt', { 1: 10 }] };
+  assert.equal(prPlace(pr, renamed, 'LEFT', 1).path, 'new.txt');
+  assert.deepEqual([...commitLines(pr, renamed)], [['LEFT10 new.txt', 1]]);
+  // Threads and drafts of the PR diff go back to the commit lines.
+  const lines = commitLines(pr, map);
+  assert.deepEqual(commitTarget(lines, { path: 'a.txt', side: 'RIGHT', line: 4, start_side: 'RIGHT', start_line: 2 }),
+    { path: 'a.txt', side: 'RIGHT', line: 3, start_side: 'RIGHT', start_line: 2 });
+  assert.deepEqual(commitTarget(lines, { path: 'a.txt', side: 'LEFT', line: 3 }), { path: 'a.txt', side: 'LEFT', line: 5, start_line: null });
+  assert.equal(commitTarget(lines, { path: 'a.txt', side: 'RIGHT', line: 5, start_side: 'RIGHT', start_line: 4 }), null);
+  assert.equal(commitTarget(lines, { path: 'b.txt', side: 'RIGHT', line: 4 }), null);
 });
 
 test('drafts of new threads: the key names the lines, each line of the range is marked on both sides', () => {

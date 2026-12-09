@@ -341,9 +341,11 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 - `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server.
 - `GET /api/layout` → `{layout}`, the global column layout, or null; `PUT /api/layout` with
   `{layout}` → `{layout}`. `layout` is an object that is opaque to the server.
-- `GET /api/diff/{slug}/{number}` → `{head, merge_base, files: [File]}`: the diff from the merge base
-  of the base branch and the PR head to the PR head, read from the checkout. The server fetches into
-  `refs/triage/*` first if the checkout does not have the head. A `File` is
+- `GET /api/diff/{slug}/{number}` → `{head, merge_base, commits, files: [File]}`: the diff from the
+  merge base of the base branch and the PR head to the PR head, read from the checkout. The server
+  fetches into `refs/triage/*` first if the checkout does not have the head. `commits` are the
+  commits from the merge base to the head, oldest first (`git log --topo-order --reverse`), each
+  `{sha, author, at, message}` with the author name and date. A `File` is
   `{path, old_path, status, class, binary, hunks, new_lines}`; `status` is `added`, `deleted`,
   `modified` or `renamed`, `class` is `source`, `test` or `generated`, and `new_lines` is the line
   count of the new file (null if the diff has no text of it). A hunk is `{header, lines}`, and a
@@ -351,6 +353,17 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   or `[[class, text]]` tokens with a syntax class from Pygments: `c` comment, `k` keyword, `s`
   string, `n` number or constant, `f` function, `t` type, or empty. A repository without a checkout
   gets 409.
+- `GET /api/commit/{slug}/{number}?sha=` → `{head, merge_base, commit, files: [File]}`: the diff of
+  one commit of the PR against its first parent, with `head` and `merge_base` as `/api/diff` gives
+  them. A `sha` that is not a full commit id gets 400, and a commit that is not in `commits` gets
+  404; git sees no other value. The server computes it at each request. Each `File` also has
+  `map`, the place of its lines in the PR diff, as `{LEFT, RIGHT}`: each is `[path, {line: line}]`
+  or null. `RIGHT` holds each new line of a hunk that is the same up to the head (from
+  `git diff -U0 -M COMMIT HEAD`), with its path and line at the head. `LEFT` holds each old line of
+  a hunk that is the same at the merge base (from `git diff -U0 -M PARENT MERGE_BASE`), with its
+  path and line there. A side is null if the file is deleted, or its file type changes, from the
+  commit to the head (`RIGHT`) or from the parent to the merge base (`LEFT`). A repository without
+  a checkout gets 409.
 - `GET /api/discussion/{slug}/{number}` →
   `{id, read_at, author, role, avatar, created_at, html, body?, reactions, items, pending, older}`,
   read from GitHub. `id` is the node ID of the PR and `html` is the description as GitHub renders it.
@@ -543,6 +556,23 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     right of its line, and opens as a box over the code. A thread on a line that the diff does not
     show, or that is outdated, has its button in the head of the file. A thread with a pending
     comment has a dashed orange ring.
+  - **Commits.** A bar above the diff picks `All commits` (the PR diff, the default) or one commit,
+    with a select that shows the number, subject, short id, author and age of each commit, and
+    previous and next buttons. The pick stays while the panel shows the PR, also when the panel
+    reads the PR again, and goes back to all commits for another PR. A commit shows the diff of
+    `/api/commit`, read once for each commit and head while the panel is open, with its full
+    message above the files; the current diff stays, dimmed and inert, until the new one is
+    ready, and the new one starts at the top. A review comment on a line of a commit goes on the PR diff at the
+    head: a new line, or a context line, on side `RIGHT` that is the same up to the head goes on
+    its line at the head; an old line on side `LEFT` that is the same at the merge base goes on
+    its line there. That line must be a line of a hunk of the PR diff, and a range takes the
+    rules of the PR diff for its two ends, so it can hold lines of the head that the commit does
+    not show. A merge commit shows the changes of the merged branch against its first parent; a
+    line of the base branch that is a context line of the PR diff takes a comment there. The line number of a line with no place in the PR diff
+    has no add button and tells why on hover. A thread shows on the line of the commit that has its
+    place; a thread with no such line does not show in the commit. A draft keeps its PR diff target,
+    so it shows in each diff that has its lines; `Continue` on a draft that the commit does not
+    show opens the diff of all commits.
   - **New review comments.** Each line of a hunk of an open PR shows an add button on hover and on
     keyboard focus; lines that the user expanded between hunks have none. The button takes a press
     only from the line number side, so that a text selection can start in the code. A click opens an

@@ -44,7 +44,7 @@ EXTRA_LEXERS = {".glsl": "glsl", ".metal": "cpp"}
 
 STATUS = {"A": "added", "D": "deleted", "M": "modified", "R": "renamed", "T": "modified"}
 
-HUNK = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 @functools.cache
@@ -123,7 +123,7 @@ def parse_patch(patch: str) -> list[dict]:
         elif not files:
             continue
         elif m := HUNK.match(line):
-            old, new = int(m[1]), int(m[2])
+            old, new = int(m[1]), int(m[3])
             files[-1]["hunks"].append({"header": line, "lines": []})
         elif not files[-1]["hunks"]:
             if line.startswith(("Binary files ", "GIT binary patch")):
@@ -275,6 +275,85 @@ def pr_range(repo: Repo, number: int, base_ref: str, head_sha: str) -> tuple[str
     return git(repo.checkout, "merge-base", base, head_sha).strip(), head_sha
 
 
+def commits(checkout_dir: Path, merge_base: str, head: str) -> list[dict]:
+    """Return the commits from `merge_base` to `head`, oldest first.
+
+    A commit is `{sha, author, at, message}`, with the author name and date.
+    """
+    fmt = "--format=%H%x00%an%x00%aI%x00%B"
+    out = git(checkout_dir, "log", "-z", "--topo-order", "--reverse", fmt, f"{merge_base}..{head}")
+    # Four fields for each commit, each ended by NUL.
+    fields = out.split("\0")[:-1]
+    return [
+        {"sha": sha, "author": author, "at": at, "message": message.rstrip()}
+        for sha, author, at, message in zip(*[iter(fields)] * 4, strict=True)
+    ]
+
+
+def line_map(headers: list[str], n: int) -> int | None:
+    """Return the new line of the old line `n`, or None if the diff changes it.
+
+    `headers` are the hunk headers of one file of a diff with no context lines, in order.
+    """
+    shift = 0
+    for header in headers:
+        old, old_count, new, new_count = (int(g or 1) for g in HUNK.match(header).groups())
+        # A side with no lines names the line before the hunk.
+        old += old_count == 0
+        new += new_count == 0
+        if n < old:
+            break
+        if n < old + old_count:
+            return None
+        shift = new + new_count - old - old_count
+    return n + shift
+
+
+def side_map(files: list[dict], path: str, lines: set[int]) -> list | None:
+    """Return `[path, {n: m}]`: the new path of the old file `path`, and the new line `m` of each
+    line `n` of `lines` that the diff `files` does not change.
+
+    None if the diff deletes the file or changes its file type.
+    """
+    for f in files:
+        if f["status"] == "added" or (f["old_path"] or f["path"]) != path:
+            continue
+        if f["status"] == "deleted" or file_type(f["old_mode"]) != file_type(f["new_mode"]):
+            return None
+        headers = [h["header"] for h in f["hunks"]]
+        return [f["path"], {n: m for n in lines if (m := line_map(headers, n)) is not None}]
+    return [path, {n: n for n in lines}]
+
+
+def commit_diff(repo: Repo, number: int, base_ref: str, head_sha: str, commit: str) -> dict | None:
+    """Return the diff of `commit` against its first parent, or None if the PR does not have it.
+
+    Each file has `map`, with a `[path, {line: line}]` for each side, or null. `RIGHT` holds the
+    new lines that stay the same up to the head, with their line at the head. `LEFT` holds the old
+    lines that are the same at the merge base, with their line there.
+    Raises `subprocess.CalledProcessError` if git fails.
+    """
+    merge_base, head = pr_range(repo, number, base_ref, head_sha)
+    if commit not in {c["sha"] for c in commits(repo.checkout, merge_base, head)}:
+        return None
+    parent = f"{commit}^"
+    to_head = changes(repo.checkout, commit, head, "-U0")
+    to_base = changes(repo.checkout, parent, merge_base, "-U0")
+    files = []
+    for f in build(repo.checkout, parent, commit):
+        lines = [line for h in f["hunks"] for line in h["lines"]]
+        right = {line[2] for line in lines if line[0] in " +"}
+        left = {line[1] for line in lines if line[0] in " -"}
+        sides = {
+            "RIGHT": f["status"] != "deleted" and side_map(to_head, f["path"], right),
+            "LEFT": f["status"] != "added" and side_map(to_base, f["old_path"] or f["path"], left),
+        }
+        f["class"] = file_class(repo, f["path"])
+        f["map"] = {k: v or None for k, v in sides.items()}
+        files.append(f)
+    return {"head": head, "merge_base": merge_base, "commit": commit, "files": files}
+
+
 def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
     """Return the diff of a PR at `head_sha` against the branch `base_ref`.
 
@@ -285,4 +364,5 @@ def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
         {**f, "class": file_class(repo, f["path"])}
         for f in build(repo.checkout, merge_base, head_sha)
     ]
-    return {"head": head_sha, "merge_base": merge_base, "files": files}
+    found = commits(repo.checkout, merge_base, head_sha)
+    return {"head": head_sha, "merge_base": merge_base, "commits": found, "files": files}

@@ -531,6 +531,26 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(502, f"file failed: {error_text(e)}") from e
         return JSONResponse({"lines": lines})
 
+    async def pr_commit(request: Request) -> JSONResponse:
+        """The diff of one commit of the PR, with the map of its lines to the PR diff."""
+        row, repo = known_pr(request)
+        if repo.checkout is None:
+            raise BadRequest(409, f"{repo.slug} has no checkout in triage.toml")
+        sha = request.query_params.get("sha", "")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            raise BadRequest(400, "needs a commit id")
+        args = (repo, row["number"], row["base_ref"], row["head_sha"], sha)
+        try:
+            out = await run_in_threadpool(diff.commit_diff, *args)
+        except subprocess.CalledProcessError as e:
+            raise BadRequest(502, f"git failed: {git_error(e)}") from e
+        except Exception as e:
+            traceback.print_exc()
+            raise BadRequest(502, f"commit failed: {error_text(e)}") from e
+        if out is None:
+            raise BadRequest(404, "the commit is not in the PR")
+        return JSONResponse(out)
+
     pr = "{owner}/{name}/{number:int}"
     routes = [
         Route("/api/meta", meta),
@@ -539,6 +559,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         Route(f"/api/user-state/{pr}", user_state, methods=["PATCH"]),
         *(Route(f"/api/{k}/{pr}", functools.partial(pr_panel, kind=k)) for k in panel.KINDS),
         Route(f"/api/file/{pr}", pr_file),
+        Route(f"/api/commit/{pr}", pr_commit),
         Route(f"/api/assignee/{pr}", assignee, methods=["POST"]),
         Route(f"/api/review/{pr}/{{action}}", review_write, methods=["POST"]),
         Route("/api/sync", start_sync, methods=["POST"]),
