@@ -5,7 +5,7 @@ import { rowKey } from './model.js';
 import { assigneesButton } from './cells.js';
 import { diffTab } from './diff.js';
 import { renderDiscussion, readerState, restoreScroll, editButton } from './discussion.js';
-import { makeReview, reviewButtons, closeReviewBox } from './review.js';
+import { makeReview, reviewButtons, closePanelBox } from './review.js';
 
 const TABS = [{ id: 'discussion', label: 'Discussion' }, { id: 'diff', label: 'Diff' }];
 const WIDTH_KEY = 'pr-triage.panel-width';
@@ -33,7 +33,7 @@ function mark(on) {
 
 /** Closes the boxes over the panel: the composer, the thread box and the Review or Approve box. */
 function closeBoxes() {
-  closeReviewBox();
+  closePanelBox();
   return current?.rv.closeBoxes?.() ?? false;
 }
 
@@ -71,9 +71,8 @@ export function openPanel(row, ctx, id) {
   const title = h('div', { class: 'panel-title' });
   showTitle(title, row);
   // The discussion tells if the user can edit the PR.
-  const titleEdit = editButton(rv, 'title', () => rv.row.title, title,
+  const titleEdit = editButton(rv, 'title', 'Edit the title', () => rv.row.title, title,
     (text, base) => rv.post('title', { base, title: text.replaceAll('\n', ' ').trim() }), { rows: 1, line: true, placeholder: 'Title' });
-  titleEdit.title = 'Edit the title';
   titleEdit.hidden = true;
   const mine = current = { row, bodies, buttons, rv, title, titleEdit };
   rv.reread = () => readDiscussion(mine, true);
@@ -107,14 +106,22 @@ export function openPanel(row, ctx, id) {
   ctx.refresh(row, true);
 }
 
-/** Refreshes the PR of `mine`, then reads both tabs again, unless the new row read them already. */
+/** Refreshes the PR of `mine`, then reads both tabs again, except a tab that the new row read already. */
 async function reload(mine, ctx) {
   const before = mine.row;
   const next = await ctx.refresh(before);
-  if (current === mine && !(next && moved(before, next))) load(true);
+  const read = next ? changed(before, next) : {};
+  if (current === mine) load(true, { diff: !read.diff, discussion: !read.discussion });
 }
 
-const moved = (a, b) => a.head_sha !== b.head_sha || a.updated_at !== b.updated_at;
+/**
+ * The tabs that a new version `b` of the row `a` makes old: the diff for a new head, base branch or
+ * state (only an open PR takes comments), and the discussion for a new `updated_at`.
+ */
+const changed = (a, b) => ({
+  diff: a.head_sha !== b.head_sha || a.base_ref !== b.base_ref || a.state !== b.state,
+  discussion: a.updated_at !== b.updated_at,
+});
 
 /** Shows the number and the title of the row in the header element `el`. */
 function showTitle(el, row) {
@@ -125,17 +132,17 @@ function showTitle(el, row) {
 const assignees = (row, ctx) => assigneesButton(row, ctx, 'nobody', 'Assigned');
 
 /**
- * Shows a new version of the row in the panel header, if the panel is open for that PR. A new head
- * or a new `updated_at` reads both tabs again.
+ * Shows a new version of the row in the panel header, if the panel is open for that PR, and reads
+ * again each tab that it makes old (see `changed`).
  */
 export function updatePanel(row, ctx) {
   if (panelKey() !== rowKey(row)) return;
-  const reread = moved(current.row, row);
+  const read = changed(current.row, row);
   current.row = current.rv.row = row;
   showTitle(current.title, row);
   panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
   current.rv.refresh();
-  if (reread) load(false);
+  load(false, read);
 }
 
 /** A body of the tab `id` with the nodes. */
@@ -204,13 +211,17 @@ function select(id) {
   restoreScroll(current.bodies.get(id), current.bodies.get(id).reader);
 }
 
-/** Reads both tabs and then replaces their bodies. `fresh` makes the server build the responses again. */
-function load(fresh) {
+/**
+ * Reads the tabs that `tabs` names (by default both) and then replaces their bodies. `fresh` makes
+ * the server build the responses again.
+ */
+function load(fresh, tabs = { diff: true, discussion: true }) {
   const mine = current;
-  const token = mine.load = {};
   const { row, bodies, rv } = mine;
-  for (const body of bodies.values()) if (body.querySelector('.dbar')) body.classList.add('loading');
-  readDiscussion(mine, fresh);
+  for (const [id, body] of bodies) if (tabs[id] && body.querySelector('.dbar')) body.classList.add('loading');
+  if (tabs.discussion) readDiscussion(mine, fresh);
+  if (!tabs.diff) return;
+  const token = mine.load = {};
   const done = (nodes) => {
     if (current !== mine || mine.load !== token) return;
     const body = tabBody('diff', nodes);

@@ -124,9 +124,17 @@ function unknown(rv, message) {
   rv.recheck(anchor);
 }
 
+/** True if the box is open for a control of the panel. The bulk bar opens boxes too. */
+const panelBox = () => pop.matches(':popover-open') && !!pop.anchor?.closest('#panel');
+
+/** Closes the box if a control of the panel opened it. */
+export function closePanelBox() {
+  if (panelBox()) pop.hidePopover();
+}
+
 /** Closes an open Review or Approve box for a new discussion, and says so in the toolbar with the error that the box showed. */
 function closeForNewState(ctx) {
-  if (!pop.matches(':popover-open')) return;
+  if (!panelBox()) return;
   const error = pop.querySelector('.editor-error')?.textContent;
   closeWith(pop.firstChild, pop.anchor);
   ctx.flash(`${error ? `${error} ` : ''}The discussion was read again, so the box closed. Open it again to see the current state.`);
@@ -195,10 +203,12 @@ export function editor(rv, key, opts) {
   const area = h('textarea', { rows, placeholder, value: rv.draft(key)?.text ?? initial, 'aria-label': placeholder || label });
   const error = h('div', { class: 'bad editor-error', role: 'alert' });
   const finish = () => {
+    // The focus goes back only from the editor: a write ends after the user can move on.
+    const had = el.contains(document.activeElement) || document.activeElement === document.body;
     close();
-    back?.();
+    if (had) back?.();
   };
-  const el = h('fieldset', { class: 'editor' });
+  const el = h('fieldset', { class: 'editor', 'data-draft': key });
   const box = () => el.box ?? el;
   /**
    * Runs the write `fn(text)`: one at a time. With `keep`, the text is not the content of the write:
@@ -335,6 +345,7 @@ export function closeBox(anchor, rv, { title, label, lines = [], send }) {
   const ed = editor(rv, 'close', {
     label, placeholder: 'Message (optional)', rows: 3, empty: true, close: () => closeWith(ed, anchor), send,
   });
+  ed.querySelector('button.primary').classList.add('danger');
   ed.box = openBox(anchor, h('div', { class: 'apop-title' }, title), ...lines, ed);
 }
 
@@ -414,7 +425,7 @@ export function reviewButtons(rv) {
   const close = opener((b) => closeBox(b, rv, {
     title: `Close #${rv.row.number}`, label: 'Close PR', send: (body) => rv.post('close', { body }),
     lines: [h('p', { class: 'muted' }, 'The message goes to the PR as a comment before the close.')],
-  }), { class: 'quiet', title: 'Close this PR' }, 'Close');
+  }), { class: 'quiet', title: 'Close this PR' }, 'Close PR');
   const review = opener(reviewBox, null, 'Review', count);
   const approve = opener(approveBox);
   rv.refresh = () => {

@@ -10,7 +10,7 @@ import { h, postJson } from './dom.js';
 import { openPanel, escapePanel, panelKey, updatePanel } from './panel.js';
 import { openAssign } from './assign.js';
 import { renderSync, wireSync, syncCardOpen } from './sync.js';
-import { renderBulk } from './bulk.js';
+import { renderBulk, bulkBusy } from './bulk.js';
 
 const $ = (id) => document.getElementById(id);
 const table = $('table');
@@ -843,6 +843,8 @@ function wireToolbar() {
         e.target.blur();
       } else if (typing && !e.target.matches('input.sel')) e.target.blur();
       else if (app.selected.size && !e.target.closest?.('#panel')) {
+        // A running bulk action keeps its rows.
+        if (bulkBusy()) return;
         // The focus leaves the bulk bar before the bar hides.
         if ($('bulk').contains(e.target)) thead.querySelector('input.sel').focus();
         setSelection(new Set());

@@ -441,7 +441,9 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   user that it cannot assign to the PR).
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review
   of the user, then the stored row (with the verdict that the write stored) and the discussion
-  read again from GitHub (and stored). A failure after the write on GitHub (the store of the
+  read again from GitHub (and stored). With `?discussion=0` the server does not read the
+  discussion, and `discussion` is null; the bulk bar asks so, to save the read of about 3 GraphQL
+  points and 1 to 2 s for each PR. A failure after the write on GitHub (the store of the
   verdict, the read of the discussion) does not fail the request: `error` tells so, and
   `discussion` is null if its read failed. Each new comment goes
   into the pending review of the user; the server makes that review first if there is none, so
@@ -457,7 +459,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   - `edit` `{id, base, body}`: sets the markdown of `id`, the PR (its description), or a comment, a
     review or an inline comment of this PR, to `body`. `base` is the markdown that the edit started
     from; the server refuses if the text on GitHub is not `base` (line ends do not count), or if
-    `id` is another node. GitHub refuses a text that the user cannot edit.
+    `id` is another node. GitHub refuses a text that the user cannot edit. GitHub has no
+    compare-and-set, so a change on GitHub between the check and the write is lost.
   - `title` `{base, title}`: sets the title of the PR, with the same check of `base`. The stored row
     gets the new title.
   - `delete` `{comment}`: the delete of a pending comment of the user in this PR. The server refuses
@@ -484,10 +487,12 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   - `close` `{body}`, `draft` `{}`, `ready` `{}`: closes the PR, converts it to a draft, or marks
     it ready for review. The server reads the state of the PR first, and refuses a PR that is not
     open on GitHub, a draft of a draft and a ready of a ready PR. A `body` that is not blank goes to
-    the PR as a comment before the close. If the close fails after that comment, the response has
-    `error` (`Commented, but not closed: ...`) and the row stays open. The write is done, so the UI
-    does not keep the message, and a retry does not comment again. After the write, the stored row has the new state: a close stores `state`
-    `closed` and `closed_at` (the time of the server), as sync stores a PR that closed; a draft
+    the PR as a comment before the close. If the comment gets no answer, the request gives 502
+    with a text that says that the comment can be on GitHub. If the close fails after that
+    comment, the response has `error` (`Commented, but not closed: ...`) and the row stays open.
+    The write is done, so the UI does not keep the message, and a retry does not comment again
+    (see "Bulk bar"). After the write, the stored row has the new state: a close stores `state`
+    `closed` and `closed_at` (the close time that GitHub gives), as sync stores a PR that closed; a draft
     stores `is_draft` and no wait, as sync does; a ready stores `is_draft` only, and the wait
     changes at the next sync.
 
@@ -559,7 +564,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   at the discussion or at the diff. A third button refreshes the facts of the PR; it turns while
   the refresh runs, and the toolbar shows an error. The panel refreshes its PR when it opens, but
   not again within a minute of the last refresh of the PR; a refusal during a sync shows nothing.
-  A row with a new head or `updated_at`, from a refresh or a sync, reads both tabs again.
+  A row with a new head, base branch or state, from a refresh, a sync or a write, reads the diff
+  tab again; a row with a new `updated_at` reads the discussion tab again.
   The table keeps the rest of the width and still scrolls to its
   last column. The panel edge drags to change the width. Escape closes the top layer: an open box,
   then the panel. The panel reads both tabs when it opens; the tabs of the PR before stay in view,
@@ -570,7 +576,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   then the tabs, the assignees (a narrow
   panel drops their label and cuts them) and the review buttons. Only the newest discussion shows: a
   read or a write that started before the one that shows is dropped. A new discussion keeps the open
-  cards, an open editor and the place of the reader in the discussion tab.
+  cards, the place of the reader in the discussion tab, and each open editor that no write holds,
+  with its text, caret and focus. A box of the bulk bar does not close for the panel.
   - **Discussion.** The description, comments, reviews and inline threads as cards, oldest first.
     A review shows its verdict and the count of its inline comments. The threads that a review
     started show below it, indented; a reply stays in its thread. A thread whose review is not in
@@ -582,8 +589,9 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     threads (on by default), and a checkbox adds the other timeline events; the browser keeps
     both. A thread has a reply field. A pending comment, and the pending review, have a `pending`
     mark; the user can delete a pending comment of the user. Each text with `body` has an edit
-    button in its head, at the left of the reactions (it shows on hover and on focus). It opens an
-    editor with the markdown in place of the text; a draft of an edit keeps the markdown that it
+    button in its head, at the left of the reactions (it shows on hover and on focus), with a name
+    that tells which text it edits. It opens an editor with the markdown in place of the text, with
+    a row for each line, from 4 to 20; a draft of an edit keeps the markdown that it
     started from, and if GitHub has another text when the draft opens again, its note says so. A
     draft of a new thread shows below the pending review, indented, or at the end if there is no
     pending review, as a card with a `draft` mark, its place and its text, `Continue`, which opens it in
@@ -610,10 +618,11 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     head: a new line, or a context line, on side `RIGHT` that is the same up to the head goes on
     its line at the head; an old line on side `LEFT` that is the same at the merge base goes on
     its line there. That line must be a line of a hunk of the PR diff, and a range takes the
-    rules of the PR diff for its two ends, so it can hold lines of the head that the commit does
-    not show. A merge commit shows the changes of the merged branch against its first parent; a
+    rules of the PR diff for its two ends. The selected lines must also hold each line of the
+    range on the PR diff (of its side, if its two ends are on one side): if a later commit adds
+    or changes a line between the ends, the editor does not open and the toolbar tells why. A merge commit shows the changes of the merged branch against its first parent; a
     line of the base branch that is a context line of the PR diff takes a comment there. The line number of a line with no place in the PR diff
-    has no add button and tells why on hover. A thread shows on the line of the commit that has its
+    is dim, has no add button and tells why on hover. A thread shows on the line of the commit that has its
     place; a thread with no such line does not show in the commit. A draft keeps its PR diff target,
     so it shows in each diff that has its lines; `Continue` on a draft that the commit does not
     show opens the diff of all commits.
@@ -643,11 +652,11 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     text, the text stays and the focus goes back to it; an error after the box closed shows in the
     toolbar. A response with `error` is a write that is done: the box closes and the toolbar shows
     the error.
-  - **Close.** The header of an open PR has `Close`, weaker than the review buttons, if the user
-    can close the PR: the PR author, or a user with the triage permission or more. It opens a box
-    as the Approve box does, with an optional message, which goes to the PR as a comment before the
-    close, and `Close PR`. If the close fails after the comment, the box closes and the toolbar
-    shows the error.
+  - **Close.** The header of an open PR has `Close PR`, weaker than the review buttons, if the
+    user can close the PR: the PR author, or a user with the triage permission or more. It opens a
+    box as the Approve box does, with an optional message, which goes to the PR as a comment before
+    the close, and `Close PR` in the red style of a destructive action, as in the bulk Close box.
+    If the close fails after the comment, the box closes and the toolbar shows the error.
   - **Review.** The header of an open PR has `Review`, with the count of pending comments, and
     `Approve`, which a PR of the user does not have. Both are disabled until the panel has a
     discussion and while a read after a write runs. Each opens a box inside the panel where the
@@ -685,10 +694,12 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Selection.** The checkbox of a row selects it, and a shift-click selects the range from the
   last row that the user toggled; the rows of the range take the new state of the clicked row. The
   checkbox in the header selects all rows that the table shows, or clears the selection if all are
-  selected. Escape clears the selection, unless the focus is in the side panel. The selection holds
+  selected. Escape clears the selection, unless the focus is in the side panel or a bulk action
+  runs. The selection holds
   over a render and a sync; a row that the table does not show (a filter, a collapsed group) leaves
   it. Selected rows have a pale yellow background.
-- **Bulk bar.** While rows are selected, a bar floats over the bottom of the table: the count,
+- **Bulk bar.** While rows are selected, a bar of one width floats over the bottom of the table,
+  and the table has room below its last row for it: the count,
   `Clear`, and the actions Assign, Unassign, Draft, Ready, Close, Pin and Unpin. Assign opens the
   assignee picker with nobody marked, and adds the marked people to each selected PR. Unassign
   opens it with the assignees of the selected PRs marked, and removes the people that the user
@@ -697,10 +708,14 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   draft, Close without the permission, Pin on a pinned row) is skipped before any write; the
   button title and the box count the skipped rows by reason, and a button that applies to no row is
   disabled. An action sends the writes of single PRs, one after the other, with no retry, and
-  shows its progress (`Closing 3/7`) and `Stop`, which stops before the next write. At the end the
+  shows its progress (`Closing 3/7`) and `Stop`, which stops before the next write; the controls
+  do not move during the run, and Escape does not clear the selection. At the end the
   toolbar counts the result, the rows that failed stay selected, and the bar lists them with the
-  error of each; the other rows that the action tried leave the selection. A close counts as failed
-  if the row is still open after it.
+  error of each, above the actions, in a list that scrolls; a row leaves the list when it leaves the
+  selection. The other rows that the action tried leave the selection. A close counts as failed
+  if the row is still open after it. A selected row whose close failed after the send of its
+  comment, or with no answer, can have the message: a second bulk Close sends no message to it,
+  and its box says so.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.

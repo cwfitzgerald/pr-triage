@@ -82,16 +82,18 @@ function hunk(text) {
 const pendingChip = () => h('span', { class: 'chip pending', title: 'Only you see it until you submit your review' }, 'pending');
 const confirmDelete = () => confirm('Delete this draft? This cannot be undone.');
 const draftChip = () => h('span', { class: 'chip draft', title: 'Not sent to GitHub. Only this browser has it.' }, 'draft');
+/** The editors that were open before the render that runs, by key (from `readerState`), or null. They open again with no draft note. */
+let kept = null;
 
 /**
- * A button that edits a text of the PR in place of the node `text`. `body()` is the markdown on
+ * A button with the name `name` that edits a text of the PR in place of the node `text`. `body()` is the markdown on
  * GitHub, and `send(text, base)` makes the write with `base`, the markdown that the edit started
  * from. `opts` go to the editor. An edit that did not send is a draft: `restore()` opens it again.
  */
-export function editButton(rv, key, body, text, send, opts = {}) {
+export function editButton(rv, key, name, body, text, send, opts = {}) {
   const lf = (s) => s.replaceAll('\r\n', '\n');
   let slot = null;
-  const button = h('button', { class: 'edit-btn', title: 'Edit', 'aria-label': 'Edit', 'data-edit': key, onclick: (e) => {
+  const button = h('button', { class: 'edit-btn', title: name, 'aria-label': name, 'data-edit': key, onclick: (e) => {
     e.preventDefault();
     open(true);
   } }, '✎');
@@ -101,12 +103,14 @@ export function editButton(rv, key, body, text, send, opts = {}) {
     if (card) card.open = true;
     const base = rv.draft(key)?.base ?? body();
     const close = () => slot.replaceWith(text);
+    // The editor has a row for each line of the text, from 4 to 20, unless `opts` gives the rows.
+    const rows = Math.min(20, Math.max(4, lf(body()).split('\n').length + 1));
     const ed = editor(rv, key, {
-      ...opts, label: 'Save', initial: lf(body()), info: () => ({ base }), send: (t) => send(t, base),
+      rows, ...opts, label: 'Save', initial: lf(body()), info: () => ({ base }), send: (t) => send(t, base),
       close, back: () => focusShown(`[data-edit="${key}"]`),
     });
     // An edit that did not send is a draft: it can go.
-    const note = !focus && h('div', { class: 'draft-note' }, draftChip(),
+    const note = !focus && !kept?.has(key) && h('div', { class: 'draft-note' }, draftChip(),
       lf(base) === lf(body()) ? ' Not sent. ' : ' The text on GitHub changed after this edit started. ',
       h('button', { class: 'link', onclick: () => {
         if (!confirmDelete()) return;
@@ -118,14 +122,16 @@ export function editButton(rv, key, body, text, send, opts = {}) {
     text.replaceWith(slot);
     if (focus) ed.area.focus();
   };
-  button.restore = () => rv.draft(key) && open(false);
+  button.restore = () => (kept?.has(key) || rv.draft(key)) && open(false);
   return button;
 }
 
 /** The Edit button of an item if the user can edit its text, else null. The editor shows in place of `text`. */
 function itemEdit(item, text, rv) {
   if (!rv || item.body == null) return null;
-  const button = editButton(rv, `edit:${item.id}`, () => item.body, text, (body, base) => rv.post('edit', { id: item.id, base, body }));
+  // A comment of a thread has no kind.
+  const what = item.kind === 'description' ? 'the description' : `the ${item.kind ?? 'inline comment'} of ${item.author}`;
+  const button = editButton(rv, `edit:${item.id}`, `Edit ${what}`, () => item.body, text, (body, base) => rv.post('edit', { id: item.id, base, body }));
   button.classList.add('react');
   return button;
 }
@@ -165,7 +171,7 @@ function replyField(t, rv) {
       close: () => slot.replaceChildren(button), back: () => focusShown(`[data-key="${t.id}"] .reply-btn`),
     });
     // A reply that did not send is a draft: it can go.
-    const note = !focus && h('div', { class: 'draft-note' }, draftChip(), ' Not sent. ',
+    const note = !focus && !kept?.has(key) && h('div', { class: 'draft-note' }, draftChip(), ' Not sent. ',
       h('button', { class: 'link', onclick: () => {
         if (!confirmDelete()) return;
         rv.setDraft(key, '');
@@ -175,7 +181,7 @@ function replyField(t, rv) {
     slot.replaceChildren(...[note, ed].filter(Boolean));
     if (focus) ed.area.focus();
   };
-  if (rv.draft(key)) open(false);
+  if (kept?.has(key) || rv.draft(key)) open(false);
   else slot.append(button);
   return slot;
 }
@@ -194,7 +200,7 @@ function commentField(rv) {
     slot.replaceChildren(ed);
     if (focus) ed.area.focus();
   };
-  if (rv.draft(key)) open(false);
+  if (kept?.has(key) || rv.draft(key)) open(false);
   else slot.append(button);
   return slot;
 }
@@ -252,26 +258,40 @@ function entry(item, now, rv) {
 }
 
 /**
- * The state of the reader in a discussion tab body: the open state of each card that can close, and
- * the first card in view with its distance from the top of the list.
+ * The state of the reader in a discussion tab body: the open state of each card that can close, the
+ * first card in view with its distance from the top of the list, and the open editors that no write
+ * holds, by key, with the caret, the scroll and the focus.
  */
 export function readerState(body) {
   const list = body.querySelector('.disc');
   if (!list || !list.checkVisibility()) return body.reader ?? null;
   const top = list.getBoundingClientRect().top;
   const first = [...list.children].find((c) => c.dataset.key && c.checkVisibility() && c.getBoundingClientRect().bottom > top);
+  const editors = [...list.querySelectorAll('fieldset.editor[data-draft]')].filter((f) => !f.disabled).map((f) => {
+    const { selectionStart: start, selectionEnd: end, scrollTop: scroll } = f.querySelector('textarea');
+    return [f.dataset.draft, { start, end, scroll, focused: f.contains(document.activeElement) }];
+  });
   return {
     open: new Map([...list.querySelectorAll('details[data-key]')].map((d) => [d.dataset.key, d.open])),
     key: first?.dataset.key, offset: first ? first.getBoundingClientRect().top - top : 0, scroll: list.scrollTop,
+    editors: new Map(editors),
   };
 }
 
-/** Scrolls the list of a new body so that the first card of `state` is where it was. */
+/** Scrolls the list of a new body so that the first card of `state` is where it was, and gives the editors their caret and focus. */
 export function restoreScroll(body, state) {
   const list = body.querySelector('.disc');
   if (!list || !state) return;
   const first = state.key && [...list.children].find((c) => c.dataset.key === state.key);
   list.scrollTop = first ? list.scrollTop + first.getBoundingClientRect().top - list.getBoundingClientRect().top - state.offset : state.scroll;
+  for (const [key, e] of state.editors) {
+    const area = list.querySelector(`[data-draft="${CSS.escape(key)}"] textarea`);
+    if (!area) continue;
+    area.scrollTop = e.scroll;
+    if (!e.focused) continue;
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(e.start, e.end);
+  }
 }
 
 /**
@@ -280,6 +300,7 @@ export function restoreScroll(body, state) {
  */
 export function renderDiscussion(data, rv, state = null) {
   const now = Date.now();
+  kept = state?.editors ?? null;
   const older = Object.entries(data.older).map(([k, n]) => `${n} ${OLDER[k]}`).join(', ');
   const drafts = rv.drafts('new:').filter(([, d]) => d.target);
   const draftCards = drafts.map(([key, d]) => draftCard(key, d, rv));
@@ -296,6 +317,7 @@ export function renderDiscussion(data, rv, state = null) {
       i.kind === 'review' && i.state === 'pending' && draftCards.map(indent)]),
     !pending && draftCards,
     commentField(rv));
+  kept = null;
   for (const d of list.querySelectorAll('details[data-key]')) if (state?.open.has(d.dataset.key)) d.open = state.open.get(d.dataset.key);
   /** A checkbox that the browser keeps. `apply(checked)` shows its effect on the list. */
   const option = (storage, def, apply) => {

@@ -22,14 +22,16 @@ let rows = [];
 let ctx = null;
 /** The running action as `{action, done, total, stop}`, or null. */
 let run = null;
-/** The failures of the last action, as `[row, text]`. */
+/** The failures of the last action, as `[row, text]`. Only selected rows stay in it. */
 let failures = [];
+/** The keys of the selected rows that can have the message of a close that failed. A retry sends no message to them. */
+const commented = new Set();
 
 const path = (r) => `${r.repo}/${r.number}`;
 
-/** Makes a close, a draft or a ready. The stored row tells if it is done. */
+/** Makes a close, a draft or a ready, with no read of the discussion. The stored row tells if it is done. */
 async function setState(r, action, body = {}) {
-  const data = await postJson(`api/review/${path(r)}/${action}`, body);
+  const data = await postJson(`api/review/${path(r)}/${action}?discussion=0`, body);
   ctx.replaceRow(data.row);
   const done = action === 'close' ? data.row.state !== 'open' : data.row.is_draft === (action === 'draft');
   // A close that fails after its comment gives an error and an open row.
@@ -37,6 +39,21 @@ async function setState(r, action, body = {}) {
 }
 
 /** Makes each `[login, assigned]` change that the row needs. */
+/**
+ * Closes a PR with the message `body`, or with none if the PR can have it from a close that failed.
+ * A close that fails after the send of its comment, or with no answer, can have commented.
+ */
+async function closeOne(r, body) {
+  const key = rowKey(r);
+  if (commented.has(key)) body = '';
+  try {
+    await setState(r, 'close', { body });
+  } catch (e) {
+    if (body.trim() && (e.status === undefined || e.status === 502)) commented.add(key);
+    throw e;
+  }
+}
+
 async function setAssignees(r, changes) {
   for (const [login, on] of changes) {
     if ((r.assignees ?? []).includes(login) === on) continue;
@@ -75,10 +92,13 @@ async function start(action, plan, write) {
   }
   const { done, total } = run;
   run = null;
+  // Stop hides: the focus goes to a control that stays.
+  const refocus = document.activeElement === stop;
   ctx.flash([`${a.done(`${done - failures.length} of ${plural(total, 'PR')}`)}.`,
     failures.length && `${failures.length} failed: see the list.`,
     done < total && `Stopped before ${total - done}.`, plan.text && `${plan.text}.`].filter(Boolean).join(' '));
   ctx.finish(tried, new Set(failures.map(([r]) => rowKey(r))));
+  if (refocus) (root.hidden ? document.querySelector('thead input.sel') : clear).focus();
 }
 
 /** The box that confirms a draft or a ready, with the count of the rows that it changes. */
@@ -125,12 +145,16 @@ const ACT = {
   unassign: (b) => pickAssignees(b, false),
   draft: (b, plan) => confirmBox(b, 'draft', plan),
   ready: (b, plan) => confirmBox(b, 'ready', plan),
-  close: (b, plan) => closeBox(b, noDrafts(), {
-    title: ACTIONS.close.confirm(plural(plan.todo.length, 'selected PR')), label: ACTIONS.close.confirm(plural(plan.todo.length, 'PR')),
-    lines: [plan.text && h('p', { class: 'muted' }, `${plan.text}.`),
-      h('p', { class: 'muted' }, 'The message goes to each PR as a comment before the close.')],
-    send: (body) => void start('close', plan, (r) => setState(r, 'close', { body })),
-  }),
+  close: (b, plan) => {
+    const again = plan.todo.filter((r) => commented.has(rowKey(r))).length;
+    closeBox(b, noDrafts(), {
+      title: ACTIONS.close.confirm(plural(plan.todo.length, 'selected PR')), label: ACTIONS.close.confirm(plural(plan.todo.length, 'PR')),
+      lines: [plan.text && h('p', { class: 'muted' }, `${plan.text}.`),
+        h('p', { class: 'muted' }, 'The message goes to each PR as a comment before the close.'),
+        again > 0 && h('p', { class: 'muted' }, `${plural(again, 'PR')} can have the message of the last try: ${again === 1 ? 'it closes' : 'they close'} with no message.`)],
+      send: (body) => void start('close', plan, (r) => closeOne(r, body)),
+    });
+  },
   pin: (b, plan) => start('pin', plan, (r) => setPinned(r, true)),
   unpin: (b, plan) => start('unpin', plan, (r) => setPinned(r, false)),
 };
@@ -145,19 +169,24 @@ const buttons = Object.entries(ACTIONS).map(([action, a]) => h('button', {
   onclick: (e) => ACT[action](e.currentTarget, bulkPlan(rows, action, ctx)),
 }, a.label));
 const progress = h('span', { class: 'bulk-progress', role: 'status' });
-const stop = h('button', { onclick: () => { run.stop = true; draw(); } }, 'Stop');
+const stop = h('button', { class: 'bulk-stop', onclick: () => { run.stop = true; draw(); } }, 'Stop');
 const failed = h('div', { class: 'bulk-failed', role: 'alert' });
 /** The failures that `failed` shows, so that it changes only when they change. */
 let shown = null;
-const bar = h('div', { class: 'bulk-bar', role: 'toolbar', 'aria-label': 'Bulk actions' },
-  count, clear, h('span', { class: 'bulk-actions' }, buttons), progress, stop, failed);
+// The failures show above the actions, so that the actions stay in place at the bottom.
+const bar = h('div', { class: 'bulk-bar', role: 'toolbar', 'aria-label': 'Bulk actions' }, failed,
+  h('div', { class: 'bulk-row' }, count, clear, h('span', { class: 'bulk-actions' }, buttons), h('span', { class: 'spacer' }), progress, stop));
 const root = document.getElementById('bulk');
 root.append(bar);
+// The table gets room below its last row for the bar.
+new ResizeObserver(() => root.parentElement.style.setProperty('--bulk-room', `${bar.offsetHeight + 24}px`)).observe(bar);
+
+/** True while an action runs. */
+export const bulkBusy = () => !!run;
 
 /** Shows the bar for the current rows and run. The elements stay, so the focus stays on them. */
 function draw() {
   root.hidden = !rows.length && !run;
-  if (!rows.length && !run) failures = [];
   count.textContent = `${rows.length} selected`;
   for (const b of buttons) {
     // Assign applies to each row until the people are known; unassign to each row with an assignee.
@@ -167,7 +196,9 @@ function draw() {
     b.title = plan.text ? `${plan.text}.` : '';
   }
   clear.disabled = !!run;
-  progress.hidden = stop.hidden = !run;
+  // Hidden, they keep their room, so that the other controls do not move.
+  progress.classList.toggle('idle', !run);
+  stop.classList.toggle('idle', !run);
   if (run) progress.textContent = `${ACTIONS[run.action].doing} ${run.done}/${run.total}`;
   stop.disabled = run?.stop;
   stop.textContent = run?.stop ? 'Stopping' : 'Stop';
@@ -182,5 +213,8 @@ function draw() {
 export function renderBulk(selected, context) {
   rows = selected;
   ctx = context;
+  const keys = new Set(rows.map(rowKey));
+  if (failures.some(([r]) => !keys.has(rowKey(r)))) failures = failures.filter(([r]) => keys.has(rowKey(r)));
+  for (const k of commented) if (!keys.has(k)) commented.delete(k);
   draw();
 }

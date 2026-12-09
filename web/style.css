@@ -319,6 +319,8 @@ tr.group > td {
 th.col-pin, td.col-pin { padding-left: 4px; padding-right: 4px; text-align: center; }
 /* The checkbox cell takes the click on its full area. */
 th.col-select, td.col-select { padding: 0; text-align: center; cursor: default; user-select: none; }
+/* The checkbox is at the middle of the row, level with the pin and the number. */
+td.col-select { vertical-align: middle; line-height: 0; }
 input.sel { margin: 0; vertical-align: middle; cursor: pointer; }
 .pin { border: none; background: none; padding: 0; color: var(--muted); font-size: 14px; line-height: 1; }
 .pin.on { color: var(--orange); }
@@ -515,19 +517,23 @@ span.md p { display: inline; }
 /* The bulk bar floats over the bottom of the table, so the table does not move. */
 #bulk { position: absolute; left: 0; bottom: 16px; z-index: 7; display: flex; justify-content: center; width: var(--view-width, 100%); pointer-events: none; }
 #bulk[hidden] { display: none; }
-/* Room below the last row, so that the bar does not hide it. */
-#bulk:not([hidden]) + #scroll { padding-bottom: 64px; }
+/* Room below the last row, so that the bar does not hide it. `bulk.js` sets the height of the bar. */
+#bulk:not([hidden]) + #scroll { padding-bottom: var(--bulk-room, 64px); }
+/* The bar has one width, and the failures show above the actions, so that the actions do not move. */
 .bulk-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; max-width: calc(100% - 24px); padding: 6px 10px;
+  display: flex; flex-direction: column; gap: 6px; width: min(860px, calc(100% - 24px)); box-sizing: border-box; padding: 6px 10px;
   pointer-events: auto; background: var(--bar); border: 1px solid var(--border); border-radius: var(--r-ctl); box-shadow: var(--shadow);
 }
+.bulk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .bulk-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 .bulk-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.bulk-progress { font-variant-numeric: tabular-nums; }
-.bulk-failed { flex-basis: 100%; max-height: 8em; overflow: auto; }
+.bulk-progress { min-width: 12em; text-align: right; font-variant-numeric: tabular-nums; }
+.bulk-stop { min-width: 6.5em; }
+.bulk-row > .idle { visibility: hidden; }
+.bulk-failed { max-height: 8em; overflow: auto; }
 .bulk-failed ul { margin: 2px 0 0; padding-left: 18px; }
 .bulk-failed li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:is(.bulk-progress, .bulk-failed, button)[hidden] { display: none; }
+:is(.bulk-failed, button)[hidden] { display: none; }
 
 /* Side column: smaller, muted, no borders. */
 .detail-side { font-size: 12.5px; line-height: 1.5; color: var(--fg2); }
@@ -571,6 +577,8 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 @keyframes spin { to { rotate: 1turn; } }
 @media (prefers-reduced-motion: reduce) { .icon.busy { animation: none; opacity: 0.5; } }
 .title-btns { position: absolute; right: 0; top: 0; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 4px; padding: 0 6px; background: inherit; }
+/* The link is as tall as its icon, as the buttons are. */
+.title-btns > a { display: flex; }
 
 #panel {
   position: relative;
@@ -591,6 +599,8 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 /* Each line of the header stays one line: the title and the assignees shrink. */
 .panel-top { display: flex; align-items: center; gap: 8px; }
 .panel-top > .dc-edit { flex: 1; min-width: 0; }
+/* The title editor grows with the title, so that a long title shows in full. */
+.panel-top > .dc-edit textarea { field-sizing: content; max-height: 8lh; }
 .panel-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-bar { display: flex; align-items: center; gap: 0 8px; margin-top: 4px; }
 .panel-bar > button { margin-bottom: 4px; }
@@ -613,6 +623,7 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .fbtn { border-radius: var(--r-pill); padding: 0 10px; }
 .fbtn[aria-pressed="true"], button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 button.danger { color: var(--red); }
+button.primary.danger { background: var(--red); border-color: var(--red); color: var(--bg); }
 .pm { display: inline-flex; gap: 4px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
 .pm .add { color: var(--green); }
 .pm .del { color: var(--red); }
@@ -725,7 +736,8 @@ button.danger { color: var(--red); }
 /* A line with an unsent comment. */
 .cadd.drafted { background: var(--orange); }
 /* A line of a commit with no place in the PR diff: its title tells why it takes no comment. */
-.ln.nomap { cursor: help; }
+/* A line of a commit that takes no comment has a dim number. Its hover text tells why. */
+.ln.nomap { cursor: help; color: color-mix(in srgb, var(--muted) 45%, transparent); }
 /* The selected lines of a new review comment. */
 .sel > :is(.ln, .code) { background: var(--flash); }
 .sel > .ln { box-shadow: inset 2px 0 0 var(--orange); }
@@ -875,7 +887,7 @@ tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity:
 /* The pending review is of an older commit: an approval needs a step first. */
 .rcount.stale { background: var(--red); }
 /* Close is destructive, so it is weaker than the review buttons until hover or focus. */
-.panel-review button.quiet { border-color: transparent; background: none; color: var(--muted); }
+.panel-review button.quiet { border-color: transparent; background: none; color: var(--fg2); }
 .panel-review button.quiet:is(:hover, :focus-visible):not(:disabled) { border-color: var(--border); color: var(--red); }
 button.approved { color: var(--green); border-color: color-mix(in srgb, var(--green) 50%, var(--border)); }
 button.approved:disabled { opacity: 1; }
