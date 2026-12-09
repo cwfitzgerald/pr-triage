@@ -7,6 +7,7 @@ import {
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
   hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, targetLines, liveDrafts, myApproval, nestThreads,
+  skipReason, bulkPlan, clickSelect, selectAll,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -467,6 +468,44 @@ test('assignee options: assigned first, then triage or more, then the typed logi
   assert.deepEqual(logins('E'), ['guest*', 'me', 'zed', 'E?']);
   assert.deepEqual(logins('@Amy'), ['amy']);
   assert.deepEqual(logins('reader'), ['reader?']);
+});
+
+test('bulk actions: the rows that each action changes, and why the others do not apply', () => {
+  const c = { me: 'me', permissions: { 'o/r': { me: 'triage', boss: 'write' } } };
+  const rows = [
+    row(1), row(2, { is_draft: true }), row(3, { state: 'merged' }), row(4, { author: 'me', is_draft: true }),
+    row(5, { assignees: ['x'], user: { pinned: true } }),
+  ];
+  const plan = (action, logins, ctx = c) => {
+    const p = bulkPlan(rows, action, ctx, logins);
+    return [nums(p.todo), p.text];
+  };
+  // Triage closes; draft and ready need write, except on a PR of the user.
+  assert.deepEqual(plan('close'), [[1, 2, 4, 5], '1 does not apply (merged: 1)']);
+  assert.deepEqual(plan('draft'), [[], '5 do not apply (no permission: 2, draft: 2, merged: 1)']);
+  assert.deepEqual(plan('ready'), [[4], '4 do not apply (ready: 2, no permission: 1, merged: 1)']);
+  assert.deepEqual(plan('draft', [], { ...c, me: 'boss' }), [[1, 5], '3 do not apply (draft: 2, merged: 1)']);
+  assert.deepEqual(plan('pin'), [[1, 2, 3, 4], '1 does not apply (pinned: 1)']);
+  assert.deepEqual(nums(bulkPlan(rows, 'unpin', c).todo), [5]);
+  assert.deepEqual(nums(bulkPlan(rows, 'assign', c, ['x']).todo), [1, 2, 3, 4]);
+  assert.deepEqual(nums(bulkPlan(rows, 'unassign', c, ['x', 'y']).todo), [5]);
+  assert.equal(skipReason(row(1), 'close', { me: 'me', permissions: {} }), 'no permission');
+});
+
+test('selection: a click toggles, shift-click sets a range, the header selects all or none', () => {
+  const keys = ['a', 'b', 'c', 'd', 'e'];
+  const s = (set) => [...set].sort().join('');
+  let sel = clickSelect(new Set(), keys, 'b', null, false);
+  assert.equal(s(sel), 'b');
+  sel = clickSelect(sel, keys, 'd', 'b', true);
+  assert.equal(s(sel), 'bcd');
+  // A range takes the new state of the clicked row, also backwards.
+  assert.equal(s(clickSelect(sel, keys, 'c', 'e', true)), 'b');
+  // A shift-click with no anchor in the table toggles one row.
+  assert.equal(s(clickSelect(sel, keys, 'a', 'gone', true)), 'abcd');
+  assert.equal(s(selectAll(sel, keys)), 'abcde');
+  assert.equal(s(selectAll(new Set(keys), keys)), '');
+  assert.equal(s(selectAll(new Set(), [])), '');
 });
 
 test('sync button: step and fill while a sync runs, a thin line while the panel fill runs', () => {

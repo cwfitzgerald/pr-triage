@@ -14,7 +14,7 @@ function close() {
   if (pop.matches(':popover-open')) pop.hidePopover();
 }
 
-// Escape, or a press outside the box and the assignee buttons, closes the picker without a change.
+// Escape, or a press outside the box and the buttons that open it, closes the picker without a change.
 // After Escape the focus goes back to the button that opened the picker.
 document.addEventListener('keydown', (e) => {
   if (!open || e.key !== 'Escape') return;
@@ -23,14 +23,14 @@ document.addEventListener('keydown', (e) => {
   close();
   anchor.focus();
 });
-document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) && !e.target.closest('.assign-btn') && close());
+document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) && !e.target.closest('.assign-btn, [data-assign]') && close());
 
 /**
- * Opens the picker for the row, below the anchor or above it. A click on a person only marks the
- * change. A second call for the same PR (a click on its assignees), or Enter in the empty search field,
- * closes the picker and gives the marked changes to `ctx.setAssignees`.
+ * Opens the picker for the row, below the anchor or above it, with the `title`. A click on a person
+ * only marks the change. A second call for the same PR (a click on its assignees), or Enter in the
+ * empty search field, closes the picker and gives the marked changes to `ctx.setAssignees`.
  */
-export function openAssign(anchor, row, ctx) {
+export function openAssign(anchor, row, ctx, title = `Assignees of #${row.number}`) {
   if (open?.key === rowKey(row)) return void open.apply();
   // The people at the top of the list: the assignees, then each person that the user marked.
   const pinned = [...(row.assignees ?? [])];
@@ -72,7 +72,7 @@ export function openAssign(anchor, row, ctx) {
   }
 
   draw();
-  pop.replaceChildren(h('div', { class: 'apop-title' }, `Assignees of #${row.number}`), search, list);
+  pop.replaceChildren(h('div', { class: 'apop-title' }, title), search, list);
   if (!pop.matches(':popover-open')) pop.showPopover();
   open = { key: rowKey(row), apply, anchor };
   placeBox(pop, anchor, { width: WIDTH, need: 260 });

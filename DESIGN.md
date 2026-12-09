@@ -12,8 +12,9 @@ long, and give the maintainer a head start on each review.
   assignees of a PR (`assign.py`), and the review of the user (`review.py`): pending inline comments
   and replies, their delete, the submit or the discard of the review, the queue command comment
   after an approval, a comment on the PR, the reactions of the user, and the edit of a text of the
-  PR (the title, the description, a comment, a review or an inline comment). All other GitHub
-  access is read only.
+  PR (the title, the description, a comment, a review or an inline comment); and the state of a
+  PR (`review.py`): the close, with an optional comment first, and the change between draft and
+  ready for review. All other GitHub access is read only.
 - In the local checkout of a repository, the tool writes only refs under `refs/triage/*` and git
   objects. It does not change other refs, the index or the working tree.
 - The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
@@ -428,6 +429,15 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   - `react` `{subject, content, on}`: adds the reaction `content` (the GitHub name in upper case)
     of the user to `subject`, or removes it. `subject` is the node ID of the PR, or of a comment, a
     review or an inline comment of this PR; the server refuses another node.
+  - `close` `{body}`, `draft` `{}`, `ready` `{}`: closes the PR, converts it to a draft, or marks
+    it ready for review. The server reads the state of the PR first, and refuses a PR that is not
+    open on GitHub, a draft of a draft and a ready of a ready PR. A `body` that is not blank goes to
+    the PR as a comment before the close. If the close fails after that comment, the response has
+    `error` (`Commented, but not closed: ...`) and the row stays open. The write is done, so the UI
+    does not keep the message, and a retry does not comment again. After the write, the stored row has the new state: a close stores `state`
+    `closed` and `closed_at` (the time of the server), as sync stores a PR that closed; a draft
+    stores `is_draft` and no wait, as sync does; a ready stores `is_draft` only, and the wait
+    changes at the next sync.
 
   A write that is not done gives 422 with its text: a refusal by a check of the server, a GraphQL
   error, an HTTP 4xx answer, or a failed connection. A write with no answer from GitHub (a
@@ -475,7 +485,8 @@ null for a PR with none. An Assessment in a Row or in the history holds all subm
 A full-page table with no outer padding. The header row and the toolbar stay in place when the
 page scrolls. The table has a minimum width; on a narrow screen it scrolls to the right.
 
-- **Columns.** Pin, number, title, author, author type, LOC, test LOC, generated LOC, waiting on, wait (days),
+- **Columns.** A checkbox column, which the user cannot hide, sort or move (see "Selection"), then
+  pin, number, title, author, author type, LOC, test LOC, generated LOC, waiting on, wait (days),
   assignees, assigned, work left (the class), assessment depth, impact, review cost (the review effort), next action,
   areas, CI, merge, approvals, agent disclosure, stale, opened, updated, state, labels, repo, closed.
   Each column has a width; a filler column takes the free width, and a wider table scrolls to the
@@ -484,8 +495,9 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   four for `reviewed`, none with no assessment. Its color is the staleness, as in the stale column:
   the text color when fresh, orange when `code`, gray when `conversation`. The hover text names
   the depth, the model, the age and the staleness.
-- **Sticky columns.** Pin, number and title stay at the left when the table scrolls sideways, while
-  they lead the shown columns and the window is at least 900 px wide.
+- **Sticky columns.** The checkbox column, and pin, number and title while they lead the shown
+  columns, stay at the left when the table scrolls sideways, while the window is at least 900 px
+  wide.
 - **Compact forms.** Below a width that is set for each column, a chip column shows a short form
   (one or two letters for most) and a people column shows pictures only. Two people or more always show
   as pictures.
@@ -557,6 +569,11 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     text, the text stays and the focus goes back to it; an error after the box closed shows in the
     toolbar. A response with `error` is a write that is done: the box closes and the toolbar shows
     the error.
+  - **Close.** The header of an open PR has `Close`, weaker than the review buttons, if the user
+    can close the PR: the PR author, or a user with the triage permission or more. It opens a box
+    as the Approve box does, with an optional message, which goes to the PR as a comment before the
+    close, and `Close PR`. If the close fails after the comment, the box closes and the toolbar
+    shows the error.
   - **Review.** The header of an open PR has `Review`, with the count of pending comments, and
     `Approve`, which a PR of the user does not have. Both are disabled until the panel has a
     discussion and while a read after a write runs. Each opens a box inside the panel where the
@@ -591,6 +608,25 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   change, the row goes back to the assignees that the server has and the toolbar shows the error.
   Escape, or a click outside the box, closes it with no change; after Escape the focus goes back to
   the assignees button.
+- **Selection.** The checkbox of a row selects it, and a shift-click selects the range from the
+  last row that the user toggled; the rows of the range take the new state of the clicked row. The
+  checkbox in the header selects all rows that the table shows, or clears the selection if all are
+  selected. Escape clears the selection, unless the focus is in the side panel. The selection holds
+  over a render and a sync; a row that the table does not show (a filter, a collapsed group) leaves
+  it. Selected rows have a pale yellow background.
+- **Bulk bar.** While rows are selected, a bar floats over the bottom of the table: the count,
+  `Clear`, and the actions Assign, Unassign, Draft, Ready, Close, Pin and Unpin. Assign opens the
+  assignee picker with nobody marked, and adds the marked people to each selected PR. Unassign
+  opens it with the assignees of the selected PRs marked, and removes the people that the user
+  unmarks. The picker lists the people of the repository of the first selected row. Draft and Ready open a box that confirms, and Close opens the box of the panel. Each box
+  names the count of PRs that it changes. A row that an action does not apply to (Draft on a
+  draft, Close without the permission, Pin on a pinned row) is skipped before any write; the
+  button title and the box count the skipped rows by reason, and a button that applies to no row is
+  disabled. An action sends the writes of single PRs, one after the other, with no retry, and
+  shows its progress (`Closing 3/7`) and `Stop`, which stops before the next write. At the end the
+  toolbar counts the result, the rows that failed stay selected, and the bar lists them with the
+  error of each; the other rows that the action tried leave the selection. A close counts as failed
+  if the row is still open after it.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.

@@ -2,7 +2,7 @@
 
 import {
   COLUMNS, COL, LABELS, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
-  filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed,
+  filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed, clickSelect, selectAll,
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
@@ -10,6 +10,7 @@ import { h, postJson } from './dom.js';
 import { openPanel, escapePanel, panelKey, updatePanel } from './panel.js';
 import { openAssign } from './assign.js';
 import { renderSync, wireSync, syncCardOpen } from './sync.js';
+import { renderBulk } from './bulk.js';
 
 const $ = (id) => document.getElementById(id);
 const table = $('table');
@@ -33,6 +34,12 @@ const app = {
   collapsed: new Set(),
   /** Keys of the rows that pass the current filters. */
   shown: new Set(),
+  /** Keys of the rows that the table shows, in order: the shown rows outside collapsed groups. */
+  visible: [],
+  /** Keys of the selected rows. Each is in `visible`. */
+  selected: new Set(),
+  /** The key of the last row whose checkbox the user clicked, the start of a shift-click range. */
+  anchor: null,
   /** Loaded assessment history by row key: `{assessments}` or `{error}`. */
   history: new Map(),
   /**
@@ -210,9 +217,12 @@ function stickyCols() {
   return ids.slice(0, n < 0 ? ids.length : n);
 }
 
+/** The width of the checkbox column, the first column. It always sticks. */
+const SELECT_WIDTH = 24;
+
 /** Sets the left offset of each sticky column from the current column widths. */
 function placeSticky() {
-  let left = 0;
+  let left = SELECT_WIDTH;
   for (const id of stickyCols()) {
     table.style.setProperty(`--left-${id}`, `${left}px`);
     left += parseFloat(colgroup.querySelector(`col[data-col="${id}"]`).style.width);
@@ -235,21 +245,47 @@ function render() {
   renderHead();
   renderBody(rows, c);
   renderToolbar(rows.length);
+  const visible = new Set(app.visible);
+  setSelection(new Set([...app.selected].filter((k) => visible.has(k))));
+}
+
+/** Sets the selected rows and shows them on the rows, the header checkbox and the bulk bar. */
+function setSelection(selected) {
+  app.selected = selected;
+  for (const tr of tbody.querySelectorAll('tr.row')) {
+    const on = selected.has(tr.dataset.key);
+    tr.classList.toggle('selected', on);
+    tr.querySelector('input.sel').checked = on;
+  }
+  const all = thead.querySelector('input.sel');
+  all.checked = selected.size > 0 && selected.size === app.visible.length;
+  all.indeterminate = selected.size > 0 && !all.checked;
+  renderBulk(app.visible.filter((k) => selected.has(k)).map((k) => app.byKey.get(k)), {
+    ...ctx(),
+    rowOf: (key) => app.byKey.get(key),
+    clear: () => setSelection(new Set()),
+    // After a bulk action, the rows that it tried leave the selection, and the failed rows that the table shows are selected.
+    finish: (tried, failed) => setSelection(new Set([...[...app.selected].filter((k) => !tried.has(k)), ...app.visible.filter((k) => failed.has(k))])),
+  });
 }
 
 /** The classes of a cell of a sticky column; the last sticky column has an edge. */
 const stickClass = (sticky, id) => (!sticky.includes(id) ? '' : id === sticky.at(-1) ? ' stick stick-last' : ' stick');
+/** The classes of a cell of the checkbox column, which has the edge if no other column sticks. */
+const selectClass = (sticky) => (sticky.length ? ' stick' : ' stick stick-last');
 
 function renderHead() {
   const { sort, filters } = app.state;
   const ids = visibleCols();
   // The table is as wide as its columns; a wider table scrolls to the right. In a wider window the
   // filler column takes the free width, so the rows reach the right edge.
-  colgroup.replaceChildren(...ids.map((id) => h('col', { 'data-col': id, style: `width:${colWidth(id)}px` })), h('col'));
-  table.style.width = `${ids.reduce((sum, id) => sum + colWidth(id), 0)}px`;
+  colgroup.replaceChildren(h('col', { style: `width:${SELECT_WIDTH}px` }),
+    ...ids.map((id) => h('col', { 'data-col': id, style: `width:${colWidth(id)}px` })), h('col'));
+  table.style.width = `${ids.reduce((sum, id) => sum + colWidth(id), SELECT_WIDTH)}px`;
   placeSticky();
   const sticky = stickyCols();
-  thead.replaceChildren(h('tr', null, ids.map((id) => {
+  thead.replaceChildren(h('tr', null, h('th', { class: `col-select${selectClass(sticky)}` },
+    h('input', { type: 'checkbox', class: 'sel', title: 'Select all shown PRs, or none', 'aria-label': 'Select all shown PRs' })), ids.map((id) => {
     const i = sort.findIndex((k) => k.col === id);
     const mark = i < 0 ? '' : (sort[i].dir < 0 ? '▼' : '▲') + (sort.length > 1 ? i + 1 : '');
     return h('th', {
@@ -264,8 +300,10 @@ function renderHead() {
 
 function renderBody(rows, c) {
   const cols = visibleCols().map((id) => COL[id]);
-  const span = cols.length + 1;
+  const span = cols.length + 2;
   const sticky = stickyCols();
+  const selTd = `col-select${selectClass(sticky)}`;
+  app.visible = [];
   const tdClass = Object.fromEntries(cols.map((col) => [col.id,
     `col-${col.id}${col.llm ? ' llm' : ''}${colWidth(col.id) < col.compactBelow ? ' compact' : ''}${stickClass(sticky, col.id)}`]));
   const out = [];
@@ -283,10 +321,11 @@ function renderBody(rows, c) {
     for (const [i, r] of g.rows.entries()) {
       const key = rowKey(r);
       const open = app.expanded.has(key);
+      app.visible.push(key);
       out.push(h('tr', {
         class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}${key === panelKey() ? ' paneled' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
         'aria-expanded': String(open),
-      }, cols.map((col) => h('td', { class: tdClass[col.id] }, col.id === 'title' ? CELLS.title(r, c) : h('span', { class: 'cell' }, CELLS[col.id](r, c)))), h('td', { class: 'filler' })));
+      }, h('td', { class: selTd }, h('input', { type: 'checkbox', class: 'sel', 'aria-label': `Select #${r.number}` })), cols.map((col) => h('td', { class: tdClass[col.id] }, col.id === 'title' ? CELLS.title(r, c) : h('span', { class: 'cell' }, CELLS[col.id](r, c)))), h('td', { class: 'filler' })));
       if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: span }, detailFor(r))));
     }
   }
@@ -520,6 +559,7 @@ const toggleBoxes = new Map();
 let resizing = false;
 
 function onHeaderClick(e) {
+  if (e.target.closest('th.col-select')) return setSelection(selectAll(app.selected, app.visible));
   const th = e.target.closest('th[data-col]');
   if (!th || resizing || e.target.closest('.resizer')) return;
   const id = th.dataset.col;
@@ -635,6 +675,14 @@ function wireColumnResize() {
 }
 
 function onBodyClick(e) {
+  // A click in the checkbox cell toggles the row; a shift-click sets the range from the last toggled row.
+  const sel = e.target.closest('td.col-select');
+  if (sel) {
+    const key = sel.parentElement.dataset.key;
+    setSelection(clickSelect(app.selected, app.visible, key, app.anchor, e.shiftKey));
+    app.anchor = key;
+    return;
+  }
   if (e.target.closest('a, button, input, select, textarea, label, summary, tr.detail')) return;
   const g = e.target.closest('tr.group');
   if (g) {
@@ -718,10 +766,13 @@ function wireToolbar() {
     localStorage.setItem('pr-triage.theme', theme.value);
   });
   // The expanded area and the empty-list message are as wide as the visible part of the table, so they can center in it.
+  // The bulk bar centers in it too.
   const scroll = $('scroll');
-  new ResizeObserver(() => scroll.style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
+  new ResizeObserver(() => $('work').style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
   $('clear-all').addEventListener('click', () => setState({ search: '', filters: {} }));
   tbody.addEventListener('click', onBodyClick);
+  // A shift-click on a checkbox selects rows, not text.
+  tbody.addEventListener('mousedown', (e) => e.shiftKey && e.target.closest('td.col-select') && e.preventDefault());
   // The next-action card opens to the left when it does not fit to the right.
   tbody.addEventListener('mouseover', (e) => {
     const td = e.target.closest?.('td.col-next');
@@ -754,8 +805,12 @@ function wireToolbar() {
         clearTimeout(searchTimer);
         setState({ search: '' });
         e.target.blur();
-      } else if (typing) e.target.blur();
-      else escapePanel();
+      } else if (typing && !e.target.matches('input.sel')) e.target.blur();
+      else if (app.selected.size && !e.target.closest?.('#panel')) {
+        // The focus leaves the bulk bar before the bar hides.
+        if ($('bulk').contains(e.target)) thead.querySelector('input.sel').focus();
+        setSelection(new Set());
+      } else escapePanel();
     }
   });
 }

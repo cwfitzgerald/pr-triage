@@ -1,8 +1,8 @@
 // The review of the user in the side panel: the drafts and the text editors of the review writes,
-// and the Review and Approve boxes of the panel header.
+// and the Close, Review and Approve boxes of the panel header.
 
 import { h, placeBox, postJson } from './dom.js';
-import { plural, liveDrafts, myApproval } from './model.js';
+import { plural, liveDrafts, myApproval, skipReason } from './model.js';
 
 const DRAFTS_KEY = 'pr-triage.drafts';
 
@@ -145,7 +145,7 @@ const pendingLine = (ref) => h('p', { class: 'muted' }, ref?.comments ? `The rev
 
 /** The line about the drafts of the PR that are not sent, or null. */
 function draftsLine(rv) {
-  const n = rv.drafts('').filter(([k, d]) => k !== 'review' && k !== 'approve' && d.text).length;
+  const n = rv.drafts('').filter(([k, d]) => !['review', 'approve', 'close'].includes(k) && d.text).length;
   return n > 0 && h('p', { class: 'muted' }, n === 1 ? '1 draft is not sent and is not part of this review.' : `${n} drafts are not sent and are not part of this review.`);
 }
 
@@ -254,15 +254,19 @@ pop.addEventListener('toggle', (e) => {
   pop.anchor = null;
 });
 
-/** Shows the nodes in a box below the anchor or above it, inside the panel, and focuses the first field. */
-function openBox(anchor, ...nodes) {
+/**
+ * Shows the nodes in a box below the anchor or above it, inside the panel or the table that holds
+ * the anchor, and focuses the first field.
+ */
+export function openBox(anchor, ...nodes) {
   const box = h('fieldset', { class: 'box' }, ...nodes);
   pop.replaceChildren(box);
   if (!pop.matches(':popover-open')) pop.showPopover();
   pop.anchor?.setAttribute('aria-expanded', 'false');
   pop.anchor = anchor;
   anchor.setAttribute('aria-expanded', 'true');
-  placeBox(pop, anchor, { width: 420, align: 'right', need: 300, within: document.getElementById('panel').getBoundingClientRect() });
+  const within = (anchor.closest('#panel') ?? document.getElementById('scroll')).getBoundingClientRect();
+  placeBox(pop, anchor, { width: 420, align: 'right', need: 300, within });
   (pop.querySelector('textarea:not(:disabled)') ?? pop.querySelector('button:not(:disabled)'))?.focus();
   return box;
 }
@@ -323,6 +327,17 @@ function reviewBox(anchor, rv) {
     pendingLine(ref), draftsLine(rv), choice, ed);
 }
 
+/**
+ * The box that closes PRs, with an optional message. `send(body)` makes the writes. `rv` keeps the
+ * message as a draft; `lines` show above it.
+ */
+export function closeBox(anchor, rv, { title, label, lines = [], send }) {
+  const ed = editor(rv, 'close', {
+    label, placeholder: 'Message (optional)', rows: 3, empty: true, close: () => closeWith(ed, anchor), send,
+  });
+  ed.box = openBox(anchor, h('div', { class: 'apop-title' }, title), ...lines, ed);
+}
+
 /** Asks the user to confirm the discard of the pending review `ref`. */
 const discard = (ref) => confirm(`Delete your pending review with ${plural(ref.comments, 'comment')}? This cannot be undone.`);
 
@@ -378,8 +393,9 @@ function approveBox(anchor, rv) {
 }
 
 /**
- * The Review and Approve buttons of the panel header. `rv.refresh()` shows a new state of the
- * row and of the discussion on them. A closed PR has neither, and a PR of the user has no Approve.
+ * The Close, Review and Approve buttons of the panel header. `rv.refresh()` shows a new state of
+ * the row and of the discussion on them. A closed PR has none, a PR of the user has no Approve,
+ * and Close needs the permission to close.
  */
 export function reviewButtons(rv) {
   // The press that closes the box of a button must not open it again.
@@ -395,6 +411,10 @@ export function reviewButtons(rv) {
     },
   }, ...children);
   const count = h('span', { class: 'rcount' });
+  const close = opener((b) => closeBox(b, rv, {
+    title: `Close #${rv.row.number}`, label: 'Close PR', send: (body) => rv.post('close', { body }),
+    lines: [h('p', { class: 'muted' }, 'The message goes to the PR as a comment before the close.')],
+  }), { class: 'quiet', title: 'Close this PR' }, 'Close');
   const review = opener(reviewBox, null, 'Review', count);
   const approve = opener(approveBox);
   rv.refresh = () => {
@@ -406,6 +426,8 @@ export function reviewButtons(rv) {
     const command = ctx.queueCommand(row.repo);
     // The boxes need the pending review from a discussion read.
     const wait = rv.busy || !rv.data;
+    close.hidden = !!skipReason(row, 'close', ctx);
+    close.disabled = rv.busy;
     review.hidden = row.state !== 'open';
     review.disabled = wait;
     review.title = wait ? 'Reading the discussion.' : stale ? staleText(stale) : 'Submit your review';
@@ -421,5 +443,5 @@ export function reviewButtons(rv) {
       : !yes ? 'Approve this PR' : command ? 'You approved this commit. Queue it for merge.' : 'You approved this commit.';
   };
   rv.refresh();
-  return h('span', { class: 'panel-review' }, review, approve);
+  return h('span', { class: 'panel-review' }, close, review, approve);
 }

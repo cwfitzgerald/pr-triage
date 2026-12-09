@@ -47,11 +47,11 @@ export function placeBox(pop, anchor, { width, align = 'left', need = 240, withi
 }
 
 /**
- * Sends `body` as JSON in a POST and returns the JSON response. A failure throws an error with the
- * text of the server and the HTTP `status`.
+ * Sends `body` as JSON in a POST, or in another `method`, and returns the JSON response. A failure
+ * throws an error with the text of the server and the HTTP `status`.
  */
-export async function postJson(path, body) {
-  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export async function postJson(path, body, method = 'POST') {
+  const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const text = await res.text();
   let data = null;
   try {

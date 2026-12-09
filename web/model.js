@@ -175,6 +175,63 @@ export function assignOptions(assigned, perms, text, me) {
   return options;
 }
 
+/**
+ * Why a bulk action does not apply to the row, or null if it applies. The actions are `close`,
+ * `draft`, `ready`, `pin`, `unpin`, and `assign` and `unassign` of `logins`. The PR author can close,
+ * draft and ready a PR; other people need the triage permission to close it and write to draft or ready it.
+ */
+export function skipReason(row, action, ctx, logins = []) {
+  const has = (l) => (row.assignees ?? []).includes(l);
+  if (action === 'pin') return row.user?.pinned ? 'pinned' : null;
+  if (action === 'unpin') return row.user?.pinned ? null : 'not pinned';
+  if (action === 'assign') return logins.every(has) ? 'assigned' : null;
+  if (action === 'unassign') return logins.some(has) ? null : 'not assigned';
+  if (row.state !== 'open') return row.state;
+  if (action === 'draft' && row.is_draft) return 'draft';
+  if (action === 'ready' && !row.is_draft) return 'ready';
+  const tier = permTier(permOf(ctx, row.repo, ctx.me));
+  if (row.author === ctx.me || tier === 'write' || (action === 'close' && tier === 'triage')) return null;
+  return 'no permission';
+}
+
+/**
+ * The rows that a bulk action changes, and a text that counts the other rows by reason, such as
+ * `3 do not apply (draft: 2, merged: 1)`, or null.
+ */
+export function bulkPlan(rows, action, ctx, logins = []) {
+  const todo = [];
+  const skipped = new Map();
+  for (const r of rows) {
+    const why = skipReason(r, action, ctx, logins);
+    if (why) skipped.set(why, (skipped.get(why) ?? 0) + 1);
+    else todo.push(r);
+  }
+  const n = rows.length - todo.length;
+  const text = n ? `${n} ${n === 1 ? 'does' : 'do'} not apply (${[...skipped].map(([why, k]) => `${why}: ${k}`).join(', ')})` : null;
+  return { todo, text };
+}
+
+/**
+ * The selection after a click on the checkbox of `key`. `keys` are the rows of the table in order.
+ * The click toggles the row; with `shift`, all rows from `anchor` to `key` take the new state of `key`.
+ */
+export function clickSelect(selected, keys, key, anchor, shift) {
+  const on = !selected.has(key);
+  const a = shift ? keys.indexOf(anchor) : -1;
+  const b = keys.indexOf(key);
+  const out = new Set(selected);
+  for (const k of a < 0 ? [key] : keys.slice(Math.min(a, b), Math.max(a, b) + 1)) {
+    if (on) out.add(k);
+    else out.delete(k);
+  }
+  return out;
+}
+
+/** The selection after a click on the header checkbox: all `keys`, or none if all are selected. */
+export function selectAll(selected, keys) {
+  return keys.length && keys.every((k) => selected.has(k)) ? new Set() : new Set(keys);
+}
+
 /** The author on one scale, lowest first: `bot`, `first_timer`, `first_pr`, `contributor`, `triage`, `write`. */
 export function authorType(row) {
   if (row.author_is_bot) return 'bot';
