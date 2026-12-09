@@ -241,7 +241,7 @@ td {
   line-height: 24px;
 }
 /* The panel buttons stay at the right edge of the cell, over the title when it shows in full. */
-td.col-title { position: relative; color: var(--fg); font-size: 13.5px; padding-right: 52px; }
+td.col-title { position: relative; color: var(--fg); font-size: 13.5px; padding-right: 74px; }
 td.col-title:hover { z-index: 1; }
 /* A long title is cut. On hover it shows in full, over the cells to its right. */
 .title-cell { display: inline-flex; gap: 5px; align-items: center; height: 24px; max-width: 100%; background: inherit; vertical-align: top; }
@@ -289,7 +289,7 @@ tr.row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 tr.stale-code > td.llm, tr.stale-conversation > td.llm { font-style: italic; }
 tr.stale-code > td.llm, tr.snoozed > td { color: var(--muted); }
 :is(tr.stale-code > td.llm, tr.snoozed > td) :is(.chip, .gh-label, .av) { filter: grayscale(0.8); }
-tr.snoozed .title a, tr.snoozed :is(.login, .you) { color: var(--muted); }
+tr.snoozed .title, tr.snoozed :is(.login, .you) { color: var(--muted); }
 
 tr.group > td {
   background: var(--bar);
@@ -650,6 +650,9 @@ button.danger { color: var(--red); }
 .ln.del { background: var(--del-ln); }
 .code.del::before { content: "−"; }
 :is(.ln, .code).none { background: var(--none); }
+/* The room of a thread button has the color of its line. */
+:is(.dl, .half):has(> .code.add) { background: var(--add); }
+:is(.dl, .half):has(> .code.del) { background: var(--del); }
 .dl.nonl { padding-left: 110px; color: var(--muted); font-style: italic; }
 /* The button that adds a review comment stands over the edge of the line number and the code. */
 .cadd {

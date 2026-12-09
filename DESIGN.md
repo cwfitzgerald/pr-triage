@@ -587,8 +587,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   Waiting on author, Unowned, Drafts, Mine, Needs assessment, Recently closed. Quick wins holds
   PRs of other authors with class `ready` or `mechanical` that wait on a maintainer, with a review
   effort below `large` and no code change after the assessment.
-- **Row.** The number and the title link to the PR on GitHub in a new tab. A click on the rest of
-  the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
+- **Row.** The number, and a GitHub icon at the right of the title cell, link to the PR on GitHub
+  in a new tab. A click on the title or on the rest of the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
   that have no column, the assessment history, and the user controls (note, overrides, snooze, pin,
   request deep pass).
 - **Sync.** A button starts a sync. While the sync runs, the button is a progress bar: it shows the
