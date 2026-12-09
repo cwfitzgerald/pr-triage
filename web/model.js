@@ -21,6 +21,7 @@ export const LABELS = {
   impact: { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' },
   effort: { small: 'Small', medium: 'Medium', large: 'Large' },
   stale: { new: 'new', code: 'code changed', conversation: 'new activity', fresh: 'fresh' },
+  depth: { reviewed: 'review', deep: 'deep pass', light: 'light pass', status: 'status pass' },
   ci: { red: 'red', pending: 'pending', green: 'green', none: 'none' },
   merge: { code: 'code conflict', conflict: 'conflict', trivial: 'trivial conflict', unknown: 'unknown', mergeable: 'mergeable' },
   decision: {
@@ -73,6 +74,21 @@ export function effWaiting(row) {
 export function classOverridden(row) {
   const o = row.user?.override_classification;
   return o != null && o !== row.assessment?.classification;
+}
+
+/** The number of bars, 0 to 4, of the assessment depth meter. */
+export function depthBars(row) {
+  return { status: 1, light: 2, deep: 3, reviewed: 4 }[row.assessment?.depth] ?? 0;
+}
+
+/** The hover text of the assessment depth meter. `ago` is the age of the assessment, such as `3h`. */
+export function depthText(row, ago) {
+  const a = row.assessment;
+  if (!a) return 'No assessment.';
+  const label = LABELS.depth[a.depth] ?? 'assessment';
+  const by = !a.model ? '' : a.model === 'other' ? ' by another model' : ` by ${a.model}`;
+  const why = { code: ' The code changed after it.', conversation: ' The conversation changed after it.' }[row.stale] ?? '';
+  return `${label[0].toUpperCase()}${label.slice(1)}${by}, ${ago} ago.${why}`;
 }
 
 /** True if the user override is set and the assessment does not agree with it. */
@@ -260,6 +276,7 @@ export const COLUMNS = [
   { id: 'assignees', label: 'Assignees', help: 'The people assigned on GitHub.', people: true, compactBelow: 90, key: (r) => r.assignees ?? [], width: 110 },
   { id: 'assigned', label: 'Assigned', help: 'If an assignee has write access.', key: assignedKey, vocab: 'assigned', order: enumOrder('assigned'), width: 116 },
   { id: 'class', label: 'Work left', help: 'The work left before the PR can land, by the assessment or your override.', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), compactBelow: 108, llm: true, width: 120 },
+  { id: 'depth', label: 'Assessment depth', head: 'D', help: 'Assessment depth: four bars for a review, three for a deep pass, two for a light pass, one for a status pass. Orange: the code changed after it. Gray: the conversation changed after it.', key: (r) => r.assessment?.depth ?? '', vocab: 'depth', order: enumOrder('depth'), width: 30 },
   { id: 'impact', label: 'Impact', help: 'How much the change matters. Critical is a serious fix.', compactBelow: 76, key: impactKey, vocab: 'impact', order: enumOrder('impact'), llm: true, width: 96 },
   { id: 'effort', label: 'Review cost', help: 'How much review the PR needs.', compactBelow: 76, key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true, width: 80 },
   { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true, width: 160 },
@@ -280,7 +297,7 @@ export const COLUMNS = [
 export const COL = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
 
 export const DEFAULT_COLS = [
-  'pin', 'number', 'title', 'author', 'loc', 'tloc', 'waiting', 'wait', 'assignees', 'class', 'impact',
+  'pin', 'number', 'title', 'author', 'loc', 'tloc', 'waiting', 'wait', 'assignees', 'class', 'depth', 'impact',
   'effort', 'next', 'area', 'ci', 'mergeable',
 ];
 

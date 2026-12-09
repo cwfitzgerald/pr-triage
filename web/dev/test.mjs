@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
-  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
+  authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, span, limitText,
 } from '../model.js';
 
@@ -73,6 +73,14 @@ test('layout: every column once, missing columns in their default slot, valid wi
   assert.deepEqual(l.widths, { title: 300 });
   // The layout is not part of the view state or the URL.
   assert.ok(!('order' in makeState()) && !('widths' in makeState()));
+});
+
+test('a stored layout from before a new column gets it after its predecessor, with the widths kept', () => {
+  const old = COLUMNS.map((c) => c.id).filter((c) => c !== 'depth').reverse();
+  const l = makeLayout({ order: old, widths: { class: 44 } });
+  assert.equal(l.order[l.order.indexOf('class') + 1], 'depth');
+  assert.deepEqual(l.order.filter((c) => c !== 'depth'), old);
+  assert.deepEqual(l.widths, { class: 44 });
 });
 
 test('column drop: insertion point, gaps next to the dragged column change nothing', () => {
@@ -186,6 +194,30 @@ test('serious fix shows as critical impact, ranked above high', () => {
   assert.deepEqual(groupRows(rows, 'impact', ctx).map((g) => g.key), ['critical', 'high', 'low', '']);
   const serious = builtinViews('me').find((v) => v.name === 'Serious fixes');
   assert.deepEqual(nums(filterSort(rows, serious.state, ctx)), [2]);
+});
+
+test('assessment depth: bars, hover text, sort, group and filter', () => {
+  const rows = [
+    row(1, { assessment: asm({ depth: 'light', model: 'sonnet' }), stale: 'conversation' }),
+    row(2),
+    row(3, { assessment: asm({ depth: 'reviewed', model: 'opus' }) }),
+    row(4, { assessment: asm({ depth: 'deep', model: 'opus' }), stale: 'code' }),
+    row(5, { assessment: asm({ depth: 'status', model: 'other' }) }),
+    row(6, { assessment: asm({ depth: 'deep' }) }),
+  ];
+  assert.deepEqual(rows.map(depthBars), [2, 0, 4, 3, 1, 3]);
+  assert.deepEqual(rows.map((r) => depthText(r, '3h')), [
+    'Light pass by sonnet, 3h ago. The conversation changed after it.',
+    'No assessment.',
+    'Review by opus, 3h ago.',
+    'Deep pass by opus, 3h ago. The code changed after it.',
+    'Status pass by another model, 3h ago.',
+    'Deep pass, 3h ago.',
+  ]);
+  const sorted = filterSort(rows, makeState({ sort: [{ col: 'depth', dir: 1 }] }), ctx);
+  assert.deepEqual(sorted.map((r) => depthBars(r)), [4, 3, 3, 2, 1, 0]);
+  assert.deepEqual(groupRows(rows, 'depth', ctx).map((g) => g.key), ['reviewed', 'deep', 'light', 'status', '']);
+  assert.deepEqual(nums(filterSort(rows, makeState({ filters: { depth: ['deep', ''] } }), ctx)).sort(), [2, 4, 6]);
 });
 
 test('short forms: a form for each value; one or two letters, distinct in a vocabulary, outside waiting, ci and merge', () => {

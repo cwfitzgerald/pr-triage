@@ -3,7 +3,7 @@
 import { h, extLink, age, stamp, avatar, safeUrl, markdown } from './dom.js';
 import {
   LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, mergeKey,
-  valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed, SHORT, impactKey,
+  valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed, SHORT, impactKey, depthBars, depthText,
 } from './model.js';
 
 const num = (n) => n ?? 0;
@@ -184,6 +184,14 @@ function nextCell(row) {
 
 const ageCell = (field) => (r, ctx) => h('span', { title: stamp(r[field]) }, age(r[field], ctx.now));
 
+/** The assessment depth as a meter of four bars. The color shows the staleness, as in the stale column. */
+function depthCell(r, ctx) {
+  const text = depthText(r, age(r.assessment?.assessed_at, ctx.now));
+  const n = depthBars(r);
+  return h('span', { class: `meter st-${r.stale}`, title: text, role: 'img', 'aria-label': text },
+    [1, 2, 3, 4].map((i) => h('i', { class: i <= n ? 'on' : null })));
+}
+
 const STALE_HELP = {
   new: 'No assessment yet.',
   code: 'The code changed after the assessment.',
@@ -220,6 +228,7 @@ export const CELLS = {
   assigned: (r, ctx) => chip('assigned', assignedKey(r, ctx), 'asg'),
   class: (r) => [chip('classification', effClass(r), 'cls', CLASS_HELP[effClass(r)]),
     classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)],
+  depth: depthCell,
   impact: (r) => chip('impact', impactKey(r), 'imp', r.assessment?.serious_fix ? SERIOUS_HELP : undefined),
   effort: (r) => chip('effort', r.assessment?.review_effort, 'eff'),
   next: (r) => nextCell(r),

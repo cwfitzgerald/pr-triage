@@ -391,10 +391,14 @@ A full-page table with no outer padding. The header row and the toolbar stay in 
 page scrolls. The table has a minimum width; on a narrow screen it scrolls to the right.
 
 - **Columns.** Pin, number, title, author, author type, LOC, test LOC, generated LOC, waiting on, wait (days),
-  assignees, assigned, work left (the class), impact, review cost (the review effort), next action,
+  assignees, assigned, work left (the class), assessment depth, impact, review cost (the review effort), next action,
   areas, CI, merge, approvals, agent disclosure, stale, opened, updated, state, labels, repo, closed.
   Each column has a width; a filler column takes the free width, and a wider table scrolls to the
   right. A dropdown shows and hides columns. Impact shows `Critical` for a PR with `serious_fix`.
+  Assessment depth is a meter of four bars: one for `status`, two for `light`, three for `deep`,
+  four for `reviewed`, none with no assessment. Its color is the staleness, as in the stale column:
+  the text color when fresh, orange when `code`, gray when `conversation`. The hover text names
+  the depth, the model, the age and the staleness.
 - **Sticky columns.** Pin, number and title stay at the left when the table scrolls sideways, while
   they lead the shown columns and the window is at least 900 px wide.
 - **Compact forms.** Below a width that is set for each column, a chip column shows a short form
@@ -433,7 +437,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   Filters for each discrete column. Toggles for drafts, bots, the PRs of the user, merge queue,
   snoozed and closed PRs; the last three are off by default.
 - **Views.** A named view holds sort, group, filters, search and visible columns. The column
-  layout (order and widths) is global and is not part of a view; the server stores it. The current state
+  layout (order and widths) is global and is not part of a view; the server stores it. A column that
+  the stored layout does not have goes after the column before it in the column list. The current state
   is also in the URL. Built-in views: All, Waiting on me, Quick wins, Serious fixes, Long waits,
   Waiting on author, Unowned, Drafts, Mine, Needs assessment, Recently closed. Quick wins holds
   PRs of other authors with class `ready` or `mechanical` that wait on a maintainer, with a review

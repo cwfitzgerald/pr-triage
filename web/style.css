@@ -394,6 +394,15 @@ tr.row .gh-label + .gh-label { margin-left: 4px; }
 .state-closed { --c: var(--red); }
 .state-queued { --c: var(--teal); }
 .chip.note { --c: var(--accent); }
+/* The assessment depth meter: filled bars count the depth, and the color is the staleness. */
+.meter { --c: var(--gray); display: inline-flex; align-items: flex-end; gap: 1px; height: 12px; margin-top: 6px; vertical-align: top; }
+.meter > i { width: 3px; border-radius: 1px; background: color-mix(in srgb, var(--c) 22%, transparent); }
+.meter > i:nth-child(1) { height: 3px; }
+.meter > i:nth-child(2) { height: 6px; }
+.meter > i:nth-child(3) { height: 9px; }
+.meter > i:nth-child(4) { height: 12px; }
+.meter > i.on { background: var(--c); }
+.meter.st-fresh { --c: var(--fg); }
 .st-code { --c: var(--stale-code); }
 .at-triage { --c: var(--teal); }
 .at-write { --c: var(--purple); }

@@ -85,7 +85,7 @@ function history(row, ctx) {
 }
 
 /** The depth of an assessment, as `review`, `deep pass`, `light pass` or `status pass`. */
-const depth = (a) => a.depth && (a.depth === 'reviewed' ? 'review' : `${a.depth} pass`);
+const depth = (a) => a.depth && (LABELS.depth[a.depth] ?? a.depth);
 
 /** The prompt that starts an adversarial review of a PR in a Claude Code session. */
 const reviewPrompt = (row, root) =>
