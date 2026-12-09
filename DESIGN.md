@@ -8,7 +8,8 @@ long, and give the maintainer a head start on each review.
 
 ## Non-goals
 
-- The tool does not write to GitHub. All GitHub access is read only.
+- The tool makes one write to GitHub: the change of the assignees of a PR, which the user starts in
+  the UI. All other GitHub access is read only.
 - In the local checkout of a repository, the tool writes only refs under `refs/triage/*` and git
   objects. It does not change other refs, the index or the working tree.
 - The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
@@ -308,8 +309,13 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   So the discussion is as old as the last sync, like the table, until the user reads it again.
   `triage serve` fills the store for the open PRs in the background at its start and after each
   sync. The first fill reads one discussion for each open PR, at a GraphQL cost of 1 each.
+- `POST /api/assignee/{slug}/{number}` with `{login, assigned}` → the new row. It assigns the user to
+  the PR on GitHub, or removes the user, and stores the assignees that GitHub returns. It gives 422
+  if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
+  user that it cannot assign to the PR).
 - `GET /api/file/{slug}/{number}?commit=&path=` → `{lines}`: each line of the file at the commit, as
-  a string or as tokens. A file that ends with a line end gives one more, empty line. The diff tab reads it to show lines that the diff hides.
+  a string or as tokens. A file that ends with a line end gives one more, empty line. The diff tab
+  reads it to show lines that the diff hides.
 
 ### Row
 
@@ -375,6 +381,10 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     have elements. An inline thread shows as a button with the picture of its first author at the
     right of its line, and opens as a box over the code. A thread on a line that the diff does not
     show, or that is outdated, has its button in the head of the file.
+- **Assignee picker.** The assignees in a table row and in the panel header are a button. It opens
+  a box with a text search. The box lists the assigned people, then the people with triage
+  permission or more, and then the typed text as a login, so that any user can be assigned. A click
+  on a person assigns or removes that person on GitHub at once; the box stays open.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.

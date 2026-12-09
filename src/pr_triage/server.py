@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import assess, db, diff, github, panel, sync
+from . import assess, assign, db, diff, github, panel, sync
 from .config import Config
 
 
@@ -55,6 +55,18 @@ def git_error(e: subprocess.CalledProcessError) -> str:
     """Return the error text of a failed git command."""
     stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr
     return (stderr or "").strip() or str(e)
+
+
+ASSIGNEE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["login", "assigned"],
+    "properties": {
+        # The form of a GitHub login.
+        "login": {"type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"},
+        "assigned": {"type": "boolean"},
+    },
+}
 
 
 class Syncer:
@@ -207,6 +219,28 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(404, "unknown PR")
         return row, config.repo(slug)
 
+    async def assignee(request: Request) -> JSONResponse:
+        """Assign one user to the PR on GitHub, or remove the user. Returns the new row."""
+        row, repo = known_pr(request)
+        body = await json_body(request)
+        if errs := assess.errors(ASSIGNEE_SCHEMA, body):
+            raise BadRequest(400, f"invalid body: {errs}")
+        try:
+            await run_in_threadpool(
+                assign.set_assignee,
+                client(),
+                conn,
+                repo.slug,
+                row["number"],
+                body["login"],
+                body["assigned"],
+            )
+        except assign.AssignError as e:
+            raise BadRequest(422, str(e)) from e
+        except Exception as e:
+            raise BadRequest(502, f"GitHub write failed: {type(e).__name__}: {e}") from e
+        return JSONResponse(db.row(conn, repo.slug, row["number"]))
+
     async def pr_panel(request: Request, kind: str) -> Response:
         """The diff or the discussion of a PR from the panel store. `?fresh=1` builds it again."""
         row, repo = known_pr(request)
@@ -250,6 +284,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         Route(f"/api/user-state/{pr}", user_state, methods=["PATCH"]),
         *(Route(f"/api/{k}/{pr}", functools.partial(pr_panel, kind=k)) for k in panel.KINDS),
         Route(f"/api/file/{pr}", pr_file),
+        Route(f"/api/assignee/{pr}", assignee, methods=["POST"]),
         Route("/api/sync", start_sync, methods=["POST"]),
         Route("/api/views", views),
         Route("/api/layout", layout, methods=["GET", "PUT"]),

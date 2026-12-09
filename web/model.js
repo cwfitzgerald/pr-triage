@@ -142,6 +142,23 @@ export function permOf(ctx, repo, login) {
   return ctx.permissions?.[repo]?.[login] ?? null;
 }
 
+/**
+ * The options of the assignee picker for the search text, as `{login, assigned, tier, other}`:
+ * the assigned people, then the people of `perms` with triage permission or more (`me` first), and
+ * then the text itself as a login (`other`) if no option has that login.
+ */
+export function assignOptions(assigned, perms, text, me) {
+  const typed = text.trim().replace(/^@/, '');
+  const q = typed.toLowerCase();
+  const known = Object.keys(perms).filter((l) => permTier(perms[l]) && !assigned.includes(l))
+    .sort((a, b) => (b === me) - (a === me) || a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  const all = [...assigned, ...known];
+  const options = all.filter((l) => l.toLowerCase().includes(q))
+    .map((login) => ({ login, assigned: assigned.includes(login), tier: permTier(perms[login]) }));
+  if (q && !all.some((l) => l.toLowerCase() === q)) options.push({ login: typed, assigned: false, tier: null, other: true });
+  return options;
+}
+
 /** The author on one scale, lowest first: `bot`, `first_timer`, `first_pr`, `contributor`, `triage`, `write`. */
 export function authorType(row) {
   if (row.author_is_bot) return 'bot';

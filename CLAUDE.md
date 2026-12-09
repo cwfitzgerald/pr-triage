@@ -12,7 +12,10 @@ skill (`.claude/skills/triage-update/`). Keep the three in step with it.
 
 ## Rules
 
-- GitHub access is read only, and GraphQL only. `triage sync` prints the query cost; keep it low.
+- GitHub access is GraphQL only, and read only with one exception: `assign.py` changes the
+  assignees of a PR when the user asks for it in the UI. Do not add another write without a request
+  from the user. Tests and checks must not run that write against GitHub. `triage sync` prints the
+  query cost; keep it low.
 - The checkout in `triage.toml` is a working repository of the user. `triage fetch`, the sync and
   the diff of the server write only `refs/triage/*` there, and the `pr-review` skill makes a jj
   workspace under `.worktrees/`. Do not write anything else to it.

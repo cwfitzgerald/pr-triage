@@ -67,6 +67,12 @@ export function people(list, ctx, repo, extra = () => ({})) {
     rest.length > 0 && h('span', { class: 'more-people', title: rest.join('\n') }, `+${rest.length}`));
 }
 
+/** The assignees as a button that opens the assignee picker. `none` shows for no assignee. */
+export function assigneesButton(row, ctx, none = '+') {
+  return h('button', { class: 'assign-btn', title: 'Change the assignees', onclick: (e) => ctx.assign(e.currentTarget, row) },
+    row.assignees?.length ? people(row.assignees, ctx, row.repo) : h('span', { class: 'muted' }, none));
+}
+
 /** The author, with a tag for bots and first-time authors. */
 function authorCell(row, ctx) {
   const t = authorType(row);
@@ -209,7 +215,7 @@ export const CELLS = {
   gloc: (r) => locCell(r, 'generated'),
   waiting: waitingCell,
   wait: waitCell,
-  assignees: (r, ctx) => people(r.assignees ?? [], ctx, r.repo),
+  assignees: assigneesButton,
   assigned: (r, ctx) => chip('assigned', assignedKey(r, ctx), 'asg'),
   class: (r) => [chip('classification', effClass(r), 'cls', CLASS_HELP[effClass(r)]),
     classOverridden(r) && overrideMark(LABELS.classification[r.assessment?.classification] ?? r.assessment?.classification)],

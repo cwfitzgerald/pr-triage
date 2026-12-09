@@ -7,7 +7,8 @@ import {
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
 import { h, age, stamp } from './dom.js';
-import { openPanel, closePanel, panelKey } from './panel.js';
+import { openPanel, closePanel, panelKey, updatePanel } from './panel.js';
+import { openAssign } from './assign.js';
 
 const $ = (id) => document.getElementById(id);
 const table = $('table');
@@ -48,6 +49,7 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
   openPanel: (row, tab) => openPanel(row, ctx(), tab),
+  assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignee,
 });
 
 // API.
@@ -82,6 +84,33 @@ async function loadViews() {
   app.views = ((await api('GET', 'api/views')).views ?? []).map((v) => ({ name: v.name, state: makeState(v.state) }));
 }
 
+/** Puts a new version of a row into the table and the side panel. */
+function replaceRow(next) {
+  const key = rowKey(next);
+  const i = app.rows.indexOf(app.byKey.get(key));
+  if (i >= 0) app.rows[i] = next;
+  app.byKey.set(key, next);
+  render();
+  updatePanel(next, ctx());
+}
+
+/** Assigns a login to the PR on GitHub, or removes it. Returns the new row; throws the error text of the server. */
+async function setAssignee(row, login, assigned) {
+  const res = await fetch(`api/assignee/${rowPath(row)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, assigned }),
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // An error from outside the route is plain text.
+  }
+  if (!res.ok || !data) throw new Error(data?.error ?? (text.slice(0, 200) || res.statusText));
+  replaceRow(data);
+  return data;
+}
+
 /**
  * Sends a change of the user state of a row. For a change from the expanded area (`fromDetail`),
  * the area shows "saved", and if the row leaves the list, a notice offers to undo the change.
@@ -92,10 +121,7 @@ async function patch(row, body, fromDetail = false) {
   const wasShown = app.shown.has(key);
   try {
     const next = await api('PATCH', `api/user-state/${rowPath(row)}`, body);
-    const i = app.rows.indexOf(app.byKey.get(key));
-    if (i >= 0) app.rows[i] = next;
-    app.byKey.set(key, next);
-    render();
+    replaceRow(next);
   } catch (e) {
     flash(e.message);
     return;

@@ -1,4 +1,4 @@
-"""Read-only GitHub GraphQL client."""
+"""GitHub GraphQL client. The one write of the tool is in `assign.py`."""
 
 import os
 import subprocess
@@ -36,7 +36,14 @@ class Client:
 
     def query(self, query: str, **variables) -> dict:
         """Run `query` and return its `data`. Adds `rateLimit { cost remaining }` to the query."""
-        body = {"query": query.replace("{", "{ rateLimit { cost remaining } ", 1)}
+        data = self.run(query.replace("{", "{ rateLimit { cost remaining } ", 1), **variables)
+        self.cost += data["rateLimit"]["cost"]
+        self.remaining = data["rateLimit"]["remaining"]
+        return data
+
+    def run(self, query: str, **variables) -> dict:
+        """Run a query or a mutation as it is and return its `data`."""
+        body = {"query": query}
         if variables:
             body["variables"] = variables
         for attempt in range(3):
@@ -50,7 +57,4 @@ class Client:
         errors = [e for e in out.get("errors", []) if e.get("type") != "NOT_FOUND"]
         if errors or not out.get("data"):
             raise RuntimeError(f"GraphQL errors: {out.get('errors')}")
-        data = out["data"]
-        self.cost += data["rateLimit"]["cost"]
-        self.remaining = data["rateLimit"]["remaining"]
-        return data
+        return out["data"]

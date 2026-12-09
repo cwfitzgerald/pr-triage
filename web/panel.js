@@ -2,7 +2,7 @@
 
 import { h, extLink } from './dom.js';
 import { rowKey } from './model.js';
-import { people } from './cells.js';
+import { assigneesButton } from './cells.js';
 import { renderDiff } from './diff.js';
 import { renderDiscussion } from './discussion.js';
 
@@ -59,8 +59,7 @@ export function openPanel(row, ctx, id) {
       h('div', { class: 'panel-title' }, extLink(row.url, h('span', { class: 'muted' }, `#${row.number} `), row.title)),
       h('div', { class: 'panel-bar' },
         h('span', { class: 'tabs', role: 'tablist' }, [...buttons.values()]),
-        h('span', { class: 'panel-assignees' }, h('span', { class: 'muted' }, 'Assigned'),
-          row.assignees?.length ? people(row.assignees, ctx, row.repo) : h('span', { class: 'muted' }, 'nobody')),
+        assignees(row, ctx),
         h('span', { class: 'spacer' }),
         extLink(row.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
         h('button', { title: 'Read the diff and the discussion again', onclick: () => load(true) }, '↻'),
@@ -70,6 +69,15 @@ export function openPanel(row, ctx, id) {
   panel.hidden = false;
   select(id);
   load(false);
+}
+
+const assignees = (row, ctx) => h('span', { class: 'panel-assignees' }, h('span', { class: 'muted' }, 'Assigned'), assigneesButton(row, ctx, 'nobody'));
+
+/** Shows a new version of the row in the panel header, if the panel is open for that PR. */
+export function updatePanel(row, ctx) {
+  if (panelKey() !== rowKey(row)) return;
+  current.row = row;
+  panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
 }
 
 function select(id) {

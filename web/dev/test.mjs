@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
-  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, fileTree, fileItems, expandGap, splitRows, isGap,
+  authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -343,6 +343,15 @@ test('diff items: gaps, expand and split rows', () => {
   assert.deepEqual(splitRows([['-', 1, null, 'x'], ['\\', null, null, 'n'], ['+', null, 1, 'y'], ['\\', null, null, 'n']]).map((r) => (r.l ? [r.l[3], r.r[3]] : r[3])), [['x', 'y'], 'n', 'n']);
   const rows = splitRows(items);
   assert.deepEqual(rows.slice(1, 5).map((r) => [r.l?.[3] ?? null, r.r?.[3] ?? null]), [['a', 'a'], ['b', 'B'], [null, 'C'], ['d', 'd']]);
+});
+
+test('assignee options: assigned first, then triage or more, then the typed login', () => {
+  const perms = { zed: 'write', amy: 'triage', me: 'admin', reader: 'read', old: 'write' };
+  const logins = (text) => assignOptions(['old', 'guest'], perms, text, 'me').map((o) => `${o.login}${o.assigned ? '*' : ''}${o.other ? '?' : ''}`);
+  assert.deepEqual(logins(''), ['old*', 'guest*', 'me', 'amy', 'zed']);
+  assert.deepEqual(logins('E'), ['guest*', 'me', 'zed', 'E?']);
+  assert.deepEqual(logins('@Amy'), ['amy']);
+  assert.deepEqual(logins('reader'), ['reader?']);
 });
 
 test('500 rows filter and sort quickly', () => {

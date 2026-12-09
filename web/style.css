@@ -696,3 +696,32 @@ details[open] > summary.dc-head::before { content: "▾"; }
 .with-events > .dc-event { display: block; }
 .tpop > .dc { margin: 0; border: none; border-radius: 0; overflow: visible; }
 .tpop > .dc + .dc { border-top: 1px solid var(--border); }
+
+/* The assignees are a button that opens the picker: a box with a search field and one row for each person. */
+.assign-btn { display: inline-flex; align-items: center; max-width: 100%; padding: 0; border: none; background: none; font: inherit; color: inherit; cursor: pointer; }
+.assign-btn:hover { box-shadow: 0 0 0 1px var(--accent); border-radius: var(--r-pill); }
+tr.row .assign-btn > .muted { opacity: 0; padding: 0 6px; }
+tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity: 1; }
+.apop {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.3);
+}
+.apop-title { margin-bottom: 6px; font-weight: 600; }
+.apop input { width: 100%; }
+.apop p { margin: 6px 2px 0; }
+.apop p:empty { display: none; }
+.apop-list { margin-top: 6px; }
+.apop-list[inert] { opacity: 0.5; }
+.aopt { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 4px; border: none; background: none; text-align: left; }
+/* Enter acts on the first row when the search field has text. */
+.aopt:hover, .apop input:focus:not(:placeholder-shown) + p + .apop-list > .aopt:first-child { background: var(--hover); }
+.aopt .login { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.acheck { flex: none; width: 14px; color: var(--accent); font-weight: 700; }
