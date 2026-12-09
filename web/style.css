@@ -240,7 +240,7 @@ td.col-number, td.col-loc, td.col-tloc, td.col-gloc, td.col-wait, td.col-opened,
 tr.row { cursor: pointer; }
 /* Sticky columns stay at the left when the table scrolls sideways. A narrow window has no room for them. */
 @media (min-width: 900px) {
-  .stick, td.col-title.stick { position: sticky; z-index: 2; }
+  .stick, td:is(.col-title, .col-assignees).stick { position: sticky; z-index: 2; }
   .stick.col-pin { left: var(--left-pin); }
   .stick.col-number { left: var(--left-number); }
   .stick.col-title { left: var(--left-title); }
@@ -699,7 +699,13 @@ details[open] > summary.dc-head::before { content: "▾"; }
 
 /* The assignees are a button that opens the picker: a box with a search field and one row for each person. */
 .assign-btn { display: inline-flex; align-items: center; max-width: 100%; padding: 0; border: none; background: none; font: inherit; color: inherit; cursor: pointer; }
-.assign-btn:hover { box-shadow: 0 0 0 1px var(--accent); border-radius: var(--r-pill); }
+.panel-assignees:hover { box-shadow: 0 0 0 1px var(--accent); border-radius: var(--r-pill); }
+td.col-assignees:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+/* In a row, the button takes clicks on the full cell, and the cell does not grow on hover. */
+td.col-assignees { position: relative; }
+tr.row .assign-btn { height: 24px; vertical-align: top; }
+tr.row .assign-btn::after { content: ""; position: absolute; inset: 0; }
+tr.row > td.col-assignees:hover > .cell:not(:empty) { display: inline; position: static; padding: 0; }
 tr.row .assign-btn > .muted { opacity: 0; padding: 0 6px; }
 tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity: 1; }
 .apop {
@@ -725,3 +731,4 @@ tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity:
 .aopt:hover, .apop input:focus:not(:placeholder-shown) + p + .apop-list > .aopt:first-child { background: var(--hover); }
 .aopt .login { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .acheck { flex: none; width: 14px; color: var(--accent); font-weight: 700; }
+.assign-btn.panel-assignees { padding: 1px 8px; }

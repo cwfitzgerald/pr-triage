@@ -71,7 +71,7 @@ export function openPanel(row, ctx, id) {
   load(false);
 }
 
-const assignees = (row, ctx) => h('span', { class: 'panel-assignees' }, h('span', { class: 'muted' }, 'Assigned'), assigneesButton(row, ctx, 'nobody'));
+const assignees = (row, ctx) => assigneesButton(row, ctx, 'nobody', 'Assigned');
 
 /** Shows a new version of the row in the panel header, if the panel is open for that PR. */
 export function updatePanel(row, ctx) {

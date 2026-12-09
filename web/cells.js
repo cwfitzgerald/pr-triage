@@ -67,9 +67,10 @@ export function people(list, ctx, repo, extra = () => ({})) {
     rest.length > 0 && h('span', { class: 'more-people', title: rest.join('\n') }, `+${rest.length}`));
 }
 
-/** The assignees as a button that opens the assignee picker. `none` shows for no assignee. */
-export function assigneesButton(row, ctx, none = '+') {
-  return h('button', { class: 'assign-btn', title: 'Change the assignees', onclick: (e) => ctx.assign(e.currentTarget, row) },
+/** The assignees as a button that opens the assignee picker. `none` shows for no assignee, and `label` before the people. */
+export function assigneesButton(row, ctx, none = '+', label = null) {
+  return h('button', { class: label ? 'assign-btn panel-assignees' : 'assign-btn', title: 'Change the assignees', onclick: (e) => ctx.assign(e.currentTarget, row) },
+    label && h('span', { class: 'muted' }, label),
     row.assignees?.length ? people(row.assignees, ctx, row.repo) : h('span', { class: 'muted' }, none));
 }
 

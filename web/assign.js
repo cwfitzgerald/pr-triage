@@ -42,7 +42,9 @@ export function openAssign(anchor, row, ctx) {
   function draw() {
     const options = assignOptions(row.assignees ?? [], ctx.permissions?.[row.repo] ?? {}, search.value, ctx.me);
     list.replaceChildren(...options.map((o) => h('button', { class: 'aopt', 'aria-pressed': String(o.assigned), onclick: () => toggle(o) },
-      h('span', { class: 'acheck' }, o.assigned && '✓'), avatar(o.login), h('span', { class: 'login' }, o.login),
+      h('span', { class: 'acheck' }, o.assigned && '✓'),
+      // A typed login changes at each key, so it gets no picture request.
+      o.other ? h('span', { class: 'av av-ph', 'aria-hidden': 'true' }, '@') : avatar(o.login), h('span', { class: 'login' }, o.login),
       h('span', { class: 'muted' }, o.other ? 'assign this login' : o.tier))));
     if (!options.length) list.append(h('p', { class: 'muted' }, 'Type a login to assign a person.'));
   }
