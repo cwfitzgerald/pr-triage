@@ -281,7 +281,8 @@ def commits(checkout_dir: Path, merge_base: str, head: str) -> list[dict]:
     A commit is `{sha, author, at, message}`, with the author name and date.
     """
     fmt = "--format=%H%x00%an%x00%aI%x00%B"
-    out = git(checkout_dir, "log", "-z", "--topo-order", "--reverse", fmt, f"{merge_base}..{head}")
+    args = ["-z", "--no-show-signature", "--topo-order", "--reverse", fmt, f"{merge_base}..{head}"]
+    out = git(checkout_dir, "log", *args)
     # Four fields for each commit, each ended by NUL.
     fields = out.split("\0")[:-1]
     return [

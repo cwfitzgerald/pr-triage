@@ -189,6 +189,8 @@ class ReviewClient:
             raise GraphQLError([{"message": "refused"}])
         if v.get("event") == "APPROVE":
             self.approved = v["head"]
+        if name == "closePullRequest":
+            return {name: {"pullRequest": {"closedAt": "2026-12-01T10:00:00Z"}}}
         return {name: {"pullRequestReview": {"id": "R", "authorAssociation": "MEMBER"}}}
 
 
@@ -357,8 +359,10 @@ def test_close_draft_and_ready_store_the_state(tmp_path, monkeypatch):
     assert out["error"] is None and out["row"]["is_draft"] is False
     fake.draft = False
     assert client.post(f"{URL}/draft", json={}).json()["row"]["is_draft"] is True
-    out = client.post(f"{URL}/close", json={"body": "bye"}).json()
-    assert out["error"] is None and out["row"]["state"] == "closed" and out["row"]["closed_at"]
+    out = client.post(f"{URL}/close?discussion=0", json={"body": "bye"}).json()
+    assert out["error"] is None and out["row"]["state"] == "closed"
+    # The close time comes from GitHub, and the caller asked for no discussion.
+    assert out["row"]["closed_at"] == "2026-12-01T10:00:00Z" and out["discussion"] is None
     assert fake.calls == [
         "markPullRequestReadyForReview",
         "convertPullRequestToDraft",

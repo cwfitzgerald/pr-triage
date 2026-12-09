@@ -108,7 +108,9 @@ mutation($pr: ID!, $body: String!) {
 PR_STATE = "query($pr: ID!) { node(id: $pr) { ... on PullRequest { state isDraft } } }"
 
 CLOSE = """
-mutation($pr: ID!) { closePullRequest(input: {pullRequestId: $pr}) { pullRequest { state } } }
+mutation($pr: ID!) {
+  closePullRequest(input: {pullRequestId: $pr}) { pullRequest { closedAt } }
+}
 """
 
 DRAFT = """
@@ -364,23 +366,30 @@ def check_state(client: Client, pr_id: str, action: str) -> None:
         raise ReviewError("The PR is ready for review on GitHub already. Sync to see it.")
 
 
-def close(client: Client, pr_id: str, body: str) -> str | None:
+def close(client: Client, pr_id: str, body: str) -> tuple[str | None, str | None]:
     """Close the PR. A `body` that is not blank goes to the PR first, as a comment.
 
-    Return the error of a close that fails after the comment, else None.
+    Return the close time that GitHub gives, and None. For a close that fails after the comment,
+    return None and the error.
     """
     check_state(client, pr_id, "close")
     if not body.strip():
-        write(client, CLOSE, pr=pr_id)
-        return None
-    write(client, COMMENT, pr=pr_id, body=body)
+        return closed_at(write(client, CLOSE, pr=pr_id)), None
     try:
-        write(client, CLOSE, pr=pr_id)
+        write(client, COMMENT, pr=pr_id, body=body)
     except WriteUnknown as e:
-        return f"Commented. The close is not known: {e}"
+        raise WriteUnknown(f"The PR is not closed, and the comment can be on GitHub. {e}") from e
+    try:
+        return closed_at(write(client, CLOSE, pr=pr_id)), None
+    except WriteUnknown as e:
+        return None, f"Commented. The close is not known: {e}"
     except ReviewError as e:
-        return f"Commented, but not closed: {e}"
-    return None
+        return None, f"Commented, but not closed: {e}"
+
+
+def closed_at(data: dict) -> str:
+    """Return the close time from the answer to `CLOSE`."""
+    return data["closePullRequest"]["pullRequest"]["closedAt"]
 
 
 def set_draft(client: Client, pr_id: str, draft: bool) -> None:
@@ -389,18 +398,21 @@ def set_draft(client: Client, pr_id: str, draft: bool) -> None:
     write(client, DRAFT if draft else READY, pr=pr_id)
 
 
-def store_state(conn: sqlite3.Connection, repo: str, number: int, action: str) -> None:
+def store_state(
+    conn: sqlite3.Connection, repo: str, number: int, action: str, closed: str | None = None
+) -> None:
     """Put the state that `action` (`close`, `draft`, `ready`) made into the stored row.
 
-    A close stores what sync stores for a PR that closed. A draft has no wait, as in sync. The
-    wait of a ready PR comes from its events, so it changes at the next sync.
+    A close stores what sync stores for a PR that closed, with `closed`, the close time from
+    GitHub. A draft has no wait, as in sync. The wait of a ready PR comes from its events, so it
+    changes at the next sync.
     """
     (text,) = conn.execute(
         "SELECT facts FROM prs WHERE repo = ? AND number = ?", (repo, number)
     ).fetchone()
     f = json.loads(text)
     if action == "close":
-        f |= {"state": "closed", "closed_at": db.now()}
+        f |= {"state": "closed", "closed_at": closed}
     elif action == "draft":
         f |= {"is_draft": True, "wait_since": None, "wait_rule": None, "mech_waiting": "none"}
     else:

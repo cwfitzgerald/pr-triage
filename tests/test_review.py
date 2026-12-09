@@ -86,7 +86,12 @@ class FakeClient:
         if name == "addPullRequestReview" and "event" not in v:
             self.pending = {"id": "R_new", "comments": 0, "commit": v["head"]}
             return {name: {"pullRequestReview": {"id": "R_new"}}}
+        if name == "closePullRequest":
+            return {name: {"pullRequest": {"closedAt": CLOSED_AT}}}
         return {name: {"pullRequestReview": {"id": "R", "authorAssociation": "MEMBER"}}}
+
+
+CLOSED_AT = "2026-12-01T10:00:00Z"
 
 
 def pending(commit=HEAD):
@@ -344,8 +349,8 @@ def test_verdict_goes_into_the_row(conn):
 
 def test_close_with_and_without_a_message():
     c = FakeClient()
-    assert review.close(c, "PR_1", " \n") is None
-    assert review.close(c, "PR_1", "Thanks, but no.") is None
+    assert review.close(c, "PR_1", " \n") == (CLOSED_AT, None)
+    assert review.close(c, "PR_1", "Thanks, but no.") == (CLOSED_AT, None)
     assert c.calls == [
         ("closePullRequest", {"pr": "PR_1"}),
         ("addComment", {"pr": "PR_1", "body": "Thanks, but no."}),
@@ -355,13 +360,21 @@ def test_close_with_and_without_a_message():
 
 def test_close_that_fails_after_the_comment_says_so():
     c = FakeClient(fail="closePullRequest")
-    assert review.close(c, "PR_1", "bye").startswith("Commented, but not closed: ")
+    assert review.close(c, "PR_1", "bye")[1].startswith("Commented, but not closed: ")
     c = FakeClient(lost="closePullRequest")
-    assert review.close(c, "PR_1", "bye").startswith("Commented. The close is not known: ")
+    closed, error = review.close(c, "PR_1", "bye")
+    assert closed is None and error.startswith("Commented. The close is not known: ")
     assert [name for name, _ in c.calls] == ["addComment", "closePullRequest"]
     # With no comment, the failure is the failure of the request.
     with pytest.raises(review.ReviewError, match="own pull request"):
         review.close(FakeClient(fail="closePullRequest"), "PR_1", "")
+
+
+def test_close_with_a_comment_that_has_no_answer_says_that_it_can_be_on_github():
+    c = FakeClient(lost="addComment")
+    with pytest.raises(review.WriteUnknown, match="not closed, and the comment can be on GitHub"):
+        review.close(c, "PR_1", "bye")
+    assert [name for name, _ in c.calls] == ["addComment"]
 
 
 @pytest.mark.parametrize(
@@ -399,10 +412,10 @@ def test_state_goes_into_the_row(conn):
     assert f["is_draft"] and f["mech_waiting"] == "none" and f["wait_since"] is None
     review.store_state(conn, "o/r", 5, "ready")
     assert not stored(conn)["is_draft"]
-    review.store_state(conn, "o/r", 5, "close")
+    review.store_state(conn, "o/r", 5, "close", CLOSED_AT)
     f = stored(conn)
     (state, closed_at) = conn.execute("SELECT state, closed_at FROM prs").fetchone()
-    assert f["state"] == state == "closed" and f["closed_at"] == closed_at is not None
+    assert f["state"] == state == "closed" and f["closed_at"] == closed_at == CLOSED_AT
 
 
 def test_queue_checks_the_head_and_adds_a_comment():

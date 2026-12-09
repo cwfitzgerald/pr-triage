@@ -455,8 +455,8 @@ def app(config: Config, warm: bool = False) -> Starlette:
     def write_review(pr_id: str, repo, action: str, body: dict) -> tuple[str | None, str | None]:
         """Make one review write on GitHub. Nothing here uses the database.
 
-        Return the author association of a submitted review, and the error of a failed queue
-        comment after an approval.
+        Return the author association of a submitted review or the close time of a close, and
+        the error of a failed queue comment after an approval or of a close after its comment.
         """
         c = client()
         if action == "thread":
@@ -477,7 +477,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         elif action == "comment":
             review.comment(c, pr_id, body["body"])
         elif action == "close":
-            return None, review.close(c, pr_id, body["body"])
+            return review.close(c, pr_id, body["body"])
         elif action in ("draft", "ready"):
             review.set_draft(c, pr_id, action == "draft")
         elif action == "react":
@@ -502,7 +502,10 @@ def app(config: Config, warm: bool = False) -> Starlette:
         return None, None
 
     async def review_write(request: Request) -> JSONResponse:
-        """Make one review write on GitHub. Returns `{row, discussion, error}` after it."""
+        """Make one review write on GitHub. Returns `{row, discussion, error}` after it.
+
+        With `?discussion=0`, the discussion is not read again and is null.
+        """
         row, repo = known_pr(request)
         number = row["number"]
         action = request.path_params["action"]
@@ -518,7 +521,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(400, "only an approval queues")
         pr_id = review.node_id(conn, repo.slug, number)
         try:
-            association, error = await run_in_threadpool(write_review, pr_id, repo, action, body)
+            done, error = await run_in_threadpool(write_review, pr_id, repo, action, body)
         except review.ReviewError as e:
             raise BadRequest(422, str(e)) from e
         except review.WriteUnknown as e:
@@ -532,9 +535,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         if action == "submit" and body["event"] != "COMMENT":
             try:
                 approved = body["event"] == "APPROVE"
-                review.store_verdict(
-                    conn, repo, number, config.me, approved, association, body["head"]
-                )
+                review.store_verdict(conn, repo, number, config.me, approved, done, body["head"])
             except Exception as e:
                 traceback.print_exc()
                 errors.append(f"Saved on GitHub, but the store of the verdict failed: {e}")
@@ -546,17 +547,18 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 errors.append(f"Saved on GitHub, but the store of the title failed: {e}")
         if action in ("close", "draft", "ready") and not error:
             try:
-                review.store_state(conn, repo.slug, number, action)
+                review.store_state(conn, repo.slug, number, action, done)
             except Exception as e:
                 traceback.print_exc()
                 errors.append(f"Saved on GitHub, but the store of the state failed: {e}")
         row = db.row(conn, repo.slug, number)
         data = None
         try:
-            found = await run_in_threadpool(
-                panel.response, "discussion", client(), conn, repo, row, True
-            )
-            data = found and json.loads(gzip.decompress(found))
+            if request.query_params.get("discussion") != "0":
+                found = await run_in_threadpool(
+                    panel.response, "discussion", client(), conn, repo, row, True
+                )
+                data = found and json.loads(gzip.decompress(found))
         except Exception as e:
             traceback.print_exc()
             errors.append(
