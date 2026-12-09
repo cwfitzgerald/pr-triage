@@ -154,13 +154,14 @@ class ReviewClient:
 
     `heads` are the heads that the state reads see, one for each read; the last one stays.
     `fail` names a mutation that GitHub refuses. `approved` is the commit of the approval of the
-    user; an approval sets it.
+    user; an approval sets it. `draft` is the draft state of the open PR.
     """
 
-    def __init__(self, heads=("a" * 40,), fail=None, approved=None):
+    def __init__(self, heads=("a" * 40,), fail=None, approved=None, draft=False):
         self.heads = list(heads)
         self.fail = fail
         self.approved = approved
+        self.draft = draft
         self.nodes = {}
         self.calls = []
 
@@ -179,6 +180,8 @@ class ReviewClient:
             }
         if query == server.review.NODE:
             return {"node": self.nodes.get(v["id"])}
+        if query == server.review.PR_STATE:
+            return {"node": {"state": "OPEN", "isDraft": self.draft}}
         name = query.split("{")[1].split("(")[0].strip()
         self.calls.append(name)
         if name == self.fail:
@@ -194,6 +197,7 @@ def review_app(tmp_path, monkeypatch, fake, queue_command=None):
     cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[repo])
     conn = db.connect(cfg.db_path)
     f = {"head_sha": "a" * 40, "approvals": [], "changes_requested": [], "updated_at": "t"}
+    f |= {"state": "open", "closed_at": None, "is_draft": fake.draft}
     conn.execute("INSERT INTO prs VALUES ('o/r', 1, 'id', 'open', NULL, ?)", (json.dumps(f),))
     conn.commit()
     monkeypatch.setattr(server.github, "token", lambda root: "t")
@@ -340,6 +344,38 @@ def test_queue_needs_an_approval_of_the_head(tmp_path, monkeypatch):
     # An approval of an older commit does not stop a new approval.
     out = client.post(f"{URL}/submit", json={**APPROVE, "queue": True}).json()
     assert out["error"] is None and fake.calls == ["addPullRequestReview", "addComment"]
+
+
+def test_close_draft_and_ready_store_the_state(tmp_path, monkeypatch):
+    fake = ReviewClient(draft=True)
+    client = review_app(tmp_path, monkeypatch, fake)
+    assert client.post(f"{URL}/draft", json={"x": 1}).status_code == 400
+    refused = client.post(f"{URL}/draft", json={})
+    assert refused.status_code == 422 and "a draft on GitHub already" in refused.json()["error"]
+    out = client.post(f"{URL}/ready", json={}).json()
+    assert out["error"] is None and out["row"]["is_draft"] is False
+    fake.draft = False
+    assert client.post(f"{URL}/draft", json={}).json()["row"]["is_draft"] is True
+    out = client.post(f"{URL}/close", json={"body": "bye"}).json()
+    assert out["error"] is None and out["row"]["state"] == "closed" and out["row"]["closed_at"]
+    assert fake.calls == [
+        "markPullRequestReadyForReview",
+        "convertPullRequestToDraft",
+        "addComment",
+        "closePullRequest",
+    ]
+
+
+def test_close_that_fails_after_the_comment(tmp_path, monkeypatch):
+    fake = ReviewClient(fail="closePullRequest")
+    client = review_app(tmp_path, monkeypatch, fake)
+    out = client.post(f"{URL}/close", json={"body": "bye"})
+    # The comment is on GitHub, so the request does not fail: a retry would comment again.
+    assert out.status_code == 200
+    assert out.json()["error"] == "Commented, but not closed: refused"
+    assert out.json()["row"]["state"] == "open"
+    refused = client.post(f"{URL}/close", json={"body": ""})
+    assert refused.status_code == 422 and refused.json()["error"] == "refused"
 
 
 def test_failed_read_before_a_write(tmp_path, monkeypatch):

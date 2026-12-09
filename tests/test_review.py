@@ -17,13 +17,24 @@ class FakeClient:
     `pending` is the pending review as `{id, comments, commit}`, or None. `approved` is the commit
     of the approval of the user, or None. `nodes` maps a node ID to its answer. `fail` names a
     mutation that GitHub refuses, `lost` one with no answer. `status` is the HTTP status of the
-    answer to each mutation.
+    answer to each mutation. `state` and `draft` are the state of the PR.
     """
 
     def __init__(
-        self, pending=None, head=HEAD, nodes=None, fail=None, lost=None, approved=None, status=200
+        self,
+        pending=None,
+        head=HEAD,
+        nodes=None,
+        fail=None,
+        lost=None,
+        approved=None,
+        status=200,
+        state="OPEN",
+        draft=False,
     ):
         self.head = head
+        self.state = state
+        self.draft = draft
         self.pending = pending
         self.approved = approved
         self.status = status
@@ -60,6 +71,8 @@ class FakeClient:
             }
         if query == review.NODE:
             return {"node": self.nodes.get(v["id"])}
+        if query == review.PR_STATE:
+            return {"node": {"state": self.state, "isDraft": self.draft}}
         name = query.split("{")[1].split("(")[0].strip()
         self.calls.append((name, v))
         if name == self.fail:
@@ -327,6 +340,69 @@ def test_verdict_goes_into_the_row(conn):
     review.store_verdict(conn, repo, 5, "me", True, "MEMBER", HEAD)
     assert stored(conn)["approvals"][-1] == {"login": "me", "counts": False, "commit": HEAD}
     assert repo.permissions == {}
+
+
+def test_close_with_and_without_a_message():
+    c = FakeClient()
+    assert review.close(c, "PR_1", " \n") is None
+    assert review.close(c, "PR_1", "Thanks, but no.") is None
+    assert c.calls == [
+        ("closePullRequest", {"pr": "PR_1"}),
+        ("addComment", {"pr": "PR_1", "body": "Thanks, but no."}),
+        ("closePullRequest", {"pr": "PR_1"}),
+    ]
+
+
+def test_close_that_fails_after_the_comment_says_so():
+    c = FakeClient(fail="closePullRequest")
+    assert review.close(c, "PR_1", "bye").startswith("Commented, but not closed: ")
+    c = FakeClient(lost="closePullRequest")
+    assert review.close(c, "PR_1", "bye").startswith("Commented. The close is not known: ")
+    assert [name for name, _ in c.calls] == ["addComment", "closePullRequest"]
+    # With no comment, the failure is the failure of the request.
+    with pytest.raises(review.ReviewError, match="own pull request"):
+        review.close(FakeClient(fail="closePullRequest"), "PR_1", "")
+
+
+@pytest.mark.parametrize(
+    ("state", "draft", "action", "text"),
+    [
+        ("CLOSED", False, "close", "closed on GitHub"),
+        ("MERGED", False, "draft", "merged on GitHub"),
+        ("OPEN", True, "draft", "a draft on GitHub already"),
+        ("OPEN", False, "ready", "ready for review on GitHub already"),
+    ],
+)
+def test_state_writes_that_make_no_sense_are_refused(state, draft, action, text):
+    c = FakeClient(state=state, draft=draft)
+    with pytest.raises(review.ReviewError, match=text):
+        if action == "close":
+            review.close(c, "PR_1", "a comment")
+        else:
+            review.set_draft(c, "PR_1", action == "draft")
+    assert c.calls == []
+
+
+def test_draft_and_ready():
+    review.set_draft(c := FakeClient(), "PR_1", True)
+    review.set_draft(c2 := FakeClient(draft=True), "PR_1", False)
+    assert c.calls == [("convertPullRequestToDraft", {"pr": "PR_1"})]
+    assert c2.calls == [("markPullRequestReadyForReview", {"pr": "PR_1"})]
+
+
+def test_state_goes_into_the_row(conn):
+    facts = {"state": "open", "closed_at": None, "is_draft": False, "mech_waiting": "maintainer"}
+    facts |= {"wait_since": "2026-01-01T00:00:00Z", "wait_rule": "opened"}
+    conn.execute("UPDATE prs SET facts = ?", (json.dumps(facts),))
+    review.store_state(conn, "o/r", 5, "draft")
+    f = stored(conn)
+    assert f["is_draft"] and f["mech_waiting"] == "none" and f["wait_since"] is None
+    review.store_state(conn, "o/r", 5, "ready")
+    assert not stored(conn)["is_draft"]
+    review.store_state(conn, "o/r", 5, "close")
+    f = stored(conn)
+    (state, closed_at) = conn.execute("SELECT state, closed_at FROM prs").fetchone()
+    assert f["state"] == state == "closed" and f["closed_at"] == closed_at is not None
 
 
 def test_queue_checks_the_head_and_adds_a_comment():

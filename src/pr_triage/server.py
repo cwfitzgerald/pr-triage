@@ -131,6 +131,9 @@ REVIEW_SCHEMAS = {
     ),
     "queue": _object(["head"], head=_HEAD),
     "comment": _object(["body"], body=_BODY),
+    "close": _object(["body"], body={"type": "string", "maxLength": 65536}),
+    "draft": _object([]),
+    "ready": _object([]),
     "react": _object(
         ["subject", "content", "on"],
         subject=_ID,
@@ -405,6 +408,10 @@ def app(config: Config, warm: bool = False) -> Starlette:
             review.queue(c, pr_id, body["head"], repo.queue_command)
         elif action == "comment":
             review.comment(c, pr_id, body["body"])
+        elif action == "close":
+            return None, review.close(c, pr_id, body["body"])
+        elif action in ("draft", "ready"):
+            review.set_draft(c, pr_id, action == "draft")
         elif action == "react":
             review.react(c, pr_id, body["subject"], body["content"], body["on"])
         else:
@@ -469,6 +476,12 @@ def app(config: Config, warm: bool = False) -> Starlette:
             except Exception as e:
                 traceback.print_exc()
                 errors.append(f"Saved on GitHub, but the store of the title failed: {e}")
+        if action in ("close", "draft", "ready") and not error:
+            try:
+                review.store_state(conn, repo.slug, number, action)
+            except Exception as e:
+                traceback.print_exc()
+                errors.append(f"Saved on GitHub, but the store of the state failed: {e}")
         row = db.row(conn, repo.slug, number)
         data = None
         try:

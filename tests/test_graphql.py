@@ -60,7 +60,7 @@ def documents(conn) -> dict[str, str]:
     docs = {
         f"review.{name}": getattr(review, name)
         for name in ("STATE", "NODE", "START", "THREAD", "REPLY", "DELETE", "SUBMIT")
-        + ("CREATE", "DISCARD", "COMMENT")
+        + ("CREATE", "DISCARD", "COMMENT", "PR_STATE", "CLOSE", "DRAFT", "READY")
     }
     for field in ("addReaction", "removeReaction"):
         docs[f"review.{field}"] = review.REACTION.format(field=field)

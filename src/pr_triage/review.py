@@ -1,4 +1,5 @@
-"""The writes of the user on a PR: the review, comments, reactions, edits and the queue command.
+"""The writes of the user on a PR: the review, comments, reactions, edits, the queue command, the
+close, and the change between draft and ready.
 
 The user starts each write in the UI. Nothing else calls this module. Each new comment goes into
 the pending review of the user, which this module makes first if there is none, so nothing is
@@ -100,6 +101,25 @@ mutation($review: ID!) { deletePullRequestReview(input: {pullRequestReviewId: $r
 COMMENT = """
 mutation($pr: ID!, $body: String!) {
   addComment(input: {subjectId: $pr, body: $body}) { commentEdge { node { id } } }
+}
+"""
+
+# The state of a PR, for the checks before a close, a draft or a ready.
+PR_STATE = "query($pr: ID!) { node(id: $pr) { ... on PullRequest { state isDraft } } }"
+
+CLOSE = """
+mutation($pr: ID!) { closePullRequest(input: {pullRequestId: $pr}) { pullRequest { state } } }
+"""
+
+DRAFT = """
+mutation($pr: ID!) {
+  convertPullRequestToDraft(input: {pullRequestId: $pr}) { pullRequest { isDraft } }
+}
+"""
+
+READY = """
+mutation($pr: ID!) {
+  markPullRequestReadyForReview(input: {pullRequestId: $pr}) { pullRequest { isDraft } }
 }
 """
 
@@ -329,6 +349,67 @@ def delete(client: Client, pr_id: str, comment_id: str) -> None:
 def comment(client: Client, pr_id: str, body: str) -> None:
     """Add a comment to the PR. GitHub publishes it at once."""
     write(client, COMMENT, pr=pr_id, body=body)
+
+
+def check_state(client: Client, pr_id: str, action: str) -> None:
+    """Refuse `action` (`close`, `draft`, `ready`) if the state of the PR on GitHub forbids it."""
+    pr = run(client, PR_STATE, pr=pr_id)["node"]
+    if pr is None:
+        raise ReviewError("GitHub has no such PR.")
+    if pr["state"] != "OPEN":
+        raise ReviewError(f"The PR is {pr['state'].lower()} on GitHub. Sync to see it.")
+    if action == "draft" and pr["isDraft"]:
+        raise ReviewError("The PR is a draft on GitHub already. Sync to see it.")
+    if action == "ready" and not pr["isDraft"]:
+        raise ReviewError("The PR is ready for review on GitHub already. Sync to see it.")
+
+
+def close(client: Client, pr_id: str, body: str) -> str | None:
+    """Close the PR. A `body` that is not blank goes to the PR first, as a comment.
+
+    Return the error of a close that fails after the comment, else None.
+    """
+    check_state(client, pr_id, "close")
+    if not body.strip():
+        write(client, CLOSE, pr=pr_id)
+        return None
+    write(client, COMMENT, pr=pr_id, body=body)
+    try:
+        write(client, CLOSE, pr=pr_id)
+    except WriteUnknown as e:
+        return f"Commented. The close is not known: {e}"
+    except ReviewError as e:
+        return f"Commented, but not closed: {e}"
+    return None
+
+
+def set_draft(client: Client, pr_id: str, draft: bool) -> None:
+    """Convert the PR to a draft, or mark it ready for review."""
+    check_state(client, pr_id, "draft" if draft else "ready")
+    write(client, DRAFT if draft else READY, pr=pr_id)
+
+
+def store_state(conn: sqlite3.Connection, repo: str, number: int, action: str) -> None:
+    """Put the state that `action` (`close`, `draft`, `ready`) made into the stored row.
+
+    A close stores what sync stores for a PR that closed. A draft has no wait, as in sync. The
+    wait of a ready PR comes from its events, so it changes at the next sync.
+    """
+    (text,) = conn.execute(
+        "SELECT facts FROM prs WHERE repo = ? AND number = ?", (repo, number)
+    ).fetchone()
+    f = json.loads(text)
+    if action == "close":
+        f |= {"state": "closed", "closed_at": db.now()}
+    elif action == "draft":
+        f |= {"is_draft": True, "wait_since": None, "wait_rule": None, "mech_waiting": "none"}
+    else:
+        f["is_draft"] = False
+    with conn:
+        conn.execute(
+            "UPDATE prs SET state = ?, closed_at = ?, facts = ? WHERE repo = ? AND number = ?",
+            (f["state"], f["closed_at"], json.dumps(f), repo, number),
+        )
 
 
 def react(client: Client, pr_id: str, subject: str, content: str, on: bool) -> None:

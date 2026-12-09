@@ -19,8 +19,9 @@ skill (`.claude/skills/triage-update/`). Keep the three in step with it.
 - GitHub access is GraphQL only; the one REST read is the rate limits. It is read only, with two
   exceptions that the user starts in the UI: `assign.py` changes the assignees of a PR, and
   `review.py` writes the review of the user (pending inline comments, the submitted review, and
-  the queue command as a comment), comments on the PR, reactions, and edits of the texts of the PR
-  (title, description, comments, reviews, inline comments). Do not add another write without a request from the user.
+  the queue command as a comment), comments on the PR, reactions, edits of the texts of the PR
+  (title, description, comments, reviews, inline comments), the close of a PR, and the change of a
+  PR between draft and ready for review. Do not add another write without a request from the user.
   Tests and checks must not run these writes against GitHub. `triage sync` prints the query cost;
   keep it low.
 - The checkout in `triage.toml` is a working repository of the user. `triage fetch`, the sync and
