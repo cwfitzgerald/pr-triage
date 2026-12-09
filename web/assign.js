@@ -20,8 +20,8 @@ document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) 
 
 /**
  * Opens the picker for the row, below the anchor or above it. A click on a person only marks the
- * change. A second call for the same PR (a click on its assignees) makes the changes on GitHub
- * with `ctx.setAssignee` and closes the picker.
+ * change. A second call for the same PR (a click on its assignees) closes the picker and gives the
+ * marked changes to `ctx.setAssignees`.
  */
 export function openAssign(anchor, row, ctx) {
   if (open?.key === rowKey(row)) return void open.apply();
@@ -29,8 +29,6 @@ export function openAssign(anchor, row, ctx) {
   const pinned = [...(row.assignees ?? [])];
   const want = new Set(pinned);
   const list = h('div', { class: 'apop-list' });
-  const status = h('p', { class: 'bad' });
-  const pending = h('p', { class: 'muted' });
   const search = h('input', {
     type: 'search', placeholder: 'Find a person or type a login', 'aria-label': 'Find a person',
     oninput: draw,
@@ -58,27 +56,15 @@ export function openAssign(anchor, row, ctx) {
       h('span', { class: 'login' }, o.login),
       h('span', { class: 'muted' }, o.other ? 'assign this login' : o.tier))));
     if (!options.length) list.append(h('p', { class: 'muted' }, 'Type a login to assign a person.'));
-    const marks = changes().map(([l, on]) => `${on ? '+' : '−'}${l}`).join(' ');
-    pending.textContent = `${marks || 'No change'}. Click the assignees again to ${marks ? 'apply' : 'close'}; Esc cancels.`;
   }
 
-  /** Makes each marked change on GitHub. An error stops the work and stays in the open picker. */
-  async function apply() {
-    if (list.inert) return;
-    list.inert = true;
-    status.textContent = '';
-    try {
-      for (const [login, on] of changes()) row = await ctx.setAssignee(row, login, on);
-      close();
-    } catch (e) {
-      status.textContent = e.message;
-      list.inert = false;
-      draw();
-    }
+  function apply() {
+    close();
+    if (changes().length) ctx.setAssignees(row, changes());
   }
 
   draw();
-  pop.replaceChildren(h('div', { class: 'apop-title' }, `Assignees of #${row.number}`), pending, search, status, list);
+  pop.replaceChildren(h('div', { class: 'apop-title' }, `Assignees of #${row.number}`), search, list);
   if (!pop.matches(':popover-open')) pop.showPopover();
   open = { key: rowKey(row), apply };
   const a = anchor.getBoundingClientRect();

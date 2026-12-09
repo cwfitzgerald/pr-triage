@@ -49,7 +49,7 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
   openPanel: (row, tab) => openPanel(row, ctx(), tab),
-  assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignee,
+  assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees,
 });
 
 // API.
@@ -95,7 +95,7 @@ function replaceRow(next) {
 }
 
 /** Assigns a login to the PR on GitHub, or removes it. Returns the new row; throws the error text of the server. */
-async function setAssignee(row, login, assigned) {
+async function postAssignee(row, login, assigned) {
   const res = await fetch(`api/assignee/${rowPath(row)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, assigned }),
   });
@@ -107,8 +107,25 @@ async function setAssignee(row, login, assigned) {
     // An error from outside the route is plain text.
   }
   if (!res.ok || !data) throw new Error(data?.error ?? (text.slice(0, 200) || res.statusText));
-  replaceRow(data);
   return data;
+}
+
+/**
+ * Makes each `[login, assigned]` change on GitHub. The row shows the result at once. If a change
+ * fails, the row goes back to the assignees that the server has, and the toolbar shows the error.
+ */
+async function setAssignees(row, changes) {
+  const key = rowKey(row);
+  const show = (assignees) => replaceRow({ ...app.byKey.get(key), assignees });
+  let known = row.assignees ?? [];
+  show(changes.reduce((list, [login, on]) => (on ? [...list, login] : list.filter((l) => l !== login)), known));
+  try {
+    for (const [login, on] of changes) known = (await postAssignee(row, login, on)).assignees;
+  } catch (e) {
+    console.error(e);
+    flash(`A change of the assignees of #${row.number} failed: ${e.message}`);
+  }
+  show(known);
 }
 
 /**
