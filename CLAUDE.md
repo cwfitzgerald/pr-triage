@@ -10,6 +10,10 @@ skill (`.claude/skills/triage-update/`). Keep the three in step with it.
 - Lint: `uv run ruff check`.
 - Format: `uv run ruff format`. CI-style check: `uv run ruff format --check`.
 
+## Version control
+
+- Push each commit to `trunk` on `origin` when it is done. Do not ask first.
+
 ## Rules
 
 - GitHub access is GraphQL only, and read only with one exception: `assign.py` changes the
