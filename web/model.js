@@ -283,12 +283,14 @@ function fraction(p) {
 
 /**
  * The state of the sync button: `busy` while a sync runs, the `label`, `fill` (the done part of the
- * current step, or null if not known), and `warm` (the done part of the panel fill, or null if no fill runs).
+ * current step of the GitHub reads, or null if not known), and `line` (the done part of the git
+ * steps or of the panel fill, or null if neither runs). The table has the new facts during both.
  */
 export function syncButton(meta) {
   const busy = (meta?.repos ?? []).some((r) => r.syncing);
-  if (busy) return { busy, label: meta.sync?.step ?? 'Syncing', fill: fraction(meta.sync), warm: null };
-  return { busy, label: 'Sync', fill: null, warm: meta?.warm ? (fraction(meta.warm) ?? 0) : null };
+  if (busy && meta.sync?.phase !== 'git') return { busy, label: meta.sync?.step ?? 'Syncing', fill: fraction(meta.sync), line: null };
+  const p = busy ? meta.sync : meta?.warm;
+  return { busy, label: 'Sync', fill: null, line: p ? (fraction(p) ?? 0) : null };
 }
 
 /** A duration such as `42s`, `23m` or `2h 5m`, in the style of the ages. */

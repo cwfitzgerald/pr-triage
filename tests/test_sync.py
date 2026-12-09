@@ -6,7 +6,7 @@ import re
 import pytest
 from conftest import commit, node
 
-from pr_triage import db, sync
+from pr_triage import db, facts, sync
 from pr_triage.config import Config
 
 FILE = {"path": "src/a.rs", "additions": 1, "deletions": 0}
@@ -30,10 +30,13 @@ class Fake:
 
     cost, remaining = 0, None
 
-    def __init__(self, pages, follow, states):
+    def __init__(self, pages, follow, states, full=None, rollups=None):
         self.pages = pages  # `after` cursor -> page of open PRs
         self.follow = follow  # (node ID, connection, cursor) -> page
         self.states = states  # node ID -> node of `state closedAt`
+        self.full = full or {}  # node ID -> full node, for a read by node ID
+        self.rollups = rollups or {}  # node ID -> `commits` of the check rollup
+        self.read = []  # the node IDs of each full read by node ID
 
     def query(self, query, **v):
         if "collaborators" in query:
@@ -41,6 +44,11 @@ class Fake:
         if "pullRequests(states: OPEN" in query:
             total = sum(len(p["nodes"]) for p in self.pages.values())
             return {"repository": {"pullRequests": self.pages[v["after"]] | {"totalCount": total}}}
+        if "nodes(ids:" in query and "timelineItems" in query:
+            self.read.append(v["ids"])
+            return {"nodes": [self.full.get(i) for i in v["ids"]]}
+        if "nodes(ids:" in query and "statusCheckRollup" in query:
+            return {"nodes": [{"id": i, "commits": self.rollups[i]} for i in v["ids"]]}
         if "nodes(ids:" in query:
             return {"nodes": [self.states.get(i) for i in v["ids"]]}
         aliases = re.findall(r'(a\d+_(\w+)): node\(id: "(\w+)"\).*?after: "(\w+)"([^)]*)\)', query)
@@ -143,3 +151,124 @@ def test_delete_old_prunes_diff_ids(repo, conn):
     sync.delete_old(conn, repo, 30)
     rows = conn.execute("SELECT repo, head_sha FROM diff_ids ORDER BY repo, head_sha")
     assert [tuple(r) for r in rows] == [("o/r", "h0"), ("o/r", "h1"), ("x/y", "gone")]
+
+
+def store_pr(conn, n, f):
+    conn.execute(
+        "INSERT INTO prs VALUES ('o/r', ?, ?, 'open', NULL, ?)",
+        (n["number"], n["id"], json.dumps(f)),
+    )
+
+
+def test_quick_sync(repo, conn, tmp_path):
+    cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[repo])
+    same, moved = pr(1), pr(2)
+    for n in (same, moved):
+        store_pr(conn, n, facts.build(repo, n) | {"title": "stored"})
+    conn.execute("INSERT INTO prs VALUES ('o/r', 9, 'PR_9', 'open', NULL, '{}')")
+    closed_at = db.now()
+    rollup = {
+        "state": "FAILURE",
+        "contexts": {"checkRunCountsByState": [], "statusContextCountsByState": []},
+    }
+    light_moved = moved | {"updatedAt": "2026-02-01T00:00:00Z"}
+    fake = Fake(
+        pages={
+            None: page([same | {"mergeable": "CONFLICTING"}, light_moved, pr(3), pr(4, "mergify")])
+        },
+        follow={},
+        states={"PR_9": {"id": "PR_9", "state": "CLOSED", "closedAt": closed_at}},
+        full={"PR_2": light_moved | {"title": "moved"}, "PR_3": pr(3)},
+        rollups={"PR_1": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}},
+    )
+    out = sync.sync_repo(fake, conn, cfg, repo, quick=True)
+    assert (out["open"], out["read"], out["closed"], out["permissions"]) == (3, 2, 1, None)
+    assert fake.read == [["PR_2", "PR_3"]]
+    rows = stored(conn)
+    # The light facts change; the others stay.
+    assert rows[1][2]["title"] == "stored"
+    assert rows[1][2]["mergeable"] == "conflicting"
+    assert rows[1][2]["ci"] == {"state": "red", "failed": 0}
+    assert rows[2][2]["title"] == "moved"
+    assert rows[3][2]["title"] == "t"
+    assert rows[9][:2] == ("closed", closed_at)
+
+
+def test_changed(repo):
+    n = pr(1, timeline=page([]))
+    f = facts.build(repo, n)
+    assert not sync.changed(f, n)
+    assert sync.changed(None, n)
+    assert sync.changed(f | {"state": "closed"}, n)
+    for k, v in [("updatedAt", "x"), ("headRefOid", "b" * 40), ("baseRefName", "x")]:
+        assert sync.changed(f, n | {k: v})
+    assert sync.changed(f, n | {"reviewDecision": "APPROVED"})
+    assert sync.changed(f, n | {"authorAssociation": "MEMBER"})
+    # Only a full read tells a first timer from a first-time contributor.
+    first = f | {"author_association": "first_timer"}
+    assert not sync.changed(first, n | {"authorAssociation": "FIRST_TIME_CONTRIBUTOR"})
+    assert sync.changed(first, n)
+
+
+def test_head_before_holds_the_staleness(repo, conn, tmp_path, monkeypatch):
+    repo.checkout = tmp_path
+    old, new = pr(1), pr(1) | {"headRefOid": "b" * 40}
+    store_pr(conn, old, facts.build(repo, old))
+    conn.execute(
+        "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
+        "VALUES ('o/r', 1, '2026-01-05T00:00:00Z', ?, '{}')",
+        ("a" * 40,),
+    )
+    conn.execute("INSERT INTO diff_ids VALUES ('o/r', ?, 'same')", ("a" * 40,))
+    with conn:
+        sync.store(conn, repo, [new], [], {1: json.loads(stored_facts(conn))})
+    row = db.row(conn, "o/r", 1)
+    assert row["head_sha"] == "b" * 40 and row["stale"] == "fresh" and "head_before" not in row
+    # The git steps find the same diff id for the new head, and drop the head before.
+    monkeypatch.setattr(sync, "diff_id_todo", lambda *a: ([("base", "b" * 40)], {}))
+    monkeypatch.setattr(sync, "find_conflicts", lambda *a: ({}, [], None))
+    monkeypatch.setattr(sync, "find_diff_ids", lambda *a: [("o/r", "b" * 40, "same")])
+    sync.sync_git(conn, repo, [new])
+    assert "head_before" not in json.loads(stored_facts(conn))
+    assert db.row(conn, "o/r", 1)["stale"] == "fresh"
+    # A head with another diff id is changed code.
+    conn.execute("UPDATE diff_ids SET diff_id = 'other' WHERE head_sha = ?", ("b" * 40,))
+    assert db.row(conn, "o/r", 1)["stale"] == "code"
+
+
+def stored_facts(conn):
+    return conn.execute("SELECT facts FROM prs WHERE number = 1").fetchone()[0]
+
+
+def test_sync_git_keeps_a_newer_head(repo, conn, monkeypatch):
+    n = pr(1)
+    store_pr(conn, n, facts.build(repo, n) | {"head_sha": "c" * 40, "head_before": "x"})
+    monkeypatch.setattr(sync, "find_conflicts", lambda *a: ({1: ["a.rs"]}, [], None))
+    sync.sync_git(conn, repo, [n])
+    f = json.loads(stored_facts(conn))
+    assert "conflict_files" not in f and f["head_before"] == "x"
+
+
+def test_refresh_pr(repo, conn):
+    n = pr(1)
+    store_pr(conn, n, facts.build(repo, n) | {"title": "old"})
+    fake = Fake({}, {}, {}, full={"PR_1": n | {"title": "new"}})
+    assert sync.refresh_pr(fake, conn, repo, 1) is None
+    assert stored(conn)[1][2]["title"] == "new"
+    # A merged PR keeps its facts, with the new state, and no head before.
+    conn.execute("UPDATE prs SET facts = json_set(facts, '$.head_before', 'x')")
+    fake.full["PR_1"] = n | {
+        "title": "merged",
+        "state": "MERGED",
+        "closedAt": "2026-03-01T00:00:00Z",
+    }
+    sync.refresh_pr(fake, conn, repo, 1)
+    state, closed_at, f = stored(conn)[1]
+    assert (state, closed_at, f["state"], f["title"]) == (
+        "merged",
+        "2026-03-01T00:00:00Z",
+        "merged",
+        "new",
+    )
+    assert "head_before" not in f
+    assert fake.read == [["PR_1"], ["PR_1"]]

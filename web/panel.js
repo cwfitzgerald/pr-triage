@@ -91,7 +91,7 @@ export function openPanel(row, ctx, id) {
       h('div', { class: 'panel-top' },
         title, titleEdit,
         extLink(row.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
-        h('button', { title: 'Read the diff and the discussion again', onclick: () => load(true) }, '↻'),
+        h('button', { title: 'Read the facts, the diff and the discussion again', onclick: () => reload(mine, ctx) }, '↻'),
         h('button', { title: 'Close (Esc)', onclick: closePanel }, '✕')),
       h('div', { class: 'panel-bar' },
         h('span', { class: 'tabs', role: 'tablist' }, [...buttons.values()]),
@@ -104,7 +104,17 @@ export function openPanel(row, ctx, id) {
   select(id);
   titleEdit.restore();
   load(false);
+  ctx.refresh(row, true);
 }
+
+/** Refreshes the PR of `mine`, then reads both tabs again, unless the new row read them already. */
+async function reload(mine, ctx) {
+  const before = mine.row;
+  const next = await ctx.refresh(before);
+  if (current === mine && !(next && moved(before, next))) load(true);
+}
+
+const moved = (a, b) => a.head_sha !== b.head_sha || a.updated_at !== b.updated_at;
 
 /** Shows the number and the title of the row in the header element `el`. */
 function showTitle(el, row) {
@@ -114,13 +124,18 @@ function showTitle(el, row) {
 
 const assignees = (row, ctx) => assigneesButton(row, ctx, 'nobody', 'Assigned');
 
-/** Shows a new version of the row in the panel header, if the panel is open for that PR. */
+/**
+ * Shows a new version of the row in the panel header, if the panel is open for that PR. A new head
+ * or a new `updated_at` reads both tabs again.
+ */
 export function updatePanel(row, ctx) {
   if (panelKey() !== rowKey(row)) return;
+  const reread = moved(current.row, row);
   current.row = current.rv.row = row;
   showTitle(current.title, row);
   panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
   current.rv.refresh();
+  if (reread) load(false);
 }
 
 /** A body of the tab `id` with the nodes. */

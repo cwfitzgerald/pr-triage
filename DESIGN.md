@@ -34,7 +34,8 @@ long, and give the maintainer a head start on each review.
 
 Three sources write to the database, and each owns its tables:
 
-- **Sync** owns `prs`, `conflicts` and `diff_ids`. It replaces the facts of a PR at each sync.
+- **Sync** owns `prs`, `conflicts` and `diff_ids`. It replaces the facts of a PR at each sync, and
+  at each refresh of the PR.
 - **The skill** owns `assessments`, through `triage submit` only. Each submit adds a row; history is kept.
 - **The user** owns `user_state` and `views`, through the UI.
 
@@ -73,6 +74,34 @@ more for the PRs where it is unknown. PRs that are in the database as open but a
 result are read by node ID in one query and marked merged or closed. Closed PRs are deleted, with
 their assessments and user state, `closed_retention_days` after they close. `triage sync` prints
 the GraphQL cost.
+
+A sync has two phases. First it reads GitHub and writes the facts of each PR. Then it runs the git
+steps in the checkout ("Conflicts" and "Diff ids") and writes their results. Until the git steps
+end, a PR whose head or base changed has no known conflicted files, and its staleness uses the
+previous head (see "Diff ids").
+
+A **full sync** reads all fields of each open PR, as above, and the permissions. A **quick sync**
+reads the light fields of each open PR, 100 to a page: the head, the base, `mergeable`,
+`updatedAt`, `reviewDecision` and the author association. It reads the check rollup of each PR
+by node ID, 50 to a query, up to 4 queries at a time, because GitHub is slow to give it in a page.
+It reads all fields only of the PRs that are new, or whose `updatedAt`, head, base branch,
+`reviewDecision` or author association differs from the stored facts. For the other PRs it changes
+only `mergeable` and `ci`; their other facts change only with `updatedAt`. It reads closed PRs as a
+full sync does. The quick sync does not keep these facts right; a full sync does:
+
+- the permissions of the collaborators, and the facts that come from them (`author_permission`,
+  `author_is_maintainer`, `counts` of an approval, the reviewer test of the wait rules);
+- `first_timer`: GitHub does not change the association when the author opens a pull request in
+  another repository;
+- the name and the color of a label that the repository renames or changes;
+- the facts that come from `triage.toml` (such as `areas`, `loc`, bots and the queue label) after
+  a change of the config, and the facts that a new version of the tool adds or changes.
+
+A **refresh** reads one PR again: one query by node ID with the fields of the full read, plus the
+follow-up pages, the second read of `mergeable` and the count of PRs of a first-time contributor,
+if it needs them. It uses the stored permissions. It stores the facts as a sync does (a PR that
+is not open gets its state and close time, as in the step for closed PRs), and then runs the git
+steps for the PR. A refresh runs only while no sync runs; a sync waits for the refreshes that run.
 
 GitHub reads use GraphQL, with one exception: the server reads the rate limits of REST and GraphQL
 with the REST request `GET /rate_limit`, which costs nothing. It keeps the result, and reads again
@@ -187,7 +216,10 @@ An empty diff, or two commits with no merge base, gives the empty id. The empty 
 other id, also not another empty id.
 
 After the conflict step, sync computes the id of the head of each open PR and of the head of its
-current assessment, if the table `diff_ids` does not have it. The one `git fetch` of the conflict
+current assessment, if the table `diff_ids` does not have it. Between the two phases of a sync, a
+PR whose new head has no id keeps the head before it in its facts (`head_before`, not in the
+Row), and the staleness uses that head, so that the stale value does not change twice.
+The one `git fetch` of the conflict
 step also fetches each PR whose head or base commit the checkout lacks. GitHub has only the
 current head of a PR, so an assessment head that the checkout lacks gets no id. Sync deletes the ids
 of heads that no PR and no assessment names. A commit that the checkout lacks gives no id, and the
@@ -306,7 +338,7 @@ keeps both, so the UI can show that the LLM disagrees with an override.
 | Command | Function |
 | --- | --- |
 | `triage serve [--port N]` | Start the server and print the URL. |
-| `triage sync [SLUG]` | Sync one repository or all. |
+| `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
 | `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, areas, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
 | `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, current assessment, and `read_at`, the time of the read. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/base-<branch>`, in one `git fetch` that writes no other ref. Prints the diff command for each PR. |
@@ -319,15 +351,18 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 `localhost` get 400. A POST, PATCH or PUT body with a Content-Type other than `application/json` gets
 415; invalid JSON gets 400. API errors have the body `{error}`.
 
-- `GET /api/meta` → `{me, root, repos: [Repo], sync, warm, rate_limits}`.
+- `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits}`.
   - A `Repo` is `{slug, last_sync_at, syncing, last_error, last_run, permissions, queue_command}`.
-    `last_error` is the error of the last sync, or null. `last_run` is `{seconds, cost}` of the
-    last sync since the server started (`cost` is the GraphQL cost), or null. `permissions` is
+    `last_error` is the error of the last sync, or null. `last_run` is `{seconds, cost, full}` of
+    the last sync since the server started (`cost` is the GraphQL cost, `full` is false for a quick
+    sync), or null. `permissions` is
     `{login: level}` for the collaborators of the repository. `queue_command` is the config value,
     or null.
-  - `sync` is the current step of the sync, `{repo, step, done, total, started_at}`, or null.
-    `step` is a short text for the user. `done` and `total` count the items of the step, or are
-    null if the step has no count. `started_at` is the start of the sync.
+  - `sync` is the current step of the sync, `{repo, full, phase, step, done, total, started_at}`,
+    or null. `phase` is `github` or `git` (see "GitHub facts"). `step` is a short text for the
+    user. `done` and `total` count the items of the step, or are null if the step has no count.
+    `started_at` is the start of the sync.
+  - `rows_version` changes each time a sync writes rows. The client reads the rows again then.
   - `warm` is the progress of the panel fill, `{done, total}` in PRs, or null if no fill runs.
     `total` is null until the fill knows it.
   - `rate_limits` is `{core, graphql}`, each `{limit, remaining, used, reset}` (`reset` in epoch
@@ -336,8 +371,12 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 - `GET /api/history/{slug}/{number}` → `{assessments: [Assessment]}`, newest first.
 - `PATCH /api/user-state/{slug}/{number}` with the changed fields of the user state → the new `Row`.
   Null clears an override or `snoozed_until`. `snoozed_until` is `YYYY-MM-DD`.
-- `POST /api/sync` with `{slug?}` → starts a sync in the background; without `slug`, of all
-  repositories. One sync runs at a time; a second request gets 409. `GET /api/meta` reports progress.
+- `POST /api/sync` with `{slug?, full?}` → starts a sync in the background; without `slug`, of all
+  repositories. It is a quick sync, or a full sync with `full: true`. One sync runs at a time; a
+  second request gets 409. `GET /api/meta` reports progress.
+- `POST /api/refresh/{slug}/{number}` with `{}` → `{row, error}`: refreshes the PR (see "GitHub
+  facts"). `row` is the new `Row`; `error` is the error of the git fetch, or null. It gets 409
+  while a sync runs, and 502 if the refresh fails.
 - `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server.
 - `GET /api/layout` → `{layout}`, the global column layout, or null; `PUT /api/layout` with
   `{layout}` → `{layout}`. `layout` is an object that is opaque to the server.
@@ -517,13 +556,18 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Hover.** A cut cell or header shows in full on hover, over the cells to its right. The next
   action shows as a wrapped card.
 - **Side panel.** Two buttons at the right of the title cell open a panel at the right for that PR,
-  at the discussion or at the diff. The table keeps the rest of the width and still scrolls to its
+  at the discussion or at the diff. A third button refreshes the facts of the PR; it turns while
+  the refresh runs, and the toolbar shows an error. The panel refreshes its PR when it opens, but
+  not again within a minute of the last refresh of the PR; a refusal during a sync shows nothing.
+  A row with a new head or `updated_at`, from a refresh or a sync, reads both tabs again.
+  The table keeps the rest of the width and still scrolls to its
   last column. The panel edge drags to change the width. Escape closes the top layer: an open box,
   then the panel. The panel reads both tabs when it opens; the tabs of the PR before stay in view,
   inert, until the new ones are ready, and their boxes close. The header has two lines that do not
   wrap down to the smallest panel width: the title (cut with an ellipsis), a button that edits the
   title if the discussion has `body` (the editor shows in place of the title, and Enter saves), a
-  link to GitHub, a button that reads both tabs again and the close button; then the tabs, the assignees (a narrow
+  link to GitHub, a button that refreshes the PR and reads both tabs again, and the close button;
+  then the tabs, the assignees (a narrow
   panel drops their label and cuts them) and the review buttons. Only the newest discussion shows: a
   read or a write that started before the one that shows is dropped. A new discussion keeps the open
   cards, an open editor and the place of the reader in the discussion tab.
@@ -674,14 +718,16 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   in a new tab. A click on the title or on the rest of the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
   that have no column, the assessment history, and the user controls (note, overrides, snooze, pin,
   request deep pass).
-- **Sync.** A button starts a sync. While the sync runs, the button is a progress bar: it shows the
-  step, and a fill for the done part of the step, or a moving fill if the step has no count. A click
-  during a sync does nothing. While the panel fill runs, a thin line at the bottom of the button
-  shows its progress. Next to the button are the age of the oldest last sync and the repositories
-  whose last sync failed. Hover or keyboard focus on the button shows a card with the last sync of
-  each repository (time, duration, GraphQL cost; after a failure, the error of the last run and
-  the time of the last good sync), the current step, the panel fill and the rate limits. The card
-  updates while it is open. The poll skips a tick while a read runs, and stops when no sync or
-  fill runs and the card is closed, also after a failed read.
+- **Sync.** A split button: `Sync` starts a quick sync, and `Full` a full sync. While the GitHub
+  reads run, `Sync` is a progress bar: it shows the step, and a fill for the done part of the step,
+  or a moving fill if the step has no count. The table then shows the new facts. While the git steps
+  and then the panel fill run, the button shows `Sync` with a thin line at its bottom for their
+  progress. A click during a sync does nothing. Next to the button are the age of the oldest last
+  sync and the repositories whose last sync failed. Hover or keyboard focus on the button shows a
+  card with the last sync of each repository (time, quick or full, duration, GraphQL cost; after a
+  failure, the error of the last run and the time of the last good sync), the current step and
+  phase, the panel fill and the rate limits. The card updates while it is open. The poll skips a
+  tick while a read runs, and stops when no sync or fill runs and the card is closed, also after a
+  failed read.
 
 Text from GitHub and from the LLM is untrusted. The frontend escapes it, and sanitizes rendered markdown.

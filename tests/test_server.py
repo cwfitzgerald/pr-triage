@@ -21,6 +21,8 @@ def client(tmp_path, monkeypatch):
     # No test reads GitHub.
     monkeypatch.setattr(server.github, "token", lambda root: "t")
     monkeypatch.setattr(server.github.Client, "rate_limits", lambda self: LIMITS)
+    monkeypatch.setattr(server.sync, "sync_facts", lambda *a: ({}, []))
+    monkeypatch.setattr(server.sync, "sync_git", lambda *a: {"git_error": None})
     cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[Repo(slug="o/r")])
     conn = db.connect(cfg.db_path)
     f = {"head_sha": "a" * 40, "last_human_activity_at": None, "last_push_at": None}
@@ -82,6 +84,7 @@ def test_meta_has_no_enums(client):
             }
         ],
         "sync": None,
+        "rows_version": 0,
         "warm": None,
         "rate_limits": LIMITS,
     }
@@ -92,7 +95,6 @@ def test_failed_rate_limit_read(client, monkeypatch):
         raise server.github.httpx.ConnectError("offline")
 
     monkeypatch.setattr(server.github.Client, "rate_limits", fail)
-    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": None})
     assert sync_once(client)["last_error"] is None
     # The read after the sync runs after the sync frees its state.
     for _ in range(200):
@@ -112,7 +114,6 @@ def test_hung_rate_limit_read_keeps_no_sync_busy(client, monkeypatch):
         return LIMITS
 
     monkeypatch.setattr(server.github.Client, "rate_limits", hang)
-    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": None})
     assert sync_once(client)["syncing"] is False
     assert client.get("/api/meta").json()["sync"] is None
     # A second sync starts while the read hangs, and its read waits for none.
@@ -429,24 +430,60 @@ def sync_once(client):
 def test_sync_runs_one_at_a_time(client, monkeypatch):
     stepped, release = threading.Event(), threading.Event()
 
-    def run(client, conn, config, repo, step):
-        step("Open PRs", 40, 120)
+    def pause(step, *args):
+        step(*args)
         stepped.set()
         release.wait()
+        stepped.clear()
+        release.clear()
+
+    def facts(client, conn, config, repo, step, quick):
+        assert quick
+        pause(step, "Open PRs", 40, 120)
+        return {}, ["node"]
+
+    def git(conn, repo, nodes, step):
+        assert nodes == ["node"]
+        pause(step, "Conflicts", 1, 2)
         return {"git_error": None}
 
-    monkeypatch.setattr(server.sync, "sync_repo", run)
+    monkeypatch.setattr(server.sync, "sync_facts", facts)
+    monkeypatch.setattr(server.sync, "sync_git", git)
     assert client.post("/api/sync", json={}).status_code == 202
     assert client.post("/api/sync", json={"slug": "o/r"}).status_code == 409
     stepped.wait()
-    progress = client.get("/api/meta").json()["sync"]
-    assert progress.pop("started_at")
-    assert progress == {"repo": "o/r", "step": "Open PRs", "done": 40, "total": 120}
+    meta = client.get("/api/meta").json()
+    assert meta["sync"].pop("started_at")
+    assert meta["sync"] == {
+        "repo": "o/r",
+        "full": False,
+        "phase": "github",
+        "step": "Open PRs",
+        "done": 40,
+        "total": 120,
+    }
+    assert meta["rows_version"] == 0
+    release.set()
+    # The rows are written before the git steps run.
+    while not stepped.wait(0.01) or client.get("/api/meta").json()["sync"]["phase"] != "git":
+        pass
+    meta = client.get("/api/meta").json()
+    assert meta["sync"]["step"] == "Conflicts" and meta["rows_version"] == 1
     release.set()
     repo = wait_idle(client)
     assert repo["last_error"] is None
-    assert repo["last_run"]["cost"] == 0
-    assert client.get("/api/meta").json()["sync"] is None
+    assert repo["last_run"]["cost"] == 0 and repo["last_run"]["full"] is False
+    meta = client.get("/api/meta").json()
+    assert meta["sync"] is None and meta["rows_version"] == 2
+
+
+def test_full_sync(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(server.sync, "sync_facts", lambda *a: calls.append(a[5]) or ({}, []))
+    while client.post("/api/sync", json={"full": True}).status_code == 409:
+        time.sleep(0.01)
+    assert wait_idle(client)["last_run"]["full"] is True
+    assert calls == [False]
 
 
 def test_sync_errors(client, monkeypatch):
@@ -456,12 +493,53 @@ def test_sync_errors(client, monkeypatch):
     def no_token(root):
         raise SystemExit("no token")
 
-    monkeypatch.setattr(server.sync, "sync_repo", fail)
+    monkeypatch.setattr(server.sync, "sync_facts", fail)
     assert sync_once(client)["last_error"] == "RuntimeError: boom"
-    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": "fetch failed"})
+    monkeypatch.setattr(server.sync, "sync_facts", lambda *a: ({}, []))
+    monkeypatch.setattr(server.sync, "sync_git", lambda *a: {"git_error": "fetch failed"})
     assert sync_once(client)["last_error"] == "fetch failed"
-    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": None})
+    monkeypatch.setattr(server.sync, "sync_git", lambda *a: {"git_error": None})
     assert sync_once(client)["last_error"] is None
     # An error before the repository loop also sets the error.
     monkeypatch.setattr(server.github, "token", no_token)
     assert sync_once(client)["last_error"] == "SystemExit: no token"
+
+
+def test_refresh(client, monkeypatch):
+    def refresh(client, conn, repo, number):
+        conn.execute("UPDATE prs SET facts = json_set(facts, '$.title', 'new')")
+        conn.commit()
+
+    monkeypatch.setattr(server.sync, "refresh_pr", refresh)
+    assert client.post("/api/refresh/o/r/1", json={}).json()["row"]["title"] == "new"
+    assert client.post("/api/refresh/o/r/2", json={}).status_code == 404
+    monkeypatch.setattr(server.sync, "refresh_pr", lambda *a: 1 / 0)
+    out = client.post("/api/refresh/o/r/1", json={})
+    assert (out.status_code, out.json()) == (
+        502,
+        {"error": "refresh failed: ZeroDivisionError: division by zero"},
+    )
+
+
+def test_refresh_and_sync_do_not_overlap(client, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    order = []
+
+    def refresh(client, conn, repo, number):
+        started.set()
+        release.wait()
+        order.append("refresh")
+
+    monkeypatch.setattr(server.sync, "refresh_pr", refresh)
+    monkeypatch.setattr(server.sync, "sync_facts", lambda *a: order.append("sync") or ({}, []))
+    first = threading.Thread(target=client.post, args=("/api/refresh/o/r/1",), kwargs={"json": {}})
+    first.start()
+    started.wait()
+    # A sync waits for the refresh that runs.
+    assert client.post("/api/sync", json={}).status_code == 202
+    # A refresh while a sync runs does nothing: the sync reads the PR too.
+    assert client.post("/api/refresh/o/r/1", json={}).status_code == 409
+    release.set()
+    first.join()
+    wait_idle(client)
+    assert order == ["refresh", "sync"]

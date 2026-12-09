@@ -27,9 +27,10 @@ def cmd_sync(cfg: config.Config, args) -> None:
     conn = db.connect(cfg.db_path)
     client = github.Client(github.token(cfg.root))
     for repo in cfg.select(args.slug):
-        r = sync.sync_repo(client, conn, cfg, repo)
+        r = sync.sync_repo(client, conn, cfg, repo, quick=args.quick)
         print(
-            f"{r['slug']}: {r['open']} open PRs, {r['closed']} newly closed, "
+            f"{r['slug']}: {r['open']} open PRs ({r['read']} read in full), "
+            f"{r['closed']} newly closed, "
             f"{r['deleted']} deleted, "
             f"{r['unsnoozed']} snoozes cleared; GraphQL cost {r['cost']} "
             f"({r['remaining']} left); {r['seconds']} s"
@@ -39,7 +40,9 @@ def cmd_sync(cfg: config.Config, args) -> None:
             f"{r['conflicts_unknown']} unknown; {r['git_seconds']} s"
         )
         print(f"  diff ids: {r['diff_ids']} computed; {r['diff_id_seconds']} s")
-        if r["permissions"] is None:
+        if args.quick:
+            print("  permissions: the stored map is used.")
+        elif r["permissions"] is None:
             print(
                 "  GitHub refused the collaborator permissions; the stored map is used.",
                 file=sys.stderr,
@@ -118,6 +121,7 @@ def main() -> None:
 
     p = sub.add_parser("sync", help="sync one repository or all from GitHub")
     p.add_argument("slug", nargs="?")
+    p.add_argument("--quick", action="store_true", help="read in full only the changed PRs")
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("worklist", help="print the PRs to assess as JSON")

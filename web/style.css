@@ -103,10 +103,15 @@ div.bar + div.bar { margin-top: 4px; }
 /* The sync button is its own progress bar. Its width is fixed, so the toolbar does not move. */
 #sync { position: relative; overflow: hidden; width: 7.5em; white-space: nowrap; text-overflow: ellipsis; vertical-align: middle; }
 #sync.busy { cursor: progress; }
+/* Sync and Full are one split button. */
+#sync { border-radius: var(--r-ctl) 0 0 var(--r-ctl); }
+#sync-full { margin-left: -1px; border-radius: 0 var(--r-ctl) var(--r-ctl) 0; color: var(--muted); vertical-align: middle; }
+#sync-full:hover, #sync-full:focus-visible { position: relative; }
+#sync-full[aria-disabled="true"] { cursor: progress; opacity: 0.6; }
 .sync-label { position: relative; }
 .sync-fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--fill, 0) * 100%); background: color-mix(in srgb, var(--accent) 25%, transparent); transition: width 0.3s; }
 #sync:not(.busy, .warming) .sync-fill { display: none; }
-/* The panel fill is a thin line: the user can work during it. */
+/* The git steps and the panel fill are a thin line: the user can work during them. */
 #sync.warming .sync-fill { top: auto; height: 2px; background: var(--accent); }
 #sync.indeterminate .sync-fill { width: 35%; animation: sync-slide 1.2s ease-in-out infinite alternate; }
 @keyframes sync-slide { to { left: 65%; } }
@@ -247,7 +252,7 @@ td {
   line-height: 24px;
 }
 /* The panel buttons stay at the right edge of the cell, over the title when it shows in full. */
-td.col-title { position: relative; color: var(--fg); font-size: 13.5px; padding-right: 74px; }
+td.col-title { position: relative; color: var(--fg); font-size: 13.5px; padding-right: 96px; }
 td.col-title:hover { z-index: 1; }
 /* A long title is cut. On hover it shows in full, over the cells to its right. */
 .title-cell { display: inline-flex; gap: 5px; align-items: center; height: 24px; max-width: 100%; background: inherit; vertical-align: top; }
@@ -561,6 +566,10 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .icon-diff { mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.3' stroke-linejoin='round' d='M3.5 1.5h6l3 3v10h-9zM8 5v4M6 7h4M6 11.5h4'/%3E%3C/svg%3E") center / 16px no-repeat; }
 .icon-discussion { mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.3' stroke-linejoin='round' d='M2 2.5h12v8.5H8l-3.5 3v-3H2z'/%3E%3C/svg%3E") center / 16px no-repeat; }
 .icon-github { mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z'/%3E%3C/svg%3E") center / 16px no-repeat; }
+.icon-refresh { mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.3' stroke-linecap='round' d='M13 8a5 5 0 1 1-1.46-3.54M13 2.5v3h-3'/%3E%3C/svg%3E") center / 16px no-repeat; }
+.icon.busy { cursor: progress; animation: spin 1s linear infinite; }
+@keyframes spin { to { rotate: 1turn; } }
+@media (prefers-reduced-motion: reduce) { .icon.busy { animation: none; opacity: 0.5; } }
 .title-btns { position: absolute; right: 0; top: 0; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 4px; padding: 0 6px; background: inherit; }
 
 #panel {

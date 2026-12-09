@@ -146,7 +146,9 @@ REVIEW_SCHEMAS = {
 class Syncer:
     """Runs one sync at a time in a background thread, and keeps its progress for `/api/meta`.
 
-    With `warm`, each sync then fills the panel store for the open PRs.
+    A sync reads the facts of all repositories from GitHub, then runs the git steps. With `warm`,
+    each sync then fills the panel store for the open PRs. A refresh of one PR runs only while no
+    sync runs, and a sync waits for the refreshes that run.
     """
 
     def __init__(self, config: Config, warm: bool):
@@ -156,10 +158,15 @@ class Syncer:
         self.warm_lock = threading.Lock()
         self.running: list[str] = []
         self.errors: dict[str, str] = {}
-        # The `last_run` of each repository: `{seconds, cost}`.
+        # The `last_run` of each repository: `{seconds, cost, full}`.
         self.last_run: dict[str, dict] = {}
-        # The current step: `{repo, step, done, total, started_at}`, or None.
+        # The current step: `{repo, full, phase, step, done, total, started_at}`, or None.
         self.progress: dict | None = None
+        # Changes at each write of rows by a sync.
+        self.rows_version = 0
+        # The count of refreshes that run. `gate` guards it.
+        self.refreshing = 0
+        self.gate = threading.Condition()
         # The progress of the panel fill: `{done, total}`, or None.
         self.warm_progress: dict | None = None
         # `{core, graphql}` or `{error}`, or None before the first read.
@@ -169,45 +176,71 @@ class Syncer:
         self.limits_lock = threading.Lock()
         self.limits_client: github.Client | None = None
 
-    def start(self, slug: str | None) -> bool:
-        """Start a sync of `slug`, or of all repositories. Return False if one runs already."""
+    def start(self, slug: str | None, full: bool) -> bool:
+        """Start a sync of `slug`, or of all repositories. Return False if one runs already.
+
+        A sync that is not `full` is a quick sync.
+        """
         repos = self.config.select(slug)
         if not self.lock.acquire(blocking=False):
             return False
         self.running = [r.slug for r in repos]
-        threading.Thread(target=self.run, args=(repos,), daemon=True).start()
+        threading.Thread(target=self.run, args=(repos, full), daemon=True).start()
         return True
 
-    def run(self, repos) -> None:
+    def run(self, repos, full: bool) -> None:
         started_at = db.now()
+
+        def stepper(slug, phase):
+            def step(name, done=None, total=None):
+                self.progress = {
+                    "repo": slug,
+                    "full": full,
+                    "phase": phase,
+                    "step": name,
+                    "done": done,
+                    "total": total,
+                    "started_at": started_at,
+                }
+
+            return step
+
         try:
+            with self.gate:
+                self.gate.wait_for(lambda: self.refreshing == 0)
             conn = db.connect(self.config.db_path)
             client = github.Client(github.token(self.config.root))
+            git = []
             for repo in repos:
                 start, cost = time.monotonic(), client.cost
-
-                def step(name, done=None, total=None, slug=repo.slug):
-                    self.progress = {
-                        "repo": slug,
-                        "step": name,
-                        "done": done,
-                        "total": total,
-                        "started_at": started_at,
-                    }
-
                 try:
-                    result = sync.sync_repo(client, conn, self.config, repo, step)
-                    if result["git_error"]:
-                        self.errors[repo.slug] = result["git_error"]
-                    else:
-                        self.errors.pop(repo.slug, None)
+                    _, nodes = sync.sync_facts(
+                        client, conn, self.config, repo, stepper(repo.slug, "github"), not full
+                    )
+                    git.append((repo, nodes))
+                    self.errors.pop(repo.slug, None)
                 except Exception as e:
                     traceback.print_exc()
                     self.errors[repo.slug] = error_text(e)
+                self.rows_version += 1
                 self.last_run[repo.slug] = {
                     "seconds": round(time.monotonic() - start, 1),
                     "cost": client.cost - cost,
+                    "full": full,
                 }
+            # The table shows the new facts while the git steps run.
+            for repo, nodes in git:
+                start = time.monotonic()
+                try:
+                    result = sync.sync_git(conn, repo, nodes, stepper(repo.slug, "git"))
+                    if result["git_error"]:
+                        self.errors[repo.slug] = result["git_error"]
+                except Exception as e:
+                    traceback.print_exc()
+                    self.errors[repo.slug] = error_text(e)
+                self.rows_version += 1
+                run = self.last_run[repo.slug]
+                run["seconds"] = round(run["seconds"] + time.monotonic() - start, 1)
             conn.close()
         except BaseException as e:
             for repo in repos:
@@ -218,6 +251,27 @@ class Syncer:
             self.running = []
             self.lock.release()
         self.read_limits()
+
+    def refresh(self, client: github.Client, repo, number: int) -> tuple[bool, str | None]:
+        """Read one PR again (see `sync.refresh_pr`). Return False if a sync runs, else True and
+        the error of the git fetch.
+
+        The sync reads the PR too, and a refresh during it could write older facts after it.
+        """
+        with self.gate:
+            if self.lock.locked():
+                return False, None
+            self.refreshing += 1
+        try:
+            conn = db.connect(self.config.db_path)
+            try:
+                return True, sync.refresh_pr(client, conn, repo, number)
+            finally:
+                conn.close()
+        finally:
+            with self.gate:
+                self.refreshing -= 1
+                self.gate.notify_all()
 
     def start_warm(self, repos) -> None:
         """Fill the panel store for `repos` in a background thread, one fill at a time."""
@@ -288,6 +342,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 "root": str(config.root),
                 "repos": repos,
                 "sync": syncer.progress,
+                "rows_version": syncer.rows_version,
                 "warm": syncer.warm_progress,
                 "rate_limits": syncer.rate_limits(),
             }
@@ -316,9 +371,22 @@ def app(config: Config, warm: bool = False) -> Starlette:
         slug = body.get("slug")
         if slug is not None and slug not in [r.slug for r in config.repos]:
             return JSONResponse({"error": f"unknown repository {slug}"}, status_code=404)
-        if not syncer.start(slug):
+        if not syncer.start(slug, body.get("full") is True):
             return JSONResponse({"error": "a sync is running"}, status_code=409)
         return JSONResponse({"started": True}, status_code=202)
+
+    async def refresh(request: Request) -> JSONResponse:
+        """Read the facts of one PR again from GitHub. Returns `{row, error}`."""
+        row, repo = known_pr(request)
+        await json_body(request)
+        try:
+            done, error = await run_in_threadpool(syncer.refresh, client(), repo, row["number"])
+        except Exception as e:
+            traceback.print_exc()
+            raise BadRequest(502, f"refresh failed: {error_text(e)}") from e
+        if not done:
+            raise BadRequest(409, "a sync runs; it reads this PR too")
+        return JSONResponse({"row": db.row(conn, repo.slug, row["number"]), "error": error})
 
     async def views(request: Request) -> JSONResponse:
         cur = conn.execute("SELECT name, state FROM views ORDER BY name")
@@ -563,6 +631,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         Route(f"/api/assignee/{pr}", assignee, methods=["POST"]),
         Route(f"/api/review/{pr}/{{action}}", review_write, methods=["POST"]),
         Route("/api/sync", start_sync, methods=["POST"]),
+        Route(f"/api/refresh/{pr}", refresh, methods=["POST"]),
         Route("/api/views", views),
         Route("/api/layout", layout, methods=["GET", "PUT"]),
         # `path` keeps a name that holds an encoded slash in one parameter.

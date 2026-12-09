@@ -49,6 +49,11 @@ const app = {
   details: new Map(),
   /** A hue for each area, spread evenly over the sorted areas. */
   areaHues: new Map(),
+  /** The `rows_version` of `/api/meta` when the rows loaded. */
+  rowsVersion: null,
+  /** Keys of the rows whose refresh runs, and the time of the last refresh of each row. */
+  refreshing: new Set(),
+  refreshedAt: new Map(),
 };
 
 /** Permission maps by repo slug, from `/api/meta`. */
@@ -58,6 +63,7 @@ const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
   openPanel: (row, tab) => openPanel(row, ctx(), tab),
   assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees, replaceRow, flash,
+  refresh: refreshRow, refreshing: (row) => app.refreshing.has(rowKey(row)),
   queueCommand: (slug) => app.meta?.repos.find((r) => r.slug === slug)?.queue_command,
 });
 
@@ -87,6 +93,31 @@ function setRows(rows) {
 
 async function loadRows() {
   setRows((await api('GET', 'api/rows')).rows);
+}
+
+/**
+ * Reads the facts of a row again from GitHub and shows the new row. With `auto`, a row that had a
+ * refresh in the last minute gets none, and a refusal during a sync shows nothing. Returns the new
+ * row, or null.
+ */
+async function refreshRow(row, auto = false) {
+  const key = rowKey(row);
+  if (app.refreshing.has(key) || (auto && Date.now() - (app.refreshedAt.get(key) ?? 0) < 60000)) return null;
+  app.refreshedAt.set(key, Date.now());
+  app.refreshing.add(key);
+  render();
+  try {
+    const out = await postJson(`api/refresh/${rowPath(row)}`, {});
+    replaceRow(out.row);
+    if (out.error) flash(`Refresh of #${row.number}: ${out.error}`);
+    return out.row;
+  } catch (e) {
+    if (!auto || e.status !== 409) flash(`Refresh of #${row.number}: ${e.message}`);
+    return null;
+  } finally {
+    app.refreshing.delete(key);
+    render();
+  }
 }
 
 async function loadViews() {
@@ -504,21 +535,23 @@ let pollSeq = 0;
 /** The `pollSeq` of the shown meta. A read that started before it is dropped. */
 let pollShown = 0;
 
-/** Reads `/api/meta` and shows it. Loads the rows when a sync ends. Stops the poll when nothing runs. */
+/** Reads `/api/meta` and shows it. Loads the rows when a sync wrote them. Stops the poll when nothing runs. */
 async function pollTick() {
   if (polling) return;
   polling = true;
   const seq = ++pollSeq;
-  const was = syncing();
   try {
     const meta = await api('GET', 'api/meta');
     if (seq > pollShown) {
       pollShown = seq;
       app.meta = meta;
       renderSync(app.meta);
-      if (was && !syncing()) {
+      if (meta.rows_version !== app.rowsVersion) {
+        app.rowsVersion = meta.rows_version;
         await loadRows().catch((e) => flash(e.message));
         render();
+        const open = app.byKey.get(panelKey());
+        if (open) updatePanel(open, ctx());
       }
     }
   } catch (e) {
@@ -537,10 +570,11 @@ function pollMeta() {
   pollTimer ??= setInterval(pollTick, 1500);
 }
 
-async function startSync() {
+/** Starts a quick sync, or a full sync with `full`. */
+async function startSync(full) {
   if (syncing()) return;
   try {
-    await api('POST', 'api/sync', {});
+    await api('POST', 'api/sync', full ? { full } : {});
   } catch (e) {
     flash(e.message);
     return;
@@ -754,7 +788,8 @@ function wireToolbar() {
 
   $('filters').addEventListener('toggle', (e) => { if (e.target.open) renderFilterPanel(); });
   $('columns').addEventListener('toggle', (e) => { if (e.target.open) renderColumnPanel(); });
-  $('sync').addEventListener('click', startSync);
+  $('sync').addEventListener('click', () => startSync(false));
+  $('sync-full').addEventListener('click', () => startSync(true));
   wireSync(() => { pollTick(); pollMeta(); });
   thead.addEventListener('click', onHeaderClick);
   wireColumnDrag();
@@ -821,6 +856,7 @@ async function init() {
   try {
     const [meta, rows] = await Promise.all([api('GET', 'api/meta'), api('GET', 'api/rows')]);
     app.meta = meta;
+    app.rowsVersion = meta.rows_version;
     LABELS.waiting.me = meta.me;
     app.builtins = builtinViews(meta.me);
     setRows(rows.rows);

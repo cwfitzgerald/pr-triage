@@ -18,11 +18,11 @@ export function renderSync(m) {
   meta = m;
   const s = syncButton(meta);
   const btn = $('sync');
-  btn.setAttribute('aria-disabled', String(s.busy));
+  for (const b of [btn, $('sync-full')]) b.setAttribute('aria-disabled', String(s.busy));
   btn.classList.toggle('busy', s.busy);
-  btn.classList.toggle('indeterminate', s.busy && s.fill == null);
-  btn.classList.toggle('warming', s.warm != null);
-  btn.style.setProperty('--fill', s.fill ?? s.warm ?? 0);
+  btn.classList.toggle('indeterminate', s.busy && s.fill == null && s.line == null);
+  btn.classList.toggle('warming', s.line != null);
+  btn.style.setProperty('--fill', s.fill ?? s.line ?? 0);
   btn.querySelector('.sync-label').textContent = s.label;
   const repos = meta?.repos ?? [];
   const times = repos.map((r) => r.last_sync_at).filter(Boolean).sort();
@@ -41,20 +41,22 @@ function drawCard() {
   const ago = (iso) => `${stamp(iso)} (${age(iso, now)} ago)`;
   const p = meta.sync;
   // The result of the last run is one fact, and the time of the last good sync is another.
-  const took = (run) => `${duration(run.seconds)}, GraphQL cost ${run.cost}`;
+  const took = (run) => `${run.full ? 'Full' : 'Quick'} sync, ${duration(run.seconds)}, GraphQL cost ${run.cost}`;
   const repos = (meta.repos ?? []).map((r) => h('dl', { class: 'facts' },
     h('dt', { class: 'sync-repo' }, r.slug),
     fact(r.last_error ? 'Last good sync' : 'Last sync', r.last_sync_at ? ago(r.last_sync_at) : 'never'),
     r.last_error ? fact('Last run', h('span', { class: 'bad sync-error' }, `Failed${r.last_run ? ` (${took(r.last_run)})` : ''}: ${r.last_error}`))
       : r.last_run && fact('Took', took(r.last_run)),
     r.syncing && fact('Now', p?.repo !== r.slug ? 'waiting' : p.total == null ? p.step : `${p.step}: ${p.done} / ${p.total}`)));
+  const phase = p && (p.phase === 'git' ? '2 of 2: git steps. The table has the new facts.' : '1 of 2: GitHub reads');
   const l = meta.rate_limits;
   const limits = !l ? fact('Rate limits', 'reading') : l.error ? fact('Rate limits', h('span', { class: 'bad sync-error' }, l.error))
     : [fact('REST', limitText(l.core, now)), fact('GraphQL', limitText(l.graphql, now))];
   const next = h('div', null,
     ...repos,
     h('dl', { class: 'facts' },
-      p && fact('Sync started', ago(p.started_at)),
+      p && fact(`${p.full ? 'Full' : 'Quick'} sync started`, ago(p.started_at)),
+      phase && fact('Phase', phase),
       meta.warm && fact('Panel fill', `${meta.warm.done} / ${meta.warm.total ?? '?'} PRs`),
       limits));
   // The same text keeps the old nodes, so that a text selection in the card stays.

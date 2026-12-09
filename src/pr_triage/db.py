@@ -157,10 +157,14 @@ def stale(facts: dict, current: dict | None, ids: dict[str, str]) -> str:
     if current is None:
         return "new"
     at = current["assessed_at"]
+    # Until a sync has the diff id of a new head, the head before it stands in (see "Diff ids").
+    head = facts["head_sha"]
+    if head not in ids:
+        head = facts.get("head_before", head)
     if current["head_sha"] is None:
         if (facts.get("last_push_at") or "") > at:
             return "code"
-    elif not same_code(ids, current["head_sha"], facts["head_sha"]):
+    elif not same_code(ids, current["head_sha"], head):
         return "code"
     if (facts.get("last_conversation_at") or "") > at:
         return "conversation"
@@ -238,12 +242,14 @@ def rows(
         key = (r["repo"], r["number"])
         facts = json.loads(r["facts"])
         a = current.get(key)
+        stale_value = stale(facts, a, ids[r["repo"]])
+        facts.pop("head_before", None)
         out.append(
             {
                 "repo": r["repo"],
                 "number": r["number"],
                 **facts,
-                "stale": stale(facts, a, ids[r["repo"]]),
+                "stale": stale_value,
                 "assessment": a,
                 "user": user_state(users.get(key)),
             }

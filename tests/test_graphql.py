@@ -72,6 +72,8 @@ def documents(conn) -> dict[str, str]:
         docs[f"assign.{field}"] = assign.MUTATION.format(field=field)
     docs["discussion.read"] = sent(discussion.read, conn, repo, 1)
     docs["sync.fetch_open"] = sent(sync.fetch_open, repo)
+    docs["sync.LIGHT_PRS"] = sent(sync.read_open, repo, sync.LIGHT_PRS)
+    docs["sync.refresh_pr"] = sent(sync.read_nodes, ["id"], sync.PR_FIELDS)
     docs["sync.complete_pages"] = sent(sync.complete_pages, [paged])
     docs["sync.read_nodes"] = sent(sync.read_nodes, ["id"], "state closedAt")
     docs["sync.requery_mergeable"] = sent(sync.read_nodes, ["id"], "mergeable")

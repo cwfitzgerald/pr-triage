@@ -5,6 +5,7 @@ The one REST read is the rate limits, which cost nothing.
 
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 import httpx
@@ -45,12 +46,15 @@ class Client:
         )
         self.cost = 0
         self.remaining: int | None = None
+        # Threads share the client.
+        self.lock = threading.Lock()
 
     def query(self, query: str, **variables) -> dict:
         """Run `query` and return its `data`. Adds `rateLimit { cost remaining }` to the query."""
         data = self.run(query.replace("{", "{ rateLimit { cost remaining } ", 1), **variables)
-        self.cost += data["rateLimit"]["cost"]
-        self.remaining = data["rateLimit"]["remaining"]
+        with self.lock:
+            self.cost += data["rateLimit"]["cost"]
+            self.remaining = data["rateLimit"]["remaining"]
         return data
 
     def rate_limits(self) -> dict:

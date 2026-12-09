@@ -226,6 +226,12 @@ def ci(rollup: dict | None) -> dict:
     return {"state": state, "failed": failed}
 
 
+def head_ci(node: dict) -> dict:
+    """Return the `ci` fact from the check rollup of the head commit of `node`."""
+    commits = node["commits"]["nodes"]
+    return ci(commits[0]["commit"]["statusCheckRollup"] if commits else None)
+
+
 def last_push(evs: list[Event]) -> str | None:
     """Return the time of the last force push or commit that is not a merge."""
     pushes = [
@@ -306,8 +312,6 @@ def build(repo: Repo, node: dict) -> dict:
     by_login = {login_of(r["author"]): r for r in node["latestReviews"]["nodes"]}
     by_login |= {login_of(r["author"]): r for r in node["latestOpinionatedReviews"]["nodes"]}
     reviews = list(by_login.values())
-    commits = node["commits"]["nodes"]
-    rollup = commits[0]["commit"]["statusCheckRollup"] if commits else None
     labels = [n["name"] for n in node["labels"]["nodes"]]
     return {
         "url": node["url"],
@@ -352,7 +356,7 @@ def build(repo: Repo, node: dict) -> dict:
         "loc": loc(repo, files),
         "files_changed": node["changedFiles"],
         "mergeable": node["mergeable"].lower(),
-        "ci": ci(rollup),
+        "ci": head_ci(node),
         "agent_disclosure": agent_disclosure(node["body"]),
         "wait_since": since,
         "wait_rule": rule,

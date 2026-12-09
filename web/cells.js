@@ -217,7 +217,8 @@ export const CELLS = {
     r.user?.note && h('span', { class: 'chip note', title: r.user.note }, 'note'),
     h('span', { class: 'title-btns' }, [['discussion', 'Discussion'], ['diff', 'Diff']].map(([id, label]) =>
       h('button', { class: `icon icon-${id}`, title: label, 'aria-label': label, onclick: () => ctx.openPanel(r, id) })),
-      extLink(r.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })))),
+    extLink(r.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
+    h('button', { class: `icon icon-refresh${ctx.refreshing(r) ? ' busy' : ''}`, title: 'Read the facts again from GitHub', 'aria-label': 'Refresh', onclick: () => ctx.refresh(r) }))),
   author: authorCell,
   authorType: (r) => chip('authorType', authorType(r), 'at'),
   loc: (r) => locCell(r, 'source'),

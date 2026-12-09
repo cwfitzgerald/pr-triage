@@ -538,17 +538,20 @@ test('selection: a click toggles, shift-click sets a range, the header selects a
   assert.equal(s(selectAll(new Set(), [])), '');
 });
 
-test('sync button: step and fill while a sync runs, a thin line while the panel fill runs', () => {
+test('sync button: step and fill while GitHub is read, a thin line during the git steps and the panel fill', () => {
   const repos = (syncing) => [{ slug: 'o/r', syncing }];
-  assert.deepEqual(syncButton({ repos: repos(true), sync: { step: 'Open PRs', done: 40, total: 160 } }),
-    { busy: true, label: 'Open PRs', fill: 0.25, warm: null });
-  assert.deepEqual(syncButton({ repos: repos(true), sync: { step: 'Mergeable', done: null, total: null } }),
-    { busy: true, label: 'Mergeable', fill: null, warm: null });
+  assert.deepEqual(syncButton({ repos: repos(true), sync: { phase: 'github', step: 'Open PRs', done: 40, total: 160 } }),
+    { busy: true, label: 'Open PRs', fill: 0.25, line: null });
+  assert.deepEqual(syncButton({ repos: repos(true), sync: { phase: 'github', step: 'Mergeable', done: null, total: null } }),
+    { busy: true, label: 'Mergeable', fill: null, line: null });
   assert.equal(syncButton({ repos: repos(true), sync: null }).label, 'Syncing');
+  assert.deepEqual(syncButton({ repos: repos(true), sync: { phase: 'git', step: 'Conflicts', done: 1, total: 4 } }),
+    { busy: true, label: 'Sync', fill: null, line: 0.25 });
+  assert.equal(syncButton({ repos: repos(true), sync: { phase: 'git', step: 'Git fetch', done: null, total: null } }).line, 0);
   assert.deepEqual(syncButton({ repos: repos(false), warm: { done: 0, total: null } }),
-    { busy: false, label: 'Sync', fill: null, warm: 0 });
-  assert.equal(syncButton({ repos: repos(false), warm: { done: 30, total: 120 } }).warm, 0.25);
-  assert.equal(syncButton({ repos: repos(false), warm: null }).warm, null);
+    { busy: false, label: 'Sync', fill: null, line: 0 });
+  assert.equal(syncButton({ repos: repos(false), warm: { done: 30, total: 120 } }).line, 0.25);
+  assert.equal(syncButton({ repos: repos(false), warm: null }).line, null);
   assert.equal(syncButton(null).label, 'Sync');
 });
 
