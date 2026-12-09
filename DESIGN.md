@@ -354,11 +354,12 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   from GitHub. `id` is the node ID of the PR and `html` is the description as GitHub renders it.
   `reactions` are the reactions to a text, each `{content, count, mine, who}`: `content` is the
   GitHub name in lower case (`thumbs_up`, `eyes`, and so on), `mine` tells if the user reacted, and
-  `who` holds up to 10 logins. For a comment of a thread `who` is empty, because the logins of each
-  comment of each thread cost about 50 GraphQL points for one PR. `items` are in time order, each
-  with `kind`, `at`, `author`, `role` and `avatar`:
+  `who` holds up to 10 logins. For a review and for a comment of a thread `who` is empty: the
+  logins cost 1 GraphQL point for each 100 texts that can have them. `items` are in time order,
+  each with `kind`, `at`, `author`, `role` and `avatar`:
   - A `comment` has `id`, `html`, `url` and `reactions`.
-  - A `review` has `id`, `reactions`, `state` (`approved`, `changes_requested`, `commented`, `dismissed`, `pending`),
+  - A `review` has `id`, `reactions`, `state` (`approved`, `changes_requested`, `commented`,
+    `dismissed`, `pending`),
     `html`, `url` and `comments`, the count of its inline comments. A `commented` review with no
     body that starts no thread holds only replies, which the threads show, so it is not an item.
     A `pending` review is the pending review of the user; GitHub gives it only to its author.
@@ -378,7 +379,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   gets the stored response if its stamp agrees with the row of the PR; `?fresh=1` builds it again.
   So the discussion is as old as the last sync, like the table, until the user reads it again.
   `triage serve` fills the store for the open PRs in the background at its start and after each
-  sync. The first fill reads one discussion for each open PR, at a GraphQL cost of about 3 each.
+  sync. The first fill reads one discussion for each open PR, at a GraphQL cost of about 2 each.
 - `POST /api/assignee/{slug}/{number}` with `{login, assigned}` → the new row. It assigns the user to
   the PR on GitHub, or removes the user, and stores the assignees that GitHub returns. It gives 422
   if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
