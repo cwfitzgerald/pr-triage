@@ -4,6 +4,7 @@ import json
 import sqlite3
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -64,10 +65,19 @@ timelineItems(first: 100, itemTypes: {TIMELINE_TYPES}) {{ {TIMELINE} }}
 
 PAGE_SIZE = 40
 
+Progress = Callable[..., None]
+"""Gets each step of a sync as `(name, done=None, total=None)`. `name` is text for the user."""
+
+
+def no_progress(*args) -> None:
+    pass
+
+
 OPEN_PRS = f"""
 query($owner: String!, $name: String!, $after: String) {{
   repository(owner: $owner, name: $name) {{
     pullRequests(states: OPEN, first: {PAGE_SIZE}, after: $after) {{
+      totalCount
       pageInfo {{ hasNextPage endCursor }}
       nodes {{ {PR_FIELDS} }}
     }}
@@ -76,16 +86,18 @@ query($owner: String!, $name: String!, $after: String) {{
 """
 
 
-def fetch_open(client: Client, repo: Repo) -> list[dict]:
+def fetch_open(client: Client, repo: Repo, step: Progress = no_progress) -> list[dict]:
     """Return the nodes of all open PRs, with all pages of their nested connections."""
     nodes, after = [], None
     while True:
         data = client.query(OPEN_PRS, owner=repo.owner, name=repo.name, after=after)
         page = data["repository"]["pullRequests"]
         nodes += page["nodes"]
+        step("Open PRs", len(nodes), page["totalCount"])
         if not page["pageInfo"]["hasNextPage"]:
             break
         after = page["pageInfo"]["endCursor"]
+    step("More pages")
     complete_pages(client, nodes)
     return nodes
 
@@ -203,7 +215,7 @@ def delete_old(conn: sqlite3.Connection, repo: Repo, retention_days: int) -> int
 
 
 def find_conflicts(
-    conn: sqlite3.Connection, repo: Repo, nodes: list[dict]
+    conn: sqlite3.Connection, repo: Repo, nodes: list[dict], step: Progress = no_progress
 ) -> tuple[dict[int, list[str] | None], list[tuple], str | None]:
     """Compute the conflicted files of the conflicting PRs in the local checkout.
 
@@ -228,6 +240,7 @@ def find_conflicts(
             todo.append((n, base))
     if not todo:
         return files, [], None
+    step("Git fetch")
     try:
         checkout.fetch(repo, {n["number"]: n["baseRefName"] for n, _ in todo})
     except (OSError, subprocess.CalledProcessError) as e:
@@ -235,7 +248,8 @@ def find_conflicts(
         files |= {n["number"]: None for n, _ in todo}
         return files, [], f"git fetch for the conflict check failed: {detail.strip()}"
     new = []
-    for n, base in todo:
+    for i, (n, base) in enumerate(todo):
+        step("Conflicts", i, len(todo))
         found = checkout.conflicted_files(repo.checkout, base, n["headRefOid"])
         files[n["number"]] = found
         if found is not None:
@@ -275,22 +289,33 @@ def read_permissions(client: Client, repo: Repo) -> dict[str, str] | None:
         return None
 
 
-def sync_repo(client: Client, conn: sqlite3.Connection, config: Config, repo: Repo) -> dict:
+def sync_repo(
+    client: Client,
+    conn: sqlite3.Connection,
+    config: Config,
+    repo: Repo,
+    step: Progress = no_progress,
+) -> dict:
     """Sync one repository. Return counts for the report."""
     start = time.monotonic()
     cost_before = client.cost
+    step("Permissions")
     permissions = read_permissions(client, repo)
     # Keep the stored map if GitHub refuses the query. Facts use the map through `repo`.
     repo.permissions = db.permissions(conn, repo.slug) if permissions is None else permissions
-    nodes = fetch_open(client, repo)
+    nodes = fetch_open(client, repo, step)
     # PRs by the Mergify app are merge queue PRs.
     nodes = [n for n in nodes if (n["author"] or {}).get("login") != "mergify"]
+    step("Mergeable")
     requery_mergeable(client, nodes)
+    step("Authors")
     read_first_pr_counts(client, nodes)
+    step("Closed PRs")
     gone = read_gone(client, conn, repo, {n["id"] for n in nodes})
     git_start = time.monotonic()
-    conflicts, new_conflicts, git_error = find_conflicts(conn, repo, nodes)
+    conflicts, new_conflicts, git_error = find_conflicts(conn, repo, nodes, step)
     git_seconds = time.monotonic() - git_start
+    step("Writing")
     # All reads are done. Write in one short transaction.
     with conn:
         for n in nodes:

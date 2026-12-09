@@ -64,15 +64,17 @@ def response(
     return body
 
 
-def warm(config: Config, repos: list[Repo]) -> None:
+def warm(config: Config, repos: list[Repo], progress=lambda done, total: None) -> None:
     """Store the responses that the open PRs of `repos` do not have yet. Errors are printed.
 
-    Removes the responses of the PRs that are not open.
+    Removes the responses of the PRs that are not open. `progress` gets the count of PRs done.
     """
     client = github.Client(github.token(config.root))
     conn = db.connect(config.db_path)
-    for repo in repos:
-        rows = [r for r in db.rows(conn, repo.slug) if r["state"] == "open"]
+    todo = [(repo, [r for r in db.rows(conn, repo.slug) if r["state"] == "open"]) for repo in repos]
+    total, done = sum(len(rows) for _, rows in todo), 0
+    progress(done, total)
+    for repo, rows in todo:
         with conn:
             conn.execute(
                 "DELETE FROM panel_cache WHERE repo = ? AND number NOT IN"
@@ -88,4 +90,6 @@ def warm(config: Config, repos: list[Repo]) -> None:
                 except Exception:
                     print(f"panel cache: {kind} of {repo.slug}#{row['number']} failed")
                     traceback.print_exc()
+            done += 1
+            progress(done, total)
     conn.close()

@@ -26,6 +26,15 @@ def test_not_found_errors_are_allowed():
         c.query("query { x }")
 
 
+def test_rate_limits():
+    def limit(n):
+        return {"limit": n, "remaining": n - 1, "used": 1, "reset": 1765000000}
+
+    resources = {"core": limit(5000), "graphql": limit(5000), "search": limit(30)}
+    c = client_with({"resources": resources, "rate": limit(5000)})
+    assert c.rate_limits() == {"core": limit(5000), "graphql": limit(5000)}
+
+
 class FakeClient:
     """Answers `nodes(ids:)` queries and records the size of each call."""
 

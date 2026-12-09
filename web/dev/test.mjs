@@ -5,6 +5,7 @@ import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
   authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
+  syncButton, span, limitText,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -352,6 +353,27 @@ test('assignee options: assigned first, then triage or more, then the typed logi
   assert.deepEqual(logins('E'), ['guest*', 'me', 'zed', 'E?']);
   assert.deepEqual(logins('@Amy'), ['amy']);
   assert.deepEqual(logins('reader'), ['reader?']);
+});
+
+test('sync button: step and fill while a sync runs, a thin line while the panel fill runs', () => {
+  const repos = (syncing) => [{ slug: 'o/r', syncing }];
+  assert.deepEqual(syncButton({ repos: repos(true), sync: { step: 'Open PRs', done: 40, total: 160 } }),
+    { busy: true, label: 'Open PRs', fill: 0.25, warm: null });
+  assert.deepEqual(syncButton({ repos: repos(true), sync: { step: 'Mergeable', done: null, total: null } }),
+    { busy: true, label: 'Mergeable', fill: null, warm: null });
+  assert.equal(syncButton({ repos: repos(true), sync: null }).label, 'Syncing');
+  assert.deepEqual(syncButton({ repos: repos(false), warm: { done: 0, total: null } }),
+    { busy: false, label: 'Sync', fill: null, warm: 0 });
+  assert.equal(syncButton({ repos: repos(false), warm: { done: 30, total: 120 } }).warm, 0.25);
+  assert.equal(syncButton({ repos: repos(false), warm: null }).warm, null);
+  assert.equal(syncButton(null).label, 'Sync');
+});
+
+test('time spans and rate limits', () => {
+  assert.deepEqual([0.4, 42, 89, 1380, 3600, 7500].map(span), ['0 s', '42 s', '1 min', '23 min', '1 h', '2 h 5 min']);
+  const l = { limit: 5000, remaining: 4987, used: 13, reset: NOW / 1000 + 23 * 60 };
+  assert.equal(limitText(l, NOW), '4987 / 5000, resets in 23 min');
+  assert.equal(limitText({ ...l, reset: NOW / 1000 - 5 }, NOW), '4987 / 5000, resets now');
 });
 
 test('500 rows filter and sort quickly', () => {

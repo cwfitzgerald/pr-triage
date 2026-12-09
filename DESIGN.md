@@ -68,6 +68,10 @@ result are read by node ID in one query and marked merged or closed. Closed PRs 
 their assessments and user state, `closed_retention_days` after they close. `triage sync` prints
 the GraphQL cost.
 
+GitHub reads use GraphQL, with one exception: the server reads the rate limits of REST and GraphQL
+with the REST request `GET /rate_limit`, which costs nothing. It keeps the result, and reads again
+after each sync and when a client asks for a result that is older than one minute.
+
 The token comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
 
 ### Lines of code
@@ -274,9 +278,18 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 `localhost` get 400. A POST, PATCH or PUT body with a Content-Type other than `application/json` gets
 415; invalid JSON gets 400. API errors have the body `{error}`.
 
-- `GET /api/meta` → `{me, repos: [{slug, last_sync_at, syncing, last_error, permissions}]}`.
-  `last_error` is the error of the last sync, or null. `permissions` is `{login: level}` for the
-  collaborators of the repository.
+- `GET /api/meta` → `{me, root, repos: [Repo], sync, warm, rate_limits}`.
+  - A `Repo` is `{slug, last_sync_at, syncing, last_error, last_run, permissions}`. `last_error`
+    is the error of the last sync, or null. `last_run` is `{seconds, cost}` of the last sync since
+    the server started (`cost` is the GraphQL cost), or null. `permissions` is `{login: level}` for
+    the collaborators of the repository.
+  - `sync` is the current step of the sync, `{repo, step, done, total, started_at}`, or null.
+    `step` is a short text for the user. `done` and `total` count the items of the step, or are
+    null if the step has no count. `started_at` is the start of the sync.
+  - `warm` is the progress of the panel fill, `{done, total}` in PRs, or null if no fill runs.
+    `total` is null until the fill knows it.
+  - `rate_limits` is `{core, graphql}`, each `{limit, remaining, used, reset}` (`reset` in epoch
+    seconds); or `{error}` if the last read failed; or null before the first read.
 - `GET /api/rows` → `{rows: [Row]}`: all stored PRs of all repositories. The client sorts, groups, filters and searches.
 - `GET /api/history/{slug}/{number}` → `{assessments: [Assessment]}`, newest first.
 - `PATCH /api/user-state/{slug}/{number}` with the changed fields of the user state → the new `Row`.
@@ -405,6 +418,12 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
   that have no column, the assessment history, and the user controls (note, overrides, snooze, pin,
   request deep pass).
-- **Sync.** A button starts a sync and shows the time of the last one.
+- **Sync.** A button starts a sync. While the sync runs, the button is a progress bar: it shows the
+  step, and a fill for the done part of the step, or a moving fill if the step has no count. A click
+  during a sync does nothing. While the panel fill runs, a thin line at the bottom of the button
+  shows its progress. Next to the button are the age of the oldest last sync and the repositories
+  whose last sync failed. Hover or keyboard focus on the button shows a card with the last sync of
+  each repository (time, duration, GraphQL cost, error), the current step, the panel fill and the
+  rate limits. The card updates while it is open.
 
 Text from GitHub and from the LLM is untrusted. The frontend escapes it, and sanitizes rendered markdown.

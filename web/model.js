@@ -1,4 +1,4 @@
-// Pure table logic: columns, effective values, filter, sort, group, views and the URL form of a view state.
+// Pure table logic: columns, effective values, filter, sort, group, views, the URL form of a view state, and the sync status.
 //
 // This module does not touch the DOM, so `dev/test.mjs` can test it in Node. Functions that need
 // the user login, the time or permissions take a context `ctx = {me, now, today, permissions}`:
@@ -199,6 +199,37 @@ export function localDate(now) {
 
 export function rowKey(row) {
   return `${row.repo}#${row.number}`;
+}
+
+// Sync status, from `/api/meta`.
+
+/** The done part of `{done, total}`, from 0 to 1, or null if the total is not known. */
+export function fraction(p) {
+  return p?.total ? Math.min(1, p.done / p.total) : null;
+}
+
+/**
+ * The state of the sync button: `busy` while a sync runs, the `label`, `fill` (the done part of the
+ * current step, or null if not known), and `warm` (the done part of the panel fill, or null if no fill runs).
+ */
+export function syncButton(meta) {
+  const busy = (meta?.repos ?? []).some((r) => r.syncing);
+  if (busy) return { busy, label: meta.sync?.step ?? 'Syncing', fill: fraction(meta.sync), warm: null };
+  return { busy, label: 'Sync', fill: null, warm: meta?.warm ? (fraction(meta.warm) ?? 0) : null };
+}
+
+/** A time span such as `42 s`, `23 min` or `2 h 5 min`. */
+export function span(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  const min = Math.round(s / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+}
+
+/** A rate limit as `remaining / limit, resets in 23 min`. `reset` is in epoch seconds, `now` in milliseconds. */
+export function limitText(l, now) {
+  const left = l.reset - now / 1000;
+  return `${l.remaining} / ${l.limit}, ${left > 0 ? `resets in ${span(left)}` : 'resets now'}`;
 }
 
 // Columns.

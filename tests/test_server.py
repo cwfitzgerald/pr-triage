@@ -11,9 +11,14 @@ from starlette.testclient import TestClient
 from pr_triage import db, server
 from pr_triage.config import Config, Repo
 
+LIMITS = {"core": {"limit": 5000, "remaining": 4999, "used": 1, "reset": 1765000000}}
+
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
+    # No test reads GitHub.
+    monkeypatch.setattr(server.github, "token", lambda root: "t")
+    monkeypatch.setattr(server.github.Client, "rate_limits", lambda self: LIMITS)
     cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[Repo(slug="o/r")])
     conn = db.connect(cfg.db_path)
     f = {"head_sha": "a" * 40, "last_human_activity_at": None, "last_push_at": None}
@@ -52,7 +57,13 @@ def test_sync_rejects_unknown_repo(client):
 
 
 def test_meta_has_no_enums(client):
-    meta = client.get("/api/meta").json()
+    # The first request starts the read of the rate limits.
+    assert client.get("/api/meta").json()["rate_limits"] in (None, LIMITS)
+    for _ in range(200):
+        meta = client.get("/api/meta").json()
+        if meta["rate_limits"]:
+            break
+        time.sleep(0.01)
     assert Path(meta.pop("root")).is_absolute()
     assert meta == {
         "me": "me",
@@ -62,10 +73,24 @@ def test_meta_has_no_enums(client):
                 "last_sync_at": None,
                 "syncing": False,
                 "last_error": None,
+                "last_run": None,
                 "permissions": {"bob": "write"},
             }
         ],
+        "sync": None,
+        "warm": None,
+        "rate_limits": LIMITS,
     }
+
+
+def test_failed_rate_limit_read(client, monkeypatch):
+    def fail(self):
+        raise server.github.httpx.ConnectError("offline")
+
+    monkeypatch.setattr(server.github.Client, "rate_limits", fail)
+    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": None})
+    assert sync_once(client)["last_error"] is None
+    assert client.get("/api/meta").json()["rate_limits"] == {"error": "ConnectError: offline"}
 
 
 def test_rejects_other_hosts(client):
@@ -112,13 +137,26 @@ def sync_once(client):
 
 
 def test_sync_runs_one_at_a_time(client, monkeypatch):
-    release = threading.Event()
-    monkeypatch.setattr(server.github, "token", lambda root: "t")
-    monkeypatch.setattr(server.sync, "sync_repo", lambda *a: release.wait() and {"git_error": None})
+    stepped, release = threading.Event(), threading.Event()
+
+    def run(client, conn, config, repo, step):
+        step("Open PRs", 40, 120)
+        stepped.set()
+        release.wait()
+        return {"git_error": None}
+
+    monkeypatch.setattr(server.sync, "sync_repo", run)
     assert client.post("/api/sync", json={}).status_code == 202
     assert client.post("/api/sync", json={"slug": "o/r"}).status_code == 409
+    stepped.wait()
+    progress = client.get("/api/meta").json()["sync"]
+    assert progress.pop("started_at")
+    assert progress == {"repo": "o/r", "step": "Open PRs", "done": 40, "total": 120}
     release.set()
-    assert wait_idle(client)["last_error"] is None
+    repo = wait_idle(client)
+    assert repo["last_error"] is None
+    assert repo["last_run"]["cost"] == 0
+    assert client.get("/api/meta").json()["sync"] is None
 
 
 def test_sync_errors(client, monkeypatch):
@@ -128,7 +166,6 @@ def test_sync_errors(client, monkeypatch):
     def no_token(root):
         raise SystemExit("no token")
 
-    monkeypatch.setattr(server.github, "token", lambda root: "t")
     monkeypatch.setattr(server.sync, "sync_repo", fail)
     assert sync_once(client)["last_error"] == "RuntimeError: boom"
     monkeypatch.setattr(server.sync, "sync_repo", lambda *a: {"git_error": "fetch failed"})

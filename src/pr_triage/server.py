@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import threading
+import time
 import traceback
 
 from starlette.applications import Starlette
@@ -70,7 +71,7 @@ ASSIGNEE_SCHEMA = {
 
 
 class Syncer:
-    """Runs one sync at a time in a background thread.
+    """Runs one sync at a time in a background thread, and keeps its progress for `/api/meta`.
 
     With `warm`, each sync then fills the panel store for the open PRs.
     """
@@ -82,6 +83,16 @@ class Syncer:
         self.warm_lock = threading.Lock()
         self.running: list[str] = []
         self.errors: dict[str, str] = {}
+        # The `last_run` of each repository: `{seconds, cost}`.
+        self.last_run: dict[str, dict] = {}
+        # The current step: `{repo, step, done, total, started_at}`, or None.
+        self.progress: dict | None = None
+        # The progress of the panel fill: `{done, total}`, or None.
+        self.warm_progress: dict | None = None
+        # `{core, graphql}` or `{error}`, or None before the first read.
+        self.limits: dict | None = None
+        self.limits_at = float("-inf")
+        self.limits_lock = threading.Lock()
 
     def start(self, slug: str | None) -> bool:
         """Start a sync of `slug`, or of all repositories. Return False if one runs already."""
@@ -93,12 +104,24 @@ class Syncer:
         return True
 
     def run(self, repos) -> None:
+        started_at = db.now()
         try:
             conn = db.connect(self.config.db_path)
             client = github.Client(github.token(self.config.root))
             for repo in repos:
+                start, cost = time.monotonic(), client.cost
+
+                def step(name, done=None, total=None, slug=repo.slug):
+                    self.progress = {
+                        "repo": slug,
+                        "step": name,
+                        "done": done,
+                        "total": total,
+                        "started_at": started_at,
+                    }
+
                 try:
-                    result = sync.sync_repo(client, conn, self.config, repo)
+                    result = sync.sync_repo(client, conn, self.config, repo, step)
                     if result["git_error"]:
                         self.errors[repo.slug] = result["git_error"]
                     else:
@@ -106,24 +129,55 @@ class Syncer:
                 except Exception as e:
                     traceback.print_exc()
                     self.errors[repo.slug] = f"{type(e).__name__}: {e}"
+                self.last_run[repo.slug] = {
+                    "seconds": round(time.monotonic() - start, 1),
+                    "cost": client.cost - cost,
+                }
             conn.close()
         except BaseException as e:
             for repo in repos:
                 self.errors[repo.slug] = f"{type(e).__name__}: {e}"
         finally:
+            self.limits_lock.acquire()
+            self.read_limits()
+            self.start_warm(repos)
+            self.progress = None
             self.running = []
             self.lock.release()
-        self.start_warm(repos)
 
     def start_warm(self, repos) -> None:
         """Fill the panel store for `repos` in a background thread, one fill at a time."""
 
         def run():
             with self.warm_lock:
-                panel.warm(self.config, repos)
+                try:
+                    panel.warm(self.config, repos, progress)
+                finally:
+                    self.warm_progress = None
+
+        def progress(done, total):
+            self.warm_progress = {"done": done, "total": total}
 
         if self.warm:
+            # Set before the thread starts, so that a client sees no gap after a sync.
+            progress(0, None)
             threading.Thread(target=run, daemon=True).start()
+
+    def rate_limits(self) -> dict | None:
+        """Return the stored rate limits. Start a new read if they are older than a minute."""
+        if time.monotonic() - self.limits_at > 60 and self.limits_lock.acquire(blocking=False):
+            threading.Thread(target=self.read_limits, daemon=True).start()
+        return self.limits
+
+    def read_limits(self) -> None:
+        """Read the rate limits from GitHub. The caller holds `limits_lock`."""
+        try:
+            self.limits = github.Client(github.token(self.config.root)).rate_limits()
+        except BaseException as e:
+            self.limits = {"error": f"{type(e).__name__}: {e}"}
+        finally:
+            self.limits_at = time.monotonic()
+            self.limits_lock.release()
 
 
 def app(config: Config, warm: bool = False) -> Starlette:
@@ -144,11 +198,21 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 "last_sync_at": synced.get(r.slug),
                 "syncing": r.slug in syncer.running,
                 "last_error": syncer.errors.get(r.slug),
+                "last_run": syncer.last_run.get(r.slug),
                 "permissions": db.permissions(conn, r.slug),
             }
             for r in config.repos
         ]
-        return JSONResponse({"me": config.me, "root": str(config.root), "repos": repos})
+        return JSONResponse(
+            {
+                "me": config.me,
+                "root": str(config.root),
+                "repos": repos,
+                "sync": syncer.progress,
+                "warm": syncer.warm_progress,
+                "rate_limits": syncer.rate_limits(),
+            }
+        )
 
     async def rows(request: Request) -> JSONResponse:
         return JSONResponse({"rows": db.rows(conn)})

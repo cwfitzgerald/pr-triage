@@ -78,8 +78,10 @@ def test_find_conflicts_reuses_results(conn, monkeypatch, tmp_path):
 
     monkeypatch.setattr(checkout, "conflicted_files", merge)
     nodes = [conflicting(1, "h1"), conflicting(2, "h2"), conflicting(3, "bad"), node(number=4)]
-    files, new, error = sync.find_conflicts(conn, repo, nodes)
+    steps = []
+    files, new, error = sync.find_conflicts(conn, repo, nodes, lambda *a: steps.append(a))
     assert files == {1: ["CHANGELOG.md"], 2: ["src/a.rs"], 3: None}
+    assert steps == [("Git fetch",), ("Conflicts", 0, 2), ("Conflicts", 1, 2)]
     assert fetched == [{2: "trunk", 3: "trunk"}]
     assert merged == ["h2", "bad"]
     # Only successful results are stored, so a failed check runs again at the next sync.

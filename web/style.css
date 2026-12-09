@@ -94,6 +94,27 @@ div.bar + div.bar { margin-top: 4px; }
 #notice:empty { display: none; }
 #notice { padding: 1px 2px 1px 8px; border-radius: var(--r-ctl); background: var(--flash); }
 #notice button { margin-left: 4px; padding: 0 6px; }
+/* The sync button is its own progress bar. Its width is fixed, so the toolbar does not move. */
+#sync { position: relative; overflow: hidden; width: 7.5em; white-space: nowrap; text-overflow: ellipsis; vertical-align: middle; }
+#sync.busy { cursor: progress; }
+.sync-label { position: relative; }
+.sync-fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--fill, 0) * 100%); background: color-mix(in srgb, var(--accent) 25%, transparent); transition: width 0.3s; }
+#sync:not(.busy, .warming) .sync-fill { display: none; }
+/* The panel fill is a thin line: the user can work during it. */
+#sync.warming .sync-fill { top: auto; height: 2px; background: var(--accent); }
+#sync.indeterminate .sync-fill { width: 35%; animation: sync-slide 1.2s ease-in-out infinite alternate; }
+@keyframes sync-slide { to { left: 65%; } }
+@media (prefers-reduced-motion: reduce) {
+  .sync-fill { transition: none; }
+  #sync.indeterminate .sync-fill { width: 100%; animation: none; opacity: 0.5; }
+}
+.sync-card {
+  position: fixed; inset: auto; margin: 0; padding: 6px 9px; overflow: auto;
+  color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-ctl); box-shadow: var(--shadow);
+}
+.sync-card .facts + .facts { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.facts .sync-repo { grid-column: 1 / -1; color: var(--fg); font-weight: 600; }
+.sync-error { white-space: pre-wrap; }
 .toggle { white-space: nowrap; }
 .fchip {
   border: 1px solid var(--border);

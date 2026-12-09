@@ -39,7 +39,8 @@ class Fake:
         if "collaborators" in query:
             return {"repository": {"collaborators": None}}
         if "pullRequests(states: OPEN" in query:
-            return {"repository": {"pullRequests": self.pages[v["after"]]}}
+            total = sum(len(p["nodes"]) for p in self.pages.values())
+            return {"repository": {"pullRequests": self.pages[v["after"]] | {"totalCount": total}}}
         if "nodes(ids:" in query:
             return {"nodes": [self.states.get(i) for i in v["ids"]]}
         aliases = re.findall(r'(a\d+_(\w+)): node\(id: "(\w+)"\).*?after: "(\w+)"([^)]*)\)', query)
@@ -76,8 +77,19 @@ def test_sync_repo(repo, conn, tmp_path):
         states={"PR_9": {"id": "PR_9", "state": "MERGED", "closedAt": merged_at}},
     )
     cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[repo])
-    out = sync.sync_repo(fake, conn, cfg, repo)
+    steps = []
+    out = sync.sync_repo(fake, conn, cfg, repo, lambda *a: steps.append(a))
     assert (out["open"], out["closed"], out["permissions"]) == (2, 2, None)
+    assert steps == [
+        ("Permissions",),
+        ("Open PRs", 2, 3),
+        ("Open PRs", 3, 3),
+        ("More pages",),
+        ("Mergeable",),
+        ("Authors",),
+        ("Closed PRs",),
+        ("Writing",),
+    ]
     rows = stored(conn)
     assert sorted(rows) == [1, 3, 8, 9]
     assert rows[1][2]["loc"]["source"]["add"] == 3

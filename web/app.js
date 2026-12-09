@@ -6,9 +6,10 @@ import {
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
-import { h, age, stamp } from './dom.js';
+import { h } from './dom.js';
 import { openPanel, closePanel, panelKey, updatePanel } from './panel.js';
 import { openAssign } from './assign.js';
+import { renderSync, wireSync, syncCardOpen } from './sync.js';
 
 const $ = (id) => document.getElementById(id);
 const table = $('table');
@@ -468,55 +469,53 @@ function setLayout(layout) {
   render();
 }
 
-function renderSync() {
-  const repos = app.meta?.repos ?? [];
-  const syncing = repos.some((r) => r.syncing);
-  const btn = $('sync');
-  btn.disabled = syncing;
-  btn.textContent = syncing ? 'Syncing…' : 'Sync';
-  const times = repos.map((r) => r.last_sync_at).filter(Boolean).sort();
-  const oldest = repos.some((r) => !r.last_sync_at) ? null : times[0];
-  const info = $('sync-info');
-  info.textContent = oldest ? `synced ${age(oldest, Date.now())} ago` : 'not synced';
-  info.title = repos.map((r) => `${r.slug}: ${r.last_sync_at ? stamp(r.last_sync_at) : 'never'}${r.syncing ? ' (syncing)' : ''}`).join('\n');
-  const failed = repos.filter((r) => r.last_error);
-  const err = $('sync-error');
-  err.textContent = failed.length ? `sync failed: ${failed.map((r) => r.slug).join(', ')}` : '';
-  err.title = failed.map((r) => `${r.slug}: ${r.last_error}`).join('\n');
-}
-
 // Sync.
 
+const syncing = () => (app.meta?.repos ?? []).some((r) => r.syncing);
 let pollTimer = null;
+/** Increments at each read of `/api/meta` and at each sync start. A read that is not the last one is dropped. */
+let pollSeq = 0;
 
+/** Reads `/api/meta` and shows it. Loads the rows when a sync ends. */
+async function pollTick() {
+  const seq = ++pollSeq;
+  const was = syncing();
+  let meta;
+  try {
+    meta = await api('GET', 'api/meta');
+  } catch (e) {
+    flash(e.message);
+    return;
+  }
+  if (seq !== pollSeq) return;
+  app.meta = meta;
+  renderSync(app.meta);
+  if (was && !syncing()) {
+    await loadRows().catch((e) => flash(e.message));
+    render();
+  }
+  if (!syncing() && !app.meta.warm && !syncCardOpen()) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+/** Polls `/api/meta` while a sync or a panel fill runs, or while the sync card is open. */
 function pollMeta() {
-  if (pollTimer) return;
-  pollTimer = setInterval(async () => {
-    try {
-      app.meta = await api('GET', 'api/meta');
-    } catch (e) {
-      flash(e.message);
-      return;
-    }
-    renderSync();
-    if (!app.meta.repos.some((r) => r.syncing)) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-      await loadRows().catch((e) => flash(e.message));
-      render();
-    }
-  }, 1500);
+  pollTimer ??= setInterval(pollTick, 1500);
 }
 
 async function startSync() {
+  if (syncing()) return;
   try {
     await api('POST', 'api/sync', {});
   } catch (e) {
     flash(e.message);
     return;
   }
+  pollSeq++;
   for (const r of app.meta.repos) r.syncing = true;
-  renderSync();
+  renderSync(app.meta);
   pollMeta();
 }
 
@@ -714,6 +713,7 @@ function wireToolbar() {
   $('filters').addEventListener('toggle', (e) => { if (e.target.open) renderFilterPanel(); });
   $('columns').addEventListener('toggle', (e) => { if (e.target.open) renderColumnPanel(); });
   $('sync').addEventListener('click', startSync);
+  wireSync(() => { pollTick(); pollMeta(); });
   thead.addEventListener('click', onHeaderClick);
   wireColumnDrag();
   wireColumnResize();
@@ -782,10 +782,10 @@ async function init() {
   await Promise.all([loadViews(), loadLayout()]).catch((e) => flash(e.message));
   app.state = decodeState(location.search);
   render();
-  renderSync();
+  renderSync(app.meta);
   // The sync age stays current.
-  setInterval(renderSync, 30000);
-  if (app.meta.repos.some((r) => r.syncing)) pollMeta();
+  setInterval(() => renderSync(app.meta), 30000);
+  if (syncing() || app.meta.warm) pollMeta();
 }
 
 init();

@@ -1,4 +1,7 @@
-"""GitHub GraphQL client. The one write of the tool is in `assign.py`."""
+"""GitHub GraphQL client. The one write of the tool is in `assign.py`.
+
+The one REST read is the rate limits, which cost nothing.
+"""
 
 import os
 import subprocess
@@ -7,6 +10,7 @@ from pathlib import Path
 import httpx
 
 URL = "https://api.github.com/graphql"
+RATE_LIMIT_URL = "https://api.github.com/rate_limit"
 
 
 def token(cwd: Path) -> str:
@@ -40,6 +44,17 @@ class Client:
         self.cost += data["rateLimit"]["cost"]
         self.remaining = data["rateLimit"]["remaining"]
         return data
+
+    def rate_limits(self) -> dict:
+        """Return the limits of REST and GraphQL as `{core, graphql}`.
+
+        Each is `{limit, remaining, used, reset}`; `reset` is in epoch seconds.
+        """
+        resp = self.http.get(RATE_LIMIT_URL, timeout=10)
+        resp.raise_for_status()
+        res = resp.json()["resources"]
+        keys = ("limit", "remaining", "used", "reset")
+        return {k: {f: res[k][f] for f in keys} for k in ("core", "graphql")}
 
     def run(self, query: str, **variables) -> dict:
         """Run a query or a mutation as it is and return its `data`."""
