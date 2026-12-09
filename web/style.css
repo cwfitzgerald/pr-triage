@@ -249,20 +249,18 @@ td.col-title:hover { z-index: 1; }
 .title-cell .chip { flex: none; }
 tr.row > td:hover { overflow: visible; }
 td.col-title:hover:not(:has(.title-btns:hover)) .title-cell { max-width: none; padding-right: 9px; }
-/* A cut cell shows in full on hover, over the cells to its right. */
-tr.row > td:hover > .cell:not(:empty) { display: inline-block; position: relative; z-index: 1; height: 24px; background: inherit; padding-right: 9px; vertical-align: top; }
+/* A cut cell shows in full on hover, over the cells to its right. The margin cancels the padding, so the content does not move. */
+tr.row > td:hover > .cell:not(:empty) { display: inline-block; position: relative; z-index: 1; height: 24px; background: inherit; padding-right: 9px; margin-right: -9px; vertical-align: top; }
 /* The next action shows as a wrapped card. */
 td.col-next { position: relative; }
 tr.row > td.col-next:hover > .cell:not(:empty) {
-  position: absolute; left: -1px; top: -1px; z-index: 3; width: 380px; height: auto; padding: 6px 9px;
+  position: absolute; left: -1px; top: -1px; z-index: 3; width: 380px; height: auto; margin: 0; padding: 6px 9px;
   white-space: normal; line-height: 1.45; font-size: 13px; font-style: normal; color: var(--fg);
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-ctl); box-shadow: var(--shadow);
 }
 tr.row > td.col-next.flip:hover > .cell { left: auto; right: -1px; }
 .col-number, .col-loc, .col-tloc, .col-gloc, .col-wait, .col-opened, .col-updated, .col-closed { font-variant-numeric: tabular-nums; }
 td.col-number, td.col-loc, td.col-tloc, td.col-gloc, td.col-wait, td.col-opened, td.col-updated, td.col-closed { text-align: right; }
-/* The padding of the hover state must not move text that is aligned right. */
-tr.row > td:is(.col-number, .col-loc, .col-tloc, .col-gloc, .col-wait, .col-opened, .col-updated, .col-closed):hover > .cell:not(:empty) { margin-right: -9px; }
 .col-number a { color: var(--muted); }
 
 tr.row { cursor: pointer; }
@@ -800,7 +798,7 @@ td.col-assignees:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 td.col-assignees { position: relative; }
 tr.row .assign-btn { height: 24px; vertical-align: top; }
 tr.row .assign-btn::after { content: ""; position: absolute; inset: 0; }
-tr.row > td.col-assignees:hover > .cell:not(:empty) { display: inline; position: static; padding: 0; }
+tr.row > td.col-assignees:hover > .cell:not(:empty) { display: inline; position: static; margin: 0; padding: 0; }
 tr.row .assign-btn > .muted { opacity: 0; padding: 0 6px; }
 tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity: 1; }
 .apop { padding: 8px; }
