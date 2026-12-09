@@ -734,6 +734,7 @@ function wireToolbar() {
   });
   $('save-view').addEventListener('click', saveView);
   $('delete-view').addEventListener('click', deleteView);
+  $('search-clear').addEventListener('click', () => { setState({ search: '' }); $('search').focus(); });
 
   let searchTimer;
   $('search').addEventListener('input', (e) => {

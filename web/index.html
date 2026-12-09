@@ -21,7 +21,10 @@
       <button id="save-view" title="Save the current state as a named view">Save</button>
       <button id="delete-view" title="Delete the saved view">Delete</button>
     </span>
-    <input id="search" type="search" placeholder="Search ( / )" autocomplete="off" spellcheck="false">
+    <span id="search-box">
+      <input id="search" type="search" placeholder="Search ( / )" autocomplete="off" spellcheck="false">
+      <button id="search-clear" title="Clear the search" aria-label="Clear the search">×</button>
+    </span>
     <span class="bar">
       <label>Group <select id="group"></select></label>
       <details class="menu" id="filters"><summary>Filters</summary><div class="panel" id="filter-panel"></div></details>
