@@ -1,7 +1,7 @@
 // Application entry: loads data from the API, keeps the view state, and renders the toolbar and the table.
 
 import {
-  COLUMNS, COL, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
+  COLUMNS, COL, LABELS, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
   filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed,
 } from './model.js';
 import { CELLS } from './cells.js';
@@ -772,6 +772,7 @@ async function init() {
   try {
     const [meta, rows] = await Promise.all([api('GET', 'api/meta'), api('GET', 'api/rows')]);
     app.meta = meta;
+    LABELS.waiting.me = meta.me;
     app.builtins = builtinViews(meta.me);
     setRows(rows.rows);
   } catch (e) {

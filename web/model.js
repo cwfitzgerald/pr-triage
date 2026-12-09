@@ -7,14 +7,14 @@
 
 const DAY_MS = 86400000;
 
-/** Display labels for discrete values, by vocabulary. */
+/** Display labels for discrete values, by vocabulary. The application sets `waiting.me` to the login of the user. */
 export const LABELS = {
   classification: {
     ready: 'Ready', mechanical: 'Mechanical', minor_work: 'Light', major_work: 'Heavy', needs_decision: 'Decide',
     close: 'Close', status_only: 'Unreviewed',
   },
   waiting: {
-    me: 'you', maintainer: 'maintainer', author: 'author', ci: 'CI', external: 'external',
+    me: 'me', maintainer: 'maintainer', author: 'author', ci: 'CI', external: 'external',
     nobody: 'nobody', none: 'none',
   },
   wait: { '30+': '30d or more', '14-29': '14 to 29d', '7-13': '7 to 13d', '0-6': 'under 7d', none: 'no wait' },

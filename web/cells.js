@@ -49,11 +49,11 @@ const MAX_PEOPLE = 4;
 
 /**
  * One person: the picture, then the login colored by permission tier (`write`, `triage` or none).
- * The user shows as an emphasized "you". `url` is a picture URL; `tag` follows the login.
+ * The login of the user is emphasized. `url` is a picture URL; `tag` follows the login.
  */
 function person(login, { me, tier, url, title, cls = '', tag } = {}) {
   return h('span', { class: `person ${cls}${tier ? ` tier-${tier}` : ''}${login === me ? ' me' : ''}`, title: title ?? (tier ? `${login} (${tier})` : login) },
-    avatar(login, url), login === me ? h('b', { class: 'you' }, 'you') : h('span', { class: 'login' }, login), tag);
+    avatar(login, url), login === me ? h('b', { class: 'you' }, login) : h('span', { class: 'login' }, login), tag);
 }
 
 /**
