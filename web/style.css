@@ -551,12 +551,21 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; }
 .grip:hover, .grip:active { background: var(--accent); opacity: 0.5; }
 .panel-head { flex: none; padding: 8px 12px 0; background: var(--bar); border-bottom: 1px solid var(--border); }
-.panel-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.panel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 4px; }
-.panel-bar > :is(button, a) { margin-bottom: 4px; }
+/* Each line of the header stays one line: the title and the assignees shrink. */
+.panel-top { display: flex; align-items: center; gap: 8px; }
+.panel-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-bar { display: flex; align-items: center; gap: 0 8px; margin-top: 4px; }
+.panel-bar > button { margin-bottom: 4px; }
 .panel-assignees, .panel-assignees .people { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; }
-.tabs { display: flex; gap: 2px; align-self: flex-end; }
-.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 4px 10px; color: var(--muted); }
+.panel-assignees { min-width: 0; overflow: hidden; white-space: nowrap; }
+/* A narrow panel drops the "Assigned" label and some room before it cuts the people. */
+@container (width < 480px) {
+  .panel-bar { gap: 0 6px; }
+  .panel-bar > .assign-btn.panel-assignees { padding: 1px 2px; }
+  .panel-assignees > .muted:first-child:not(:last-child) { display: none; }
+}
+.tabs { flex: none; display: flex; gap: 2px; align-self: flex-end; }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 4px 6px; color: var(--muted); }
 .tabs button[aria-selected="true"] { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
 .panel-body { flex: 1; min-height: 0; }
 /* The body of the PR before, while the new one loads. */
@@ -796,7 +805,7 @@ tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity:
 .assign-btn.panel-assignees { padding: 1px 8px; }
 
 /* The review buttons of the panel header and their boxes. */
-.panel-review { display: inline-flex; gap: 6px; margin-bottom: 4px; white-space: nowrap; }
+.panel-review { flex: none; display: inline-flex; gap: 6px; margin-bottom: 4px; white-space: nowrap; }
 .rcount { margin-left: 5px; padding: 0 5px; border-radius: var(--r-pill); font-size: 11px; color: var(--bg); background: var(--orange); }
 /* The pending review is of an older commit: an approval needs a step first. */
 .rcount.stale { background: var(--red); }

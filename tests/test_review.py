@@ -14,13 +14,19 @@ SHOWN = {"id": "R_p", "comments": 2}
 class FakeClient:
     """Answers the state and node queries, and records each mutation.
 
-    `pending` is the pending review as `{id, comments, commit}`, or None. `nodes` maps a node ID
-    to its answer. `fail` names a mutation that GitHub refuses, `lost` one with no answer.
+    `pending` is the pending review as `{id, comments, commit}`, or None. `approved` is the commit
+    of the approval of the user, or None. `nodes` maps a node ID to its answer. `fail` names a
+    mutation that GitHub refuses, `lost` one with no answer. `status` is the HTTP status of the
+    answer to each mutation.
     """
 
-    def __init__(self, pending=None, head=HEAD, nodes=None, fail=None, lost=None):
+    def __init__(
+        self, pending=None, head=HEAD, nodes=None, fail=None, lost=None, approved=None, status=200
+    ):
         self.head = head
         self.pending = pending
+        self.approved = approved
+        self.status = status
         self.nodes = nodes or {}
         self.fail = fail
         self.lost = lost
@@ -40,7 +46,18 @@ class FakeClient:
                 if p
                 else []
             )
-            return {"node": {"headRefOid": self.head, "reviews": {"nodes": nodes}}}
+            # A comment after the approval does not hide it.
+            mine = {"viewerDidAuthor": True, "commit": {"oid": self.approved}}
+            return {
+                "node": {
+                    "headRefOid": self.head,
+                    "reviews": {"nodes": nodes},
+                    "latestReviews": {"nodes": [mine | {"state": "COMMENTED"}]},
+                    "latestOpinionatedReviews": {
+                        "nodes": [mine | {"state": "APPROVED"}] if self.approved else []
+                    },
+                }
+            }
         if query == review.NODE:
             return {"node": self.nodes.get(v["id"])}
         name = query.split("{")[1].split("(")[0].strip()
@@ -49,6 +66,10 @@ class FakeClient:
             raise GraphQLError([{"message": "Can not approve your own pull request"}])
         if name == self.lost:
             raise httpx.ReadTimeout("timed out")
+        if self.status != 200:
+            request = httpx.Request("POST", "https://api.github.com/graphql")
+            response = httpx.Response(self.status, request=request)
+            raise httpx.HTTPStatusError("error", request=request, response=response)
         if name == "addPullRequestReview" and "event" not in v:
             self.pending = {"id": "R_new", "comments": 0, "commit": v["head"]}
             return {name: {"pullRequestReview": {"id": "R_new"}}}
@@ -217,14 +238,32 @@ def test_refusal_has_the_github_text():
 
 def test_write_with_no_answer_can_be_done():
     c = FakeClient(lost="addPullRequestReview")
-    with pytest.raises(review.WriteUnknown, match="Reload"):
+    with pytest.raises(review.WriteUnknown, match="can have reached"):
         review.submit(c, "PR_1", "APPROVE", None, HEAD, None)
+    with pytest.raises(review.WriteUnknown, match="HTTP 502"):
+        review.submit(FakeClient(status=502), "PR_1", "APPROVE", None, HEAD, None)
+
+
+def test_http_4xx_on_a_write_is_not_done():
+    with pytest.raises(review.ReviewError, match="refused the write with HTTP 403"):
+        review.submit(FakeClient(status=403), "PR_1", "APPROVE", None, HEAD, None)
+
+
+def test_approval_of_an_approved_commit_is_refused():
+    c = FakeClient(approved=HEAD)
+    with pytest.raises(review.ReviewError, match="approved this commit already"):
+        review.submit(c, "PR_1", "APPROVE", None, HEAD, None)
+    assert c.calls == []
+    # An approval of an older commit, and another verdict, go.
+    review.submit(c, "PR_1", "COMMENT", "x", HEAD, None)
+    review.submit(FakeClient(approved="b" * 40), "PR_1", "APPROVE", None, HEAD, None)
 
 
 @pytest.fixture
 def conn(tmp_path):
     conn = db.connect(tmp_path / "t.db")
-    facts = {"approvals": [{"login": "x", "counts": True}], "changes_requested": ["me", "y"]}
+    x = {"login": "x", "counts": True, "commit": "c" * 40}
+    facts = {"approvals": [x], "changes_requested": ["me", "y"]}
     conn.execute("INSERT INTO prs VALUES ('o/r', 5, 'PR_5', 'open', NULL, ?)", (json.dumps(facts),))
     return conn
 
@@ -236,27 +275,36 @@ def stored(conn):
 
 def test_verdict_goes_into_the_row(conn):
     repo = Repo(slug="o/r")
+    x = {"login": "x", "counts": True, "commit": "c" * 40}
     # With no known permission, the association decides, as in sync.
-    review.store_verdict(conn, repo, 5, "me", True, "MEMBER")
+    review.store_verdict(conn, repo, 5, "me", True, "MEMBER", HEAD)
     f = stored(conn)
-    assert f["approvals"] == [{"login": "x", "counts": True}, {"login": "me", "counts": True}]
+    assert f["approvals"] == [x, {"login": "me", "counts": True, "commit": HEAD}]
     assert f["changes_requested"] == ["y"]
-    review.store_verdict(conn, repo, 5, "me", False, "MEMBER")
+    review.store_verdict(conn, repo, 5, "me", False, "MEMBER", HEAD)
     f = stored(conn)
-    assert f["approvals"] == [{"login": "x", "counts": True}]
+    assert f["approvals"] == [x]
     assert f["changes_requested"] == ["y", "me"]
     # A known permission decides, and the shared config keeps its permissions.
     conn.execute("INSERT INTO permissions VALUES ('o/r', 'me', 'triage')")
-    review.store_verdict(conn, repo, 5, "me", True, "MEMBER")
-    assert stored(conn)["approvals"][-1] == {"login": "me", "counts": False}
+    review.store_verdict(conn, repo, 5, "me", True, "MEMBER", HEAD)
+    assert stored(conn)["approvals"][-1] == {"login": "me", "counts": False, "commit": HEAD}
     assert repo.permissions == {}
 
 
 def test_queue_checks_the_head_and_adds_a_comment():
-    c = FakeClient()
+    c = FakeClient(approved=HEAD)
     review.queue(c, "PR_1", HEAD, "@mergifyio queue")
     assert c.calls == [("addComment", {"pr": "PR_1", "body": "@mergifyio queue"})]
-    c = FakeClient(head="b" * 40)
+    c = FakeClient(head="b" * 40, approved="b" * 40)
     with pytest.raises(review.ReviewError, match="Sync"):
+        review.queue(c, "PR_1", HEAD, "@mergifyio queue")
+    assert c.calls == []
+
+
+@pytest.mark.parametrize("approved", [None, "b" * 40])
+def test_queue_needs_an_approval_of_the_head(approved):
+    c = FakeClient(approved=approved)
+    with pytest.raises(review.ReviewError, match="not of this commit"):
         review.queue(c, "PR_1", HEAD, "@mergifyio queue")
     assert c.calls == []

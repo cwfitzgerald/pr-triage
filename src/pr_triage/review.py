@@ -19,6 +19,8 @@ STATE = """
 query($pr: ID!) { node(id: $pr) { ... on PullRequest {
   headRefOid
   reviews(states: [PENDING], first: 1) { nodes { id commit { oid } comments { totalCount } } }
+  latestReviews(first: 100) { nodes { viewerDidAuthor state commit { oid } } }
+  latestOpinionatedReviews(first: 100) { nodes { viewerDidAuthor state commit { oid } } }
 } } }
 """
 
@@ -97,7 +99,10 @@ OLD_PENDING = (
 
 
 class ReviewError(Exception):
-    """A write that GitHub or this module refused. The text is for the user."""
+    """A write that is not done: GitHub or this module refused it, or it did not reach GitHub.
+
+    The text is for the user.
+    """
 
 
 class WriteUnknown(Exception):
@@ -113,37 +118,64 @@ def run(client: Client, query: str, **variables) -> dict:
 
 
 def write(client: Client, mutation: str, **variables) -> dict:
-    """Run a mutation. Raise `WriteUnknown` if the request can have reached GitHub."""
+    """Run a mutation. Raise `ReviewError` if it is not done, `WriteUnknown` if it can be done.
+
+    An HTTP 4xx answer and a failed connection are not done. A 5xx answer, a timeout and another
+    failure after the send can be done.
+    """
     try:
         return run(client, mutation, **variables)
-    except (ReviewError, httpx.ConnectError, httpx.ConnectTimeout):
+    except ReviewError:
         raise
+    except httpx.HTTPStatusError as e:
+        status = e.response.status_code
+        if status >= 500:
+            raise unknown(f"HTTP {status}") from e
+        raise ReviewError(f"GitHub refused the write with HTTP {status}.") from e
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        raise ReviewError(f"The write did not reach GitHub ({type(e).__name__}: {e}).") from e
     except Exception as e:
-        raise WriteUnknown(
-            f"The write can have reached GitHub, but no answer came back ({type(e).__name__}: {e})."
-            " Reload the discussion before you try again."
-        ) from e
+        raise unknown(f"{type(e).__name__}: {e}") from e
 
 
-def state(client: Client, pr_id: str) -> tuple[str, dict | None]:
-    """Return the head of the PR on GitHub and the pending review of the user.
+def unknown(cause: str) -> WriteUnknown:
+    return WriteUnknown(
+        f"The write can have reached GitHub, but no answer came back ({cause})."
+        " Look at the discussion again before a retry."
+    )
+
+
+def state(client: Client, pr_id: str) -> tuple[str, dict | None, str | None]:
+    """Return the head of the PR on GitHub, the pending review of the user, and the approval.
 
     The pending review is `{id, comments, commit}`: `comments` counts all its comments, and
-    `commit` is the commit that it is of.
+    `commit` is the commit that it is of. The approval is the commit of the latest review of the
+    user if that review is an approval, else None.
     """
     pr = run(client, STATE, pr=pr_id)["node"]
     if pr is None:
         raise ReviewError("GitHub has no such PR.")
+    # As in sync, a review with a verdict wins over a later comment.
+    mine = [
+        r
+        for k in ("latestReviews", "latestOpinionatedReviews")
+        for r in pr[k]["nodes"]
+        if r["viewerDidAuthor"]
+    ]
+    latest = mine[-1] if mine else None
+    approved = (
+        (latest["commit"] or {}).get("oid") if latest and latest["state"] == "APPROVED" else None
+    )
     nodes = pr["reviews"]["nodes"]
     if not nodes:
-        return pr["headRefOid"], None
+        return pr["headRefOid"], None, approved
     r = nodes[0]
     pending = {
         "id": r["id"],
         "comments": r["comments"]["totalCount"],
         "commit": (r["commit"] or {}).get("oid"),
     }
-    return pr["headRefOid"], pending
+    return pr["headRefOid"], pending, approved
 
 
 def check_head(head: str, now: str) -> None:
@@ -200,7 +232,7 @@ def pending_review(client: Client, pr_id: str, head: str | None = None) -> str:
     With `head`, the commit of the diff that the user read, refuse if GitHub has another head:
     then the lines of the diff can differ.
     """
-    now, pending = state(client, pr_id)
+    now, pending, _ = state(client, pr_id)
     if head is not None:
         check_head(head, now)
     if pending:
@@ -248,7 +280,7 @@ def delete(client: Client, pr_id: str, comment_id: str) -> None:
 
 def discard(client: Client, pr_id: str, shown: dict | None) -> None:
     """Delete the pending review of the user with its comments, if it is `shown`."""
-    _, pending = state(client, pr_id)
+    _, pending, _ = state(client, pr_id)
     check_shown(shown, pending)
     if not pending:
         raise ReviewError("There is no pending review.")
@@ -261,12 +293,15 @@ def submit(
     """Submit the pending review with `event` (`COMMENT`, `APPROVE`, `REQUEST_CHANGES`).
 
     With no pending review, this makes a review of `head` at once. Refuse if GitHub has another
-    head, if the pending review is not `shown`, or an approval of a pending review of another
-    commit. Return the author association of the review.
+    head, if the pending review is not `shown`, an approval of a pending review of another commit,
+    and an approval of a commit that the user approved. Return the author association of the
+    review.
     """
-    now, pending = state(client, pr_id)
+    now, pending, approved = state(client, pr_id)
     check_head(head, now)
     check_shown(shown, pending)
+    if event == "APPROVE" and approved == now:
+        raise ReviewError("You approved this commit already.")
     if pending is None:
         made = write(client, CREATE, pr=pr_id, head=now, event=event, body=body)
         return made["addPullRequestReview"]["pullRequestReview"]["authorAssociation"]
@@ -277,9 +312,18 @@ def submit(
 
 
 def store_verdict(
-    conn: sqlite3.Connection, repo: Repo, number: int, me: str, approved: bool, association: str
+    conn: sqlite3.Connection,
+    repo: Repo,
+    number: int,
+    me: str,
+    approved: bool,
+    association: str,
+    head: str,
 ) -> None:
-    """Put `me` into the approvals of the stored row, or into its change requests."""
+    """Put `me` into the approvals of the stored row, or into its change requests.
+
+    `head` is the commit of the review.
+    """
     repo = replace(repo, permissions=db.permissions(conn, repo.slug))
     (text,) = conn.execute(
         "SELECT facts FROM prs WHERE repo = ? AND number = ?", (repo.slug, number)
@@ -288,7 +332,7 @@ def store_verdict(
     approvals = [a for a in f["approvals"] if a["login"] != me]
     changes = [login for login in f["changes_requested"] if login != me]
     if approved:
-        approvals.append(facts.approval(repo, me, association))
+        approvals.append(facts.approval(repo, me, association, head))
     else:
         changes.append(me)
     with conn:
@@ -302,8 +346,13 @@ def store_verdict(
 def queue(client: Client, pr_id: str, head: str, command: str) -> None:
     """Add the comment `command` to the PR, which puts it into the merge queue.
 
-    Refuse if GitHub has another head than `head`, the head that the user approved.
+    Refuse if GitHub has another head than `head`, or if the latest review of the user is not an
+    approval of that head.
     """
-    now, _ = state(client, pr_id)
+    now, _, approved = state(client, pr_id)
     check_head(head, now)
+    if approved != now:
+        raise ReviewError(
+            f"Your approval is not of this commit, {now[:7]}. Approve it, then queue it."
+        )
     write(client, COMMENT, pr=pr_id, body=command)

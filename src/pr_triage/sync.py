@@ -49,8 +49,12 @@ assignees(first: 20) {{ nodes {{ login }} }}
 reviewRequests(first: 20) {{
   nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ slug }} }} }}
 }}
-latestOpinionatedReviews(first: 50) {{ nodes {{ author {{ login }} authorAssociation state }} }}
-latestReviews(first: 50) {{ nodes {{ author {{ login }} authorAssociation state }} }}
+latestOpinionatedReviews(first: 50) {{
+  nodes {{ author {{ login }} authorAssociation state commit {{ oid }} }}
+}}
+latestReviews(first: 50) {{
+  nodes {{ author {{ login }} authorAssociation state commit {{ oid }} }}
+}}
 commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{
   state
   contexts(first: 0) {{

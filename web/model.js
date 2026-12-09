@@ -659,6 +659,51 @@ export function commentTarget(a, b) {
   };
 }
 
+/**
+ * The draft of a new thread on `t` (from `commentTarget`) in the file `path`, as `{key, target}`.
+ * The key names the lines, so one range has one draft.
+ */
+export function threadDraft(path, t) {
+  const range = t.start_line != null;
+  return {
+    key: `new:${path}:${range ? `${t.start_side}${t.start_line}-` : ''}${t.side}${t.line}`,
+    target: { path, line: t.line, side: t.side, ...(range && { start_line: t.start_line, start_side: t.start_side }) },
+  };
+}
+
+/**
+ * The keys (`LEFT10`, `RIGHT12`) of each line of the file items from the start of the draft target
+ * `t` to its end, on both sides. Empty if the items do not hold both ends.
+ */
+export function targetLines(items, t) {
+  const lines = items.filter((i) => !isGap(i) && i[0] !== '\\');
+  const at = (side, n) => lines.findIndex((i) => (side === 'LEFT' ? i[0] !== '+' && i[1] === n : i[0] !== '-' && i[2] === n));
+  const b = at(t.side, t.line);
+  const a = t.start_line != null ? at(t.start_side, t.start_line) : b;
+  if (a < 0 || b < 0) return [];
+  return lines.slice(Math.min(a, b), Math.max(a, b) + 1)
+    .flatMap((i) => [i[0] !== '+' && `LEFT${i[1]}`, i[0] !== '-' && `RIGHT${i[2]}`]).filter(Boolean);
+}
+
+/** The days that a draft stays. */
+const DRAFT_DAYS = 60;
+
+/**
+ * The drafts of the parsed store that are at most 60 days old at `now`. An entry of another form
+ * is left out: a draft has a text and a time, and a draft of a new thread (`…:new:…`) has a target.
+ */
+export function liveDrafts(stored, now) {
+  const target = (t) => typeof t?.path === 'string' && Number.isInteger(t.line) && ['LEFT', 'RIGHT'].includes(t.side);
+  return Object.fromEntries(Object.entries(stored && typeof stored === 'object' ? stored : {}).filter(([k, d]) =>
+    typeof d?.text === 'string' && now - Date.parse(d.at) <= DRAFT_DAYS * 86400000 && (!k.includes(':new:') || target(d.target))));
+}
+
+/** The approval of `me` on the row: `head` if it is of the head of the row, `old` if of another commit, else null. */
+export function myApproval(row, me) {
+  const a = (row.approvals ?? []).find((x) => x.login === me);
+  return !a ? null : a.commit === row.head_sha ? 'head' : 'old';
+}
+
 /** The text of a GitHub suggestion with the lines, in a fence longer than each backtick run in them. */
 export function suggestion(lines) {
   const run = Math.max(0, ...lines.map((l) => Math.max(0, ...(l.match(/`+/g) ?? []).map((m) => m.length))));

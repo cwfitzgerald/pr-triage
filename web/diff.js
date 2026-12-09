@@ -1,7 +1,7 @@
 // The diff tab: filters by file class, the tree of changed files, and the diff of each file.
 
 import { h, avatar, placeBox } from './dom.js';
-import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText, plural, suggestion } from './model.js';
+import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText, plural, suggestion, threadDraft, targetLines } from './model.js';
 import { threadCard } from './discussion.js';
 import { editor } from './review.js';
 
@@ -54,7 +54,8 @@ function rowKeys(row) {
  * review comments, and `canComment`.
  */
 function fileSection(file, env) {
-  const s = { file, items: fileItems(file), threads: [], rows: [], drafted: new Set() };
+  // `drafted` maps the key of each line of a draft (`RIGHT12`) to the draft as `[key, target]`.
+  const s = { file, items: fileItems(file), threads: [], rows: [], drafted: new Map() };
   const hunks = hunkIndex(file);
   /** The line at row `i` in column `col` as `{i, col, item, place}`, or null if it takes no comment. */
   s.line = (i, col) => {
@@ -220,10 +221,11 @@ function fileSection(file, env) {
     const after = new Map([...Object.entries(marks)].flatMap(([side, m]) => [...m.keys()].map((n) => [`${side}${n}`, sig(side, n)])));
     update(new Set([...before.keys(), ...after.keys()].filter((k) => before.get(k) !== after.get(k))));
   };
-  /** Marks the lines with a draft: a set of keys such as `RIGHT12`. */
-  s.setDrafts = (keys) => {
-    const changed = new Set([...keys, ...s.drafted].filter((k) => keys.has(k) !== s.drafted.has(k)));
-    s.drafted = keys;
+  /** Marks each line of the drafts of new threads in the file, given as `[key, target]`. */
+  s.setDrafts = (drafts) => {
+    const next = new Map(drafts.flatMap((d) => targetLines(s.items, d[1]).map((k) => [k, d])));
+    const changed = new Set([...next.keys(), ...s.drafted.keys()].filter((k) => next.get(k)?.[0] !== s.drafted.get(k)?.[0]));
+    s.drafted = next;
     if (!note) update(changed);
   };
   return s;
@@ -297,6 +299,8 @@ export function renderDiff(data, row, rv) {
   /** True after a drag from the add button moved to another line. */
   let dragged = false;
   const cbox = h('div', { class: 'tpop cbox', hidden: true });
+  // An error text changes the height of the editor.
+  new ResizeObserver(queue).observe(cbox);
   const span = () => [Math.min(sel.a.i, sel.b.i), Math.max(sel.a.i, sel.b.i)];
   const rowAt = (i) => sel.s.el.querySelector(`[data-i="${i}"]`);
   const addButton = (at) => at?.s.el.querySelector(`[data-i="${at.i}"]`)?.querySelector(`[data-col="${at.col}"] .cadd`);
@@ -361,13 +365,12 @@ export function renderDiff(data, row, rv) {
     cbox.style.top = `${top - box.top}px`;
   }
 
-  /** Opens the editor of a new comment on the selected lines. */
-  function compose() {
-    const target = commentTarget(sel.a, sel.b);
-    const one = !target.start_line;
-    const path = sel.s.file.path;
-    const key = `new:${path}:${one ? '' : `${target.start_side}${target.start_line}-`}${target.side}${target.line}`;
-    const info = { target: { path, line: target.line, side: target.side, ...(!one && { start_line: target.start_line, start_side: target.start_side }) } };
+  /** Opens the editor of a new comment on the selected lines, or of the `draft` `{key, target}` on them. */
+  function compose(draft = null) {
+    const { key, target } = draft ?? threadDraft(sel.s.file.path, commentTarget(sel.a, sel.b));
+    const one = target.start_line == null;
+    const path = target.path;
+    const info = { target };
     // A change of the lines keeps the text.
     if (composing && composing !== key) rv.moveDraft(composing, key, info);
     composing = key;
@@ -390,7 +393,7 @@ export function renderDiff(data, row, rv) {
     const ed = editor(rv, key, {
       label: 'Add review comment', placeholder: 'Leave a comment', info: () => info,
       close: () => composing === key && close(), back: () => addButton(from)?.focus(),
-      send: (text) => rv.post('thread', { head: data.head, ...info.target, body: text }),
+      send: (text) => rv.post('thread', { head: data.head, ...target, body: text }),
       extra: [target.side === 'RIGHT' && (one || target.start_side === 'RIGHT') && suggest],
     });
     cbox.replaceChildren(h('div', { class: 'apop-title' }, `Comment on ${where} of `, h('code', null, path)), ed);
@@ -444,8 +447,12 @@ export function renderDiff(data, row, rv) {
     if (!button) return;
     // A click after a drag only ends the drag. A key press has no pointer press before it.
     if (e.detail && dragged) return void (dragged = false);
+    const [s, at] = lineOf(button);
+    // A click on a line of a draft opens that draft.
+    const draft = !e.shiftKey && s.drafted.get(`${at.place.side}${at.place.line}`);
+    if (draft) return void rv.compose(...draft);
     if (!e.detail) {
-      select(...lineOf(button), e.shiftKey);
+      select(s, at, e.shiftKey);
       paint();
     }
     compose();
@@ -459,10 +466,10 @@ export function renderDiff(data, row, rv) {
   const showThreads = (d) => {
     const threads = d.items.filter((i) => i.kind === 'thread');
     const byPath = Map.groupBy(threads, (t) => t.path);
-    const drafts = Map.groupBy(rv.drafts('new:').map(([, x]) => x.target).filter(Boolean), (t) => t.path);
+    const drafts = Map.groupBy(rv.drafts('new:').map(([key, x]) => [key, x.target]), ([, t]) => t.path);
     for (const s of sections) {
       s.setThreads(byPath.get(s.file.path) ?? []);
-      s.setDrafts(new Set((drafts.get(s.file.path) ?? []).map((t) => `${t.side}${t.line}`)));
+      s.setDrafts(drafts.get(s.file.path) ?? []);
     }
     if (!pop.matches(':popover-open')) return;
     const byId = new Map(threads.map((t) => [t.id, t]));
@@ -481,14 +488,15 @@ export function renderDiff(data, row, rv) {
     addButton(from)?.focus();
     return true;
   };
-  /** Opens the editor of a draft at its lines. False if the diff does not show them. */
-  rv.compose = (t) => {
+  /** Opens the editor of the draft `key` at the lines of its target `t`. False if the diff does not show them. */
+  rv.compose = (key, t) => {
     const s = sections.find((x) => x.file.path === t.path);
     if (!s || !env.canComment) return false;
     const col = options.split ? (t.side === 'LEFT' ? 'old' : 'new') : 'both';
     const b = s.find(t.side, t.line, col);
-    const a = t.start_line ? s.find(t.start_side, t.start_line, col) : b;
-    if (!a || !b || !commentTarget(a, b)) return false;
+    // In the split view, a range from a removed line to an added line starts in the other column: only its end is marked.
+    const a = (t.start_line != null && s.find(t.start_side, t.start_line, col)) || b;
+    if (!b) return false;
     if (s.el.hidden) {
       selected.clear();
       for (const c of chips) c.setAttribute('aria-pressed', 'false');
@@ -502,7 +510,7 @@ export function renderDiff(data, row, rv) {
     opener = { s, i: b.i, col };
     paint();
     rowAt(b.i).scrollIntoView({ block: 'center' });
-    compose();
+    compose({ key, target: t });
     return true;
   };
 

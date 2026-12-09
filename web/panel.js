@@ -69,23 +69,26 @@ export function openPanel(row, ctx, id) {
   const mine = current = { row, bodies, buttons, rv };
   rv.reread = () => readDiscussion(mine, true);
   rv.onDrafts = () => current === mine && rv.data && showDiscussion(rv.data);
-  rv.openDraft = (target) => {
+  rv.openDraft = (key, target) => {
+    if (rv.row.state !== 'open') return ctx.flash(`#${row.number} is ${rv.row.state}: it takes no new review comments.`);
     select('diff');
-    if (!rv.compose?.(target)) ctx.flash('The diff does not show the lines of this draft.');
+    if (!rv.compose) ctx.flash('The diff is not read yet.');
+    else if (!rv.compose(key, target)) ctx.flash('The diff does not show the lines of this draft.');
   };
   mark(true);
   panel.replaceChildren(
     grip(),
     h('header', { class: 'panel-head' },
-      h('div', { class: 'panel-title' }, extLink(row.url, h('span', { class: 'muted' }, `#${row.number} `), row.title)),
+      h('div', { class: 'panel-top' },
+        h('div', { class: 'panel-title', title: `#${row.number} ${row.title}` }, extLink(row.url, h('span', { class: 'muted' }, `#${row.number} `), row.title)),
+        extLink(row.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
+        h('button', { title: 'Read the diff and the discussion again', onclick: () => load(true) }, '↻'),
+        h('button', { title: 'Close (Esc)', onclick: closePanel }, '✕')),
       h('div', { class: 'panel-bar' },
         h('span', { class: 'tabs', role: 'tablist' }, [...buttons.values()]),
         assignees(row, ctx),
         h('span', { class: 'spacer' }),
-        reviewButtons(rv),
-        extLink(row.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
-        h('button', { title: 'Read the diff and the discussion again', onclick: () => load(true) }, '↻'),
-        h('button', { title: 'Close (Esc)', onclick: closePanel }, '✕'))),
+        reviewButtons(rv))),
     ...bodies.values());
   panel.style.width = localStorage.getItem(WIDTH_KEY) ?? '';
   panel.hidden = false;
@@ -137,12 +140,12 @@ const failed = (e) => [h('p', { class: 'bad pad' }, `${e.message} `, h('button',
 
 /**
  * Reads the discussion of the open PR `mine`. `fresh` makes the server read it from GitHub. The tab
- * shows a failure if it has no discussion; else the toolbar shows it.
+ * shows a failure if it has no discussion; else the toolbar shows it. Returns a promise of the end.
  */
 function readDiscussion(mine, fresh) {
   const { row, rv, bodies } = mine;
-  const apply = rv.begin();
-  getJson(`api/discussion/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then(apply, (e) => {
+  const apply = rv.begin(true);
+  return getJson(`api/discussion/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then(apply, (e) => {
     if (current !== mine) return;
     const old = bodies.get('discussion');
     if (rv.data) {

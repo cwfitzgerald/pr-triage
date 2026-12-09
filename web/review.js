@@ -1,29 +1,29 @@
 // The review of the user in the side panel: the drafts and the text editors of the review writes,
-// and the Review and Approve now boxes of the panel header.
+// and the Review and Approve boxes of the panel header.
 
 import { h, placeBox, postJson } from './dom.js';
-import { plural } from './model.js';
+import { plural, liveDrafts, myApproval } from './model.js';
 
 const DRAFTS_KEY = 'pr-triage.drafts';
 
 /**
  * The text of each editor that did not send, by PR and editor key, as `{text, at, target?, event?}`.
  * `target` is the place of a new thread, and `event` the verdict of the Review box. The browser
- * keeps them.
+ * keeps them; each read and each change reads the store again, so two tabs keep the drafts of each other.
  */
-const drafts = new Map(Object.entries((() => {
+function stored() {
   try {
-    return JSON.parse(localStorage.getItem(DRAFTS_KEY)) ?? {};
+    return liveDrafts(JSON.parse(localStorage.getItem(DRAFTS_KEY)), Date.now());
   } catch {
     return {};
   }
-})()));
+}
 
 /**
  * The review state of the PR in the panel: the row, the newest discussion response in `data`,
- * and the head of the diff that the diff tab shows in `head`. `show(data)` shows a discussion
- * response. The panel and the tabs add the hooks `reread`, `refresh`, `onThreads`, `onDrafts`,
- * `compose`, `openDraft` and `closeBoxes`.
+ * the head of the diff that the diff tab shows in `head`, and `busy` while a read after a write
+ * runs. `show(data)` shows a discussion response. The panel and the tabs add the hooks `reread`,
+ * `refresh`, `onThreads`, `onDrafts`, `compose`, `openDraft` and `closeBoxes`.
  */
 export function makeReview(row, ctx, show) {
   const id = (key) => `${row.repo}#${row.number}:${key}`;
@@ -31,19 +31,23 @@ export function makeReview(row, ctx, show) {
   let seq = 0;
   let shown = 0;
   const rv = {
-    row, ctx, data: null, head: null,
-    draft: (key) => drafts.get(id(key)),
-    /** Stores the text of an editor with `info`, or removes the draft if the text is empty. */
+    row, ctx, data: null, head: null, busy: false,
+    draft: (key) => stored()[id(key)],
+    /**
+     * Stores the text of an editor with `info`. An empty text removes the draft, unless `info`
+     * has a verdict: the Review box keeps it.
+     */
     setDraft(key, text, info = {}) {
-      const had = drafts.has(id(key));
-      if (text) drafts.set(id(key), { ...drafts.get(id(key)), ...info, text, at: new Date().toISOString() });
-      else drafts.delete(id(key));
-      localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
-      // A draft of a new thread shows in the discussion and on its line.
-      if (key.startsWith('new:') && had !== drafts.has(id(key))) rv.onDrafts?.();
+      const all = stored();
+      const had = id(key) in all;
+      if (text || info.event) all[id(key)] = { ...all[id(key)], ...info, text, at: new Date().toISOString() };
+      else delete all[id(key)];
+      localStorage.setItem(DRAFTS_KEY, JSON.stringify(all));
+      // A draft of a new thread shows in the discussion and on its lines.
+      if (key.startsWith('new:') && had !== id(key) in all) rv.onDrafts?.();
     },
     /** The drafts of the PR whose key starts with `prefix`, as `[key, draft]`. */
-    drafts: (prefix) => [...drafts].filter(([k]) => k.startsWith(id(prefix))).map(([k, d]) => [k.slice(id('').length), d]),
+    drafts: (prefix) => Object.entries(stored()).filter(([k]) => k.startsWith(id(prefix))).map(([k, d]) => [k.slice(id('').length), d]),
     /** Moves the draft of `from` to `to` with `info`, if `to` has none. */
     moveDraft(from, to, info) {
       const d = rv.draft(from);
@@ -51,14 +55,35 @@ export function makeReview(row, ctx, show) {
       rv.setDraft(from, '');
       rv.setDraft(to, d.text, { ...d, ...info });
     },
-    /** A function that shows a discussion response if no newer one shows. Call it when the read starts. */
-    begin() {
+    /**
+     * A function that shows a discussion response if no newer one shows. Call it when the read
+     * starts. The response of a `read` closes the Review or Approve box, which shows the state that
+     * it opened with.
+     */
+    begin(read = false) {
       const n = ++seq;
       return (data) => {
         if (n <= shown) return;
         shown = n;
+        if (read) closeForNewState(ctx);
         show(data);
       };
+    },
+    /**
+     * Reads the discussion from GitHub. The review buttons are disabled until the read ends; then
+     * the focus goes to `anchor`, the button of the box, if no shown element has it.
+     */
+    async recheck(anchor = pop.anchor) {
+      rv.busy = true;
+      rv.refresh?.();
+      try {
+        await rv.reread?.();
+      } finally {
+        rv.busy = false;
+        rv.refresh?.();
+        const el = document.activeElement;
+        if (el === document.body || !el.checkVisibility()) anchor?.focus();
+      }
     },
     /** The head of the diff that the user read, else the head of the row. */
     headSha: () => rv.head ?? rv.row.head_sha,
@@ -67,24 +92,44 @@ export function makeReview(row, ctx, show) {
     /**
      * Makes a review write and shows the new discussion. It throws the error text of the server.
      * After a refusal of a submit or a discard, the discussion is read again, so that the panel shows
-     * the state of GitHub.
+     * the state of GitHub. A submit or a queue with an unknown or partial result closes the box,
+     * shows the text in the toolbar and reads the discussion again.
      */
     async post(action, body) {
       const apply = rv.begin();
+      const verdict = action === 'submit' || action === 'queue';
       let data;
       try {
         data = await postJson(`api/review/${row.repo}/${row.number}/${action}`, body);
       } catch (e) {
-        if (e.status === 422 && (action === 'submit' || action === 'discard')) rv.reread?.();
+        if (e.status === 502 && verdict) unknown(rv, e.message);
+        else if (e.status === 422 && (action === 'submit' || action === 'discard')) rv.recheck();
         throw e;
       }
       ctx.replaceRow(data.row);
       if (data.discussion) apply(data.discussion);
-      else rv.reread?.();
+      if (data.error && verdict) unknown(rv, data.error);
+      else if (!data.discussion) rv.recheck();
       return data;
     },
   };
   return rv;
+}
+
+/** Closes the Review or Approve box, shows `message` in the toolbar and reads the discussion again. */
+function unknown(rv, message) {
+  const anchor = pop.anchor;
+  closeReviewBox();
+  rv.ctx.flash(message);
+  rv.recheck(anchor);
+}
+
+/** Closes an open Review or Approve box for a new discussion, and says so in the toolbar with the error that the box showed. */
+function closeForNewState(ctx) {
+  if (!pop.matches(':popover-open')) return;
+  const error = pop.querySelector('.editor-error')?.textContent;
+  closeWith(pop.firstChild, pop.anchor);
+  ctx.flash(`${error ? `${error} ` : ''}The discussion was read again, so the box closed. Open it again to see the current state.`);
 }
 
 /** The pending review of the user if it is of an older commit than the head of the row, else null. */
@@ -94,6 +139,27 @@ function stalePending(rv) {
 }
 
 const staleText = (p) => `Your pending review (${plural(p.comments, 'comment')}) is of an older commit, ${p.commit.slice(0, 7)}. To approve, first submit it as a comment or discard it.`;
+
+/** The line about the pending comments that the review publishes. */
+const pendingLine = (ref) => h('p', { class: 'muted' }, ref?.comments ? `The review publishes your ${plural(ref.comments, 'pending comment')}.` : 'You have no pending comments.');
+
+/** The line about the drafts of the PR that are not sent, or null. */
+function draftsLine(rv) {
+  const n = rv.drafts('').filter(([k, d]) => k !== 'review' && k !== 'approve' && d.text).length;
+  return n > 0 && h('p', { class: 'muted' }, n === 1 ? '1 draft is not sent and is not part of this review.' : `${n} drafts are not sent and are not part of this review.`);
+}
+
+/**
+ * The notice about a pending review of an older commit, with `Submit as comment` and `Discard`.
+ * The writes run in the editor `ed` and send `ref` and `head`, the pending review and the commit
+ * that the box shows. After a write, `reopen` shows the box with the new state.
+ */
+function staleNotice(rv, stale, ref, head, ed, reopen) {
+  const act = (text, fn, cls) => h('button', { class: cls, onclick: fn }, text);
+  return h('div', { class: 'notice' }, h('p', null, staleText(stale)),
+    act('Submit as comment', () => ed.run(() => rv.post('submit', { event: 'COMMENT', body: '', head, pending: ref }), true, reopen)),
+    ' ', act('Discard', () => discard(ref) && ed.run(() => rv.post('discard', { pending: ref }), true, reopen), 'danger'));
+}
 
 /**
  * Runs the write `fn` with the controls of `box` (a fieldset) disabled. The `error` of a response
@@ -148,7 +214,7 @@ export function editor(rv, key, opts) {
     try {
       await write(rv, box(), () => fn(text));
     } catch (e) {
-      if (!keep && text !== initial) rv.setDraft(key, text, info());
+      if (!keep && (text !== initial || info().event)) rv.setDraft(key, text, info());
       report(rv, el, error, e.message);
       area.focus();
       return;
@@ -203,27 +269,39 @@ export function closeReviewBox() {
   if (pop.matches(':popover-open')) pop.hidePopover();
 }
 
+/** True if the box is open and shows `el`. */
+const isOpen = (el) => pop.matches(':popover-open') && pop.contains(el);
+
 /** Closes the box if it still shows `el`, and focuses the anchor. */
 function closeWith(el, anchor) {
-  if (!pop.contains(el)) return;
+  if (!isOpen(el)) return;
   closeReviewBox();
   anchor.focus();
 }
 
-/** The box to submit the pending review, or to make a review, with a body and a verdict. */
+/**
+ * The box to submit the pending review, or to make a review, with a body and a verdict. It sends
+ * the pending review and the head that it shows.
+ */
 function reviewBox(anchor, rv) {
-  const pending = rv.data?.pending;
+  const ref = rv.pendingRef();
+  const head = rv.headSha();
   const stale = stalePending(rv);
   const own = rv.row.author === rv.ctx.me;
-  const verdict = rv.draft('review')?.event ?? 'COMMENT';
+  // GitHub has an approval of this commit by the user already: the server refuses a second one.
+  const done = myApproval(rv.row, rv.ctx.me) === 'head';
+  const noApprove = stale ? staleText(stale) : done && 'You approved this commit already.';
+  const kept = rv.draft('review')?.event ?? 'COMMENT';
+  // A kept approval that the box cannot send becomes a comment.
+  const verdict = kept === 'APPROVE' && noApprove ? 'COMMENT' : kept;
   const events = [['COMMENT', 'Comment'], ['APPROVE', 'Approve'], ['REQUEST_CHANGES', 'Request changes']];
   // GitHub refuses an approval or a change request on a PR of its author.
   const choice = own ? h('p', { class: 'muted' }, 'This is your PR: the review is a comment.')
     : h('fieldset', { class: 'rchoice' }, h('legend', null, 'Verdict'),
-      events.map(([value, text]) => h('label', { title: value === 'APPROVE' && stale ? staleText(stale) : null },
+      events.map(([value, text]) => h('label', { title: value === 'APPROVE' && noApprove ? noApprove : null },
         h('input', {
-          type: 'radio', name: `event-${rv.row.number}`, value, checked: value === verdict && !(value === 'APPROVE' && stale),
-          disabled: value === 'APPROVE' && stale, onchange: () => rv.setDraft('review', ed.area.value, { event: value }),
+          type: 'radio', name: `event-${rv.row.number}`, value, checked: value === verdict,
+          disabled: value === 'APPROVE' && !!noApprove, onchange: () => rv.setDraft('review', ed.area.value, { event: value }),
         }), ` ${text}`)));
   const event = () => choice.querySelector('input:checked')?.value ?? 'COMMENT';
   const ed = editor(rv, 'review', {
@@ -231,77 +309,74 @@ function reviewBox(anchor, rv) {
     close: () => closeWith(ed, anchor), info: () => ({ event: event() }),
     send: (body) => {
       // GitHub needs a body for a comment or a change request that has no inline comment.
-      if (!body.trim() && event() !== 'APPROVE' && !pending?.comments) throw new Error('Write a summary, or add inline comments first.');
-      return rv.post('submit', { event: event(), body, head: rv.headSha(), pending: rv.pendingRef() });
+      if (!body.trim() && event() !== 'APPROVE' && !ref?.comments) throw new Error('Write a summary, or add inline comments first.');
+      return rv.post('submit', { event: event(), body, head, pending: ref });
     },
-    extra: [pending && h('button', { class: 'danger', onclick: () => discard(rv) && ed.run(() => rv.post('discard', { pending: rv.pendingRef() }), true) }, 'Discard pending comments')],
+    extra: [ref && !stale && h('button', { class: 'danger', onclick: () => discard(ref) && ed.run(() => rv.post('discard', { pending: ref }), true) }, 'Discard pending comments')],
   });
   ed.box = openBox(anchor,
     h('div', { class: 'apop-title' }, `Review of #${rv.row.number}`),
-    stale && h('p', { class: 'notice' }, staleText(stale)),
-    h('p', { class: 'muted' }, pending?.comments ? `The review publishes your ${plural(pending.comments, 'pending comment')}.` : 'You have no pending comments.'),
-    choice, ed);
+    stale && staleNotice(rv, stale, ref, head, ed, () => isOpen(ed) && reviewBox(anchor, rv)),
+    pendingLine(ref), draftsLine(rv), choice, ed);
 }
 
-/** Asks the user to confirm the discard of the pending review. */
-const discard = (rv) => confirm(`Delete your pending review with ${plural(rv.data.pending.comments, 'comment')}? This cannot be undone.`);
-
-/** True if the user approved the PR. */
-const approved = (rv) => (rv.row.approvals ?? []).some((a) => a.login === rv.ctx.me);
+/** Asks the user to confirm the discard of the pending review `ref`. */
+const discard = (ref) => confirm(`Delete your pending review with ${plural(ref.comments, 'comment')}? This cannot be undone.`);
 
 /**
- * The box to approve at once, with an optional message, and to queue the PR for merge. After an
- * approval of the user, the box only queues the PR.
+ * The box to approve the head at once, with an optional message, and to queue the PR for merge.
+ * After an approval of the head by the user, the box only queues the PR. It sends the pending review
+ * and the head that it shows.
  */
 function approveBox(anchor, rv) {
-  const pending = rv.data?.pending;
+  const ref = rv.pendingRef();
   const stale = stalePending(rv);
   const command = rv.ctx.queueCommand(rv.row.repo);
+  const mine = myApproval(rv.row, rv.ctx.me);
+  const head = rv.headSha();
+  const commit = head.slice(0, 7);
   const close = () => closeWith(ed ?? box, anchor);
   let ed = null;
   let box = null;
-  if (approved(rv)) {
+  if (mine === 'head') {
     const error = h('div', { class: 'bad editor-error', role: 'alert' });
     const queue = async () => {
       if (box.disabled) return;
       error.textContent = '';
       try {
-        await write(rv, box, () => rv.post('queue', { head: rv.headSha() }));
+        await write(rv, box, () => rv.post('queue', { head }));
       } catch (e) {
         return report(rv, box, error, e.message);
       }
       close();
     };
+    const go = h('button', { class: 'primary', onclick: queue }, 'Queue for merge');
     box = openBox(anchor,
       h('div', { class: 'apop-title' }, `#${rv.row.number} is approved`),
-      h('p', { class: 'muted' }, `You approved this PR. Queue for merge adds the comment “${command}”.`), error,
-      h('div', { class: 'editor-bar' }, h('span', { class: 'spacer' }),
-        h('button', { onclick: close }, 'Cancel'), h('button', { class: 'primary', onclick: queue }, 'Queue for merge')));
+      h('p', { class: 'muted' }, `You approved this commit, ${commit}. Queue for merge adds the comment “${command}”.`), error,
+      h('div', { class: 'editor-bar' }, h('span', { class: 'spacer' }), h('button', { onclick: close }, 'Cancel'), go));
+    go.focus();
     return;
   }
   // The approval needs the head of the diff, so that the server can check it.
-  const approve = (queue) => (body) => rv.post('submit', { event: 'APPROVE', body, head: rv.headSha(), pending: rv.pendingRef(), ...(queue && { queue }) });
+  const approve = (queue) => (body) => rv.post('submit', { event: 'APPROVE', body, head, pending: ref, ...(queue && { queue }) });
   ed = editor(rv, 'approve', {
     label: 'Approve', placeholder: 'Message (optional)', rows: 3, empty: true, close, blocked: !!stale,
     send: approve(false),
     extra: command ? [['Approve and queue for merge', approve(true)]] : [],
   });
-  // A way out of a pending review of an older commit, in place: the box shows the new state after it.
-  const again = () => pop.contains(ed) && approveBox(anchor, rv);
-  const out = (text, fn, cls) => h('button', { class: cls, onclick: () => fn() }, text);
   ed.box = openBox(anchor,
-    h('div', { class: 'apop-title' }, `Approve #${rv.row.number}`),
-    stale && h('div', { class: 'notice' }, h('p', null, staleText(stale)),
-      out('Submit as comment', () => ed.run(() => rv.post('submit', { event: 'COMMENT', body: '', head: rv.headSha(), pending: rv.pendingRef() }), true, again)),
-      ' ', out('Discard', () => discard(rv) && ed.run(() => rv.post('discard', { pending: rv.pendingRef() }), true, again), 'danger')),
-    !stale && pending?.comments > 0 && h('p', null, `The approval also publishes your ${plural(pending.comments, 'pending comment')}.`),
+    h('div', { class: 'apop-title' }, `Approve commit ${commit} of #${rv.row.number}`),
+    stale && staleNotice(rv, stale, ref, head, ed, () => isOpen(ed) && approveBox(anchor, rv)),
+    mine === 'old' && h('p', { class: 'muted' }, 'You approved an older commit.'),
+    pendingLine(ref), draftsLine(rv),
     command && h('p', { class: 'muted' }, `Queue for merge adds the comment “${command}”.`),
     ed);
 }
 
 /**
- * The Review and Approve now buttons of the panel header. `rv.refresh()` shows a new state of the
- * row and of the discussion on them. A closed PR has neither, and a PR of the user has no Approve now.
+ * The Review and Approve buttons of the panel header. `rv.refresh()` shows a new state of the
+ * row and of the discussion on them. A closed PR has neither, and a PR of the user has no Approve.
  */
 export function reviewButtons(rv) {
   // The press that closes the box of a button must not open it again.
@@ -323,19 +398,24 @@ export function reviewButtons(rv) {
     const { row, ctx } = rv;
     const n = rv.data?.pending?.comments ?? 0;
     const stale = stalePending(rv);
-    const yes = approved(rv);
+    const mine = myApproval(row, ctx.me);
+    const yes = mine === 'head';
     const command = ctx.queueCommand(row.repo);
+    // The boxes need the pending review from a discussion read.
+    const wait = rv.busy || !rv.data;
     review.hidden = row.state !== 'open';
-    review.title = stale ? staleText(stale) : 'Submit your review';
+    review.disabled = wait;
+    review.title = wait ? 'Reading the discussion.' : stale ? staleText(stale) : 'Submit your review';
     count.hidden = n === 0;
     count.textContent = String(n);
     count.classList.toggle('stale', !!stale);
     count.title = plural(n, 'pending comment');
     approve.hidden = row.state !== 'open' || row.author === ctx.me;
-    approve.textContent = yes ? 'Approved ✓' : 'Approve now';
+    approve.textContent = yes ? 'Approved ✓' : 'Approve';
     approve.classList.toggle('approved', yes);
-    approve.disabled = yes && !command;
-    approve.title = !yes ? 'Approve this PR' : command ? 'You approved this PR. Queue it for merge.' : 'You approved this PR.';
+    approve.disabled = wait || (yes && !command);
+    approve.title = wait ? 'Reading the discussion.' : mine === 'old' ? 'You approved an older commit. Approve this commit.'
+      : !yes ? 'Approve this PR' : command ? 'You approved this commit. Queue it for merge.' : 'You approved this commit.';
   };
   rv.refresh();
   return h('span', { class: 'panel-review' }, review, approve);

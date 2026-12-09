@@ -64,9 +64,12 @@ def is_maintainer(repo: Repo, login: str | None, association: str | None) -> boo
     return association in {"MEMBER", "OWNER"} or login in repo.extra_maintainers
 
 
-def approval(repo: Repo, login: str | None, association: str | None) -> dict:
-    """Return an entry of `approvals`. `counts` is true for a maintainer."""
-    return {"login": login, "counts": is_maintainer(repo, login, association)}
+def approval(repo: Repo, login: str | None, association: str | None, commit: str | None) -> dict:
+    """Return an entry of `approvals`. `counts` is true for a maintainer.
+
+    `commit` is the commit that the approval is of.
+    """
+    return {"login": login, "counts": is_maintainer(repo, login, association), "commit": commit}
 
 
 def is_command(repo: Repo, body: str) -> bool:
@@ -336,7 +339,9 @@ def build(repo: Repo, node: dict) -> dict:
             if (r := n["requestedReviewer"])
         ],
         "approvals": [
-            approval(repo, login_of(r["author"]), r["authorAssociation"])
+            approval(
+                repo, login_of(r["author"]), r["authorAssociation"], (r["commit"] or {}).get("oid")
+            )
             for r in reviews
             if r["state"] == "APPROVED"
         ],

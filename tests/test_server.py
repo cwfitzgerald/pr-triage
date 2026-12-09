@@ -5,6 +5,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -152,25 +153,38 @@ class ReviewClient:
     """Records the review mutations. The PR has no pending review.
 
     `heads` are the heads that the state reads see, one for each read; the last one stays.
-    `fail` names a mutation that GitHub refuses.
+    `fail` names a mutation that GitHub refuses. `approved` is the commit of the approval of the
+    user; an approval sets it.
     """
 
-    def __init__(self, heads=("a" * 40,), fail=None):
+    def __init__(self, heads=("a" * 40,), fail=None, approved=None):
         self.heads = list(heads)
         self.fail = fail
+        self.approved = approved
         self.nodes = {}
         self.calls = []
 
     def run(self, query, **v):
         if query == server.review.STATE:
             head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
-            return {"node": {"headRefOid": head, "reviews": {"nodes": []}}}
+            mine = {"viewerDidAuthor": True, "state": "APPROVED"}
+            latest = [mine | {"commit": {"oid": self.approved}}] if self.approved else []
+            return {
+                "node": {
+                    "headRefOid": head,
+                    "reviews": {"nodes": []},
+                    "latestReviews": {"nodes": []},
+                    "latestOpinionatedReviews": {"nodes": latest},
+                }
+            }
         if query == server.review.NODE:
             return {"node": self.nodes.get(v["id"])}
         name = query.split("{")[1].split("(")[0].strip()
         self.calls.append(name)
         if name == self.fail:
             raise GraphQLError([{"message": "refused"}])
+        if v.get("event") == "APPROVE":
+            self.approved = v["head"]
         return {name: {"pullRequestReview": {"id": "R", "authorAssociation": "MEMBER"}}}
 
 
@@ -219,7 +233,10 @@ def test_review_writes(tmp_path, monkeypatch):
     fake.calls.clear()
     out = client.post(f"{URL}/submit", json=APPROVE).json()
     assert fake.calls == ["addPullRequestReview"]
-    assert out["row"]["approvals"] == [{"login": "me", "counts": True}]
+    assert out["row"]["approvals"] == [{"login": "me", "counts": True, "commit": "a" * 40}]
+    # A second approval of the same commit is refused.
+    again = client.post(f"{URL}/submit", json=APPROVE)
+    assert again.status_code == 422 and again.json()["error"] == "You approved this commit already."
     # A pending review that the UI did not show.
     shown = {**APPROVE, "pending": {"id": "R_p", "comments": 1}}
     mismatch = client.post(f"{URL}/submit", json=shown)
@@ -290,6 +307,9 @@ def test_queue(tmp_path, monkeypatch):
         ).status_code
         == 400
     )
+    # With no approval of the user, the queue action is refused.
+    refused = client.post(f"{URL}/queue", json={"head": "a" * 40})
+    assert refused.status_code == 422 and "not of this commit" in refused.json()["error"]
     out = client.post(f"{URL}/submit", json={**APPROVE, "queue": True}).json()
     assert out["error"] is None and fake.calls == ["addPullRequestReview", "addComment"]
     # The queue action alone checks the head first.
@@ -297,6 +317,32 @@ def test_queue(tmp_path, monkeypatch):
     assert client.post(f"{URL}/queue", json={"head": "a" * 40}).is_success
     stale = client.post(f"{URL}/queue", json={"head": "b" * 40})
     assert stale.status_code == 422 and fake.calls == ["addComment"]
+
+
+def test_queue_needs_an_approval_of_the_head(tmp_path, monkeypatch):
+    fake = ReviewClient(approved="b" * 40)
+    client = review_app(tmp_path, monkeypatch, fake, queue_command="q")
+    refused = client.post(f"{URL}/queue", json={"head": "a" * 40})
+    assert refused.status_code == 422 and "not of this commit, aaaaaaa" in refused.json()["error"]
+    assert fake.calls == []
+    # An approval of an older commit does not stop a new approval.
+    out = client.post(f"{URL}/submit", json={**APPROVE, "queue": True}).json()
+    assert out["error"] is None and fake.calls == ["addPullRequestReview", "addComment"]
+
+
+def test_failed_read_before_a_write(tmp_path, monkeypatch):
+    class Down(ReviewClient):
+        def run(self, query, **v):
+            request = httpx.Request("POST", "https://api.github.com/graphql")
+            response = httpx.Response(401, request=request)
+            raise httpx.HTTPStatusError(
+                "Client error '401'\nFor more information", request=request, response=response
+            )
+
+    client = review_app(tmp_path, monkeypatch, Down())
+    out = client.post(f"{URL}/submit", json=APPROVE)
+    assert out.status_code == 502
+    assert out.json()["error"] == "GitHub read failed: HTTPStatusError: Client error '401'"
 
 
 def test_refused_approval_sends_no_queue_comment(tmp_path, monkeypatch):
@@ -312,7 +358,7 @@ def test_head_moves_between_the_approval_and_the_queue(tmp_path, monkeypatch):
     client = review_app(tmp_path, monkeypatch, fake, queue_command="q")
     out = client.post(f"{URL}/submit", json={**APPROVE, "queue": True}).json()
     assert out["error"].startswith("Approved, but not queued") and "Sync" in out["error"]
-    assert out["row"]["approvals"] == [{"login": "me", "counts": True}]
+    assert out["row"]["approvals"] == [{"login": "me", "counts": True, "commit": "a" * 40}]
     assert fake.calls == ["addPullRequestReview"]
 
 

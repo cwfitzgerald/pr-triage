@@ -137,7 +137,9 @@ needs the queue command.
   count.
 - `last_push_at`: the last force push or commit that is not a merge.
 - `conflict_kind` and `conflict_files`: see "Conflicts".
-- `approvals`: the latest approval of each user. `counts` is true for a maintainer.
+- `approvals`: the latest approval of each user as `{login, counts, commit}`. `counts` is true for
+  a maintainer, and `commit` is the full commit id that the approval is of (null if GitHub does not
+  have the commit).
 - `author_is_maintainer`: the PR author is a maintainer.
 - `author_association`: the GitHub author association of the PR author, in lower case
   (`member`, `owner`, `collaborator`, `contributor`, `first_time_contributor`, `first_timer`,
@@ -363,9 +365,9 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   - An `event` (a commit, a force push, a label, and so on) has `text`.
 
   `pending` is the pending review of the user as `{id, comments, commit}`, or null. `comments`
-  counts all its comments, also those in threads that the response does not have, and `commit` is the full commit id that
-  the pending review is of. `older` counts the
-  items of each connection after the newest 100, which are not read.
+  counts all its comments, also those in threads that the response does not have, and `commit` is
+  the full commit id that the pending review is of. `older` counts the items of each connection
+  after the newest 100, which are not read.
 - The server stores the two responses above in the table `panel_cache`, as gzip JSON with a stamp:
   the head commit, the base branch and the path classes for the diff, `updated_at` for the discussion. A request
   gets the stored response if its stamp agrees with the row of the PR; `?fresh=1` builds it again.
@@ -377,9 +379,10 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
   user that it cannot assign to the PR).
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review
-  of the user, and then the row and the discussion read again from GitHub (and stored). A failure
-  after the write on GitHub (the store of the verdict, the read of the discussion) does not fail the
-  request: `error` tells so, and `discussion` is null if its read failed. Each new comment goes
+  of the user, then the stored row (with the verdict that the write stored) and the discussion
+  read again from GitHub (and stored). A failure after the write on GitHub (the store of the
+  verdict, the read of the discussion) does not fail the request: `error` tells so, and
+  `discussion` is null if its read failed. Each new comment goes
   into the pending review of the user; the server makes that review first if there is none, so
   nothing is published before the submit. `head` is the commit that the UI showed: the head of the
   diff, or else the head of the row. `pending` is the pending review that the UI showed, as the
@@ -394,20 +397,25 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
     the user in this PR. The server refuses another comment.
   - `submit` `{event, body, head, pending, queue?}` with `event` `COMMENT`, `APPROVE` or
     `REQUEST_CHANGES`: submits the pending review, or makes a review of `head` at once if there is
-    none. An empty body sends none. The server refuses if GitHub has another head, and refuses an
-    approval while the pending review is of another commit than the head. An approval or a change
-    request goes into `approvals` or `changes_requested` of the stored row; `counts` follows the
-    rule of sync. The other derived facts of the row, such as `review_decision` and the wait,
-    change at the next sync. With `queue`, only for an approval in a repository with a
-    `queue_command`, the server then does `queue`. If that fails, the response has `error`, and the
-    approval stays.
+    none. An empty body sends none. The server refuses if GitHub has another head, refuses an
+    approval while the pending review is of another commit than the head, and refuses an approval
+    if the latest review of the user is an approval of the head already. An approval or a change
+    request goes into `approvals` (with `head` as its commit) or `changes_requested` of the stored
+    row; `counts` follows the rule of sync. The other derived facts of the row, such as
+    `review_decision` and the wait, change at the next sync. With `queue`, only for an approval in a
+    repository with a `queue_command`, the server then does `queue`. If that fails, the response
+    has `error`, and the approval stays.
   - `queue` `{head}`: adds the `queue_command` of the repository as a comment to the PR, if GitHub
-    has the head `head`. A repository with no `queue_command` gets 400.
+    has the head `head` and the latest review of the user is an approval of that commit. The latest
+    review is the one that sync takes for `approvals`: a review with a verdict wins over a later
+    comment. A repository with no `queue_command` gets 400.
   - `discard` `{pending}`: deletes the pending review with its comments.
 
-  A refusal by GitHub or by a check of the server gives 422 with the text of the refusal. A write
-  with no answer from GitHub gives 502 with a text that says that the write can be done and that
-  the user must reload before a retry. Another failure of the write gives 502.
+  A write that is not done gives 422 with its text: a refusal by a check of the server, a GraphQL
+  error, an HTTP 4xx answer, or a failed connection. A write with no answer from GitHub (a
+  timeout, an HTTP 5xx answer, another failure after the send) can be done: it gives 502 with a
+  text that says so. A failed read before the write (the state of the PR, the node of a comment
+  or a thread) gives 502 with `GitHub read failed: ...`.
 - `GET /api/file/{slug}/{number}?commit=&path=` → `{lines}`: each line of the file at the commit, as
   a string or as tokens. A file that ends with a line end gives one more, empty line. The diff tab
   reads it to show lines that the diff hides.
@@ -426,7 +434,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",
   "labels": ["area: naga"], "label_colors": {"area: naga": "0e8a16"}, "areas": ["naga", "vulkan"],
   "assignees": ["cwfitzgerald"], "review_requests": ["cwfitzgerald"],
-  "approvals": [{"login": "x", "counts": true}], "changes_requested": ["y"], "review_decision": "REVIEW_REQUIRED",
+  "approvals": [{"login": "x", "counts": true, "commit": "0a1b..."}], "changes_requested": ["y"], "review_decision": "REVIEW_REQUIRED",
   "loc": {"source": {"add": 10, "del": 2}, "test": {"add": 30, "del": 0}, "generated": {"add": 400, "del": 12}},
   "files_changed": 7,
   "mergeable": "conflicting", "conflict_kind": "trivial", "conflict_files": ["CHANGELOG.md"],
@@ -465,13 +473,15 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   as pictures.
 - **Hover.** A cut cell or header shows in full on hover, over the cells to its right. The next
   action shows as a wrapped card.
-- **Side panel.** Two buttons at the right of the title cell open a panel at the right for that
-  PR, at the discussion or at the diff. The table keeps the rest of the width and still scrolls to
-  its last column. The panel edge drags to change the width. Escape closes the top layer: an open
-  box, then the panel. The panel reads both tabs when it opens; the tabs of the PR before stay in
-  view, inert, until the new ones are ready, and their boxes close. The header has the assignees, a
-  link to GitHub and a button that reads both tabs again. Only the newest discussion shows: a read
-  or a write that started before the one that shows is dropped. A new discussion keeps the open
+- **Side panel.** Two buttons at the right of the title cell open a panel at the right for that PR,
+  at the discussion or at the diff. The table keeps the rest of the width and still scrolls to its
+  last column. The panel edge drags to change the width. Escape closes the top layer: an open box,
+  then the panel. The panel reads both tabs when it opens; the tabs of the PR before stay in view,
+  inert, until the new ones are ready, and their boxes close. The header has two lines that do not
+  wrap down to the smallest panel width: the title (cut with an ellipsis), a link to GitHub, a
+  button that reads both tabs again and the close button; then the tabs, the assignees (a narrow
+  panel drops their label and cuts them) and the review buttons. Only the newest discussion shows: a
+  read or a write that started before the one that shows is dropped. A new discussion keeps the open
   cards, an open editor and the place of the reader in the discussion tab.
   - **Discussion.** The description, comments, reviews and inline threads as cards, oldest first.
     A review shows its verdict and the count of its inline comments. Resolved and outdated threads
@@ -479,9 +489,10 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     threads (on by default), and a checkbox adds the other timeline events; the browser keeps
     both. A thread has a reply field. A pending comment, and the pending review, have a `pending`
     mark; the user can edit and delete a pending comment of the user. A draft of a new thread shows
-    at the end as a card with a `draft` mark, its place and its text, a button that opens it in the
-    diff, and a button that deletes it; a draft of a reply shows in the open reply field of its
-    thread with the same mark.
+    at the end as a card with a `draft` mark, its place and its text, `Continue`, which opens it in
+    the diff (on a merged or closed PR it says that the PR takes no new comments), and `Delete
+    draft`; a draft of a reply shows in the open reply field of its thread with the same mark and
+    the same `Delete draft`. Each delete of a draft asks first.
   - **Diff.** A tree of the changed files, and each file as a diff with syntax colors. Three
     filters (source, generated, test) select file classes; with none selected, all files show.
     `Split` shows the old and the new file side by side, and `Wrap` wraps long lines; the browser
@@ -491,43 +502,57 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     right of its line, and opens as a box over the code. A thread on a line that the diff does not
     show, or that is outdated, has its button in the head of the file. A thread with a pending
     comment has a dashed orange ring.
-  - **New review comments.** Each line of a hunk of an open PR shows an add button on hover and
-    on keyboard focus; lines that the user expanded between hunks have none. The button takes a
-    press only from the line number side, so that a text selection can start in the code. A click
-    opens an editor for that line in a box over the code, below the line, or above it if the room
-    below is too small; the code does not move. The box stays inside the diff view and leaves the
-    thread buttons free where the view is wide enough. A drag from the button, or a click and then
-    a shift-click, selects lines of one column and one hunk; the selected lines are marked while
-    the editor is open. In the unified view a removed line is on side `LEFT` and other lines are
-    on `RIGHT`; in the split view the column gives the side. A range that ends on a removed line
-    starts on `LEFT`, so it cannot start on an added line. On `RIGHT` lines, `Suggest` puts a
-    GitHub suggestion with the selected lines into the text, in a fence longer than each backtick
-    run in them. Cmd/Ctrl+Enter adds the comment to the pending review. The box follows its lines
-    when the view scrolls. It closes after the comment is sent, at Cancel and Escape (the focus
-    goes back to the add button), when its tab hides or the PR changes, and when the rows change
-    (a split, a wrap or an expand). A new thread changes only the rows of its lines.
+  - **New review comments.** Each line of a hunk of an open PR shows an add button on hover and on
+    keyboard focus; lines that the user expanded between hunks have none. The button takes a press
+    only from the line number side, so that a text selection can start in the code. A click opens an
+    editor for that line in a box over the code, below the line, or above it if the room below is
+    too small; the code does not move. The box stays inside the diff view and leaves the thread
+    buttons free where the view is wide enough. A drag from the button, or a click and then a
+    shift-click, selects lines of one column and one hunk; the selected lines are marked while the
+    editor is open. In the unified view a removed line is on side `LEFT` and other lines are on
+    `RIGHT`; in the split view the column gives the side. A range that ends on a removed line starts
+    on `LEFT`, so it cannot start on an added line. On `RIGHT` lines, `Suggest` puts a GitHub
+    suggestion with the selected lines into the text, in a fence longer than each backtick run in
+    them. Cmd/Ctrl+Enter adds the comment to the pending review. The box follows its lines when the
+    view scrolls or its size changes. It closes after the comment is sent, at Cancel and Escape (the
+    focus goes back to the add button), when its tab hides or the PR changes, and when the rows
+    change (a split, a wrap or an expand). A new thread changes only the rows of its lines.
   - **Editors and drafts.** The text of each editor that is not sent is a draft; the browser keeps
-    it, with the verdict of the Review box, until it is sent or empty. A line with a draft of a
-    new thread has its add button marked. While a write runs, the controls of its box are
-    disabled, and a second send does nothing. If GitHub refuses the write, the error shows below
-    the text, the text stays and the focus goes back to it; an error after the box closed shows in
-    the toolbar. A response with `error` is a write that is done: the box closes and the toolbar
-    shows the error.
+    it until it is sent or empty, for at most 60 days. The verdict of the Review box stays also with
+    an empty text. Each change of a draft reads the store again and changes only its key, so two
+    tabs keep the drafts of each other; an expired entry or an entry of another form is removed. A
+    draft of a new thread keeps its target (the lines and sides): each line of its range has its add
+    button marked, in both views and on both sides of a line, and a click on one of them, or
+    `Continue`, opens that draft at its lines. While a write runs, the controls of its box are
+    disabled, and a second send does nothing. If GitHub refuses the write, the error shows below the
+    text, the text stays and the focus goes back to it; an error after the box closed shows in the
+    toolbar. A response with `error` is a write that is done: the box closes and the toolbar shows
+    the error.
   - **Review.** The header of an open PR has `Review`, with the count of pending comments, and
-    `Approve now`, which a PR of the user does not have. Each opens a box inside the panel where
-    the room allows; a second click closes it. The Review box has the body, the verdict (Comment,
+    `Approve`, which a PR of the user does not have. Both are disabled until the panel has a
+    discussion and while a read after a write runs. Each opens a box inside the panel where the
+    room allows; a second click closes it. The Review box has the body, the verdict (Comment,
     Approve or Request changes; on a PR of the user only a comment), and `Discard pending
-    comments`. The Approve box has an optional message, `Approve` and, for a repository with a
-    `queue_command`, `Approve and queue for merge`. An approval submits the pending review, so the
-    box says how many pending comments it publishes. After an approval of the user, the header
-    shows `Approved ✓`, and its box only queues the PR for merge (or the button is disabled with
-    no `queue_command`). If the pending review is of an older commit than the head of the PR, the
-    count is red, and both boxes say so: the Review box disables Approve, and the Approve box
-    disables its approve buttons and offers `Submit as comment` and `Discard`, after which it
-    shows the new state. Each write sends the head of the diff (else of the row) and the pending
-    review that the panel shows; after a refusal of a submit or a discard, the panel reads the
-    discussion again. After each write, the panel shows the discussion that the server returns,
-    and the row shows a new approval.
+    comments`. The Approve box names the commit that it approves, and has an optional message,
+    `Approve` and, for a repository with a `queue_command`, `Approve and queue for merge`. Both
+    boxes say how many pending comments the review publishes, and how many other drafts of the PR
+    are not sent and are not part of it. In each box the primary button is at the right end, with
+    Cancel at its left, and other actions are at the left. After an approval by the user of the
+    head of the row, the header shows `Approved ✓`, and its box only queues the PR for merge, with
+    the focus on `Queue for merge` (or the button is disabled with no `queue_command`); an
+    approval of an older commit gets the normal Approve box, which says so. If the pending review
+    is of an older commit than the head of the PR, the count is red, and both boxes say so with
+    `Submit as comment` and `Discard`, after which the box shows the new state: the Review box
+    disables Approve (a kept Approve verdict becomes Comment), and the Approve box disables its
+    approve buttons. The Review box also disables Approve after an approval of the head by the
+    user. A box sends the head of the diff (else of the row) and the pending review that it showed
+    when it opened. A new discussion from a read closes an open box, and the
+    toolbar says so, with the error that the box showed: the user opens it again to see the new
+    state. After a refusal of a submit or a discard, the panel reads the discussion again. After a
+    submit or a queue with an unknown result (502), or with `error` in the response, the box
+    closes, the toolbar shows the text, and the panel reads the discussion from GitHub. After
+    each write, the panel shows the discussion that the server returns, and the row shows a new
+    approval.
 - **Assignee picker.** The assignees in a table row and in the panel header are a button. It opens
   a box with a text search. The box lists the assigned people, then the people with triage
   permission or more, and then the typed text as a login, so that any user can be assigned. A click
@@ -535,7 +560,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   field, closes the box and makes the marked changes on GitHub. Enter with text in the field marks
   the first person in the list. The row shows the new assignees at once; if GitHub refuses a
   change, the row goes back to the assignees that the server has and the toolbar shows the error.
-  Escape, or a click outside the box, closes it with no change.
+  Escape, or a click outside the box, closes it with no change; after Escape the focus goes back to
+  the assignees button.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
 - **Search and filter.** A text search over number, title, author, labels, summary and next action.

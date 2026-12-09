@@ -6,7 +6,7 @@ import {
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
-  hunkIndex, commentPlace, commentTarget, lineText, suggestion,
+  hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, targetLines, liveDrafts, myApproval,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -408,6 +408,47 @@ test('review comments: only hunk lines, the side of each view, one hunk for a ra
   assert.equal(suggestion(['a', 'b']), '```suggestion\na\nb\n```\n');
   assert.equal(suggestion(['x ```` y', '`']), '`````suggestion\nx ```` y\n`\n`````\n');
   assert.equal(lineText(add), 'fn B');
+});
+
+test('drafts of new threads: the key names the lines, each line of the range is marked on both sides', () => {
+  const one = threadDraft('a.rs', { line: 10, side: 'LEFT', start_line: null, start_side: null });
+  assert.deepEqual(one, { key: 'new:a.rs:LEFT10', target: { path: 'a.rs', line: 10, side: 'LEFT' } });
+  const range = threadDraft('a.rs', { line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' });
+  assert.deepEqual(range, { key: 'new:a.rs:LEFT11-RIGHT11', target: { path: 'a.rs', line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' } });
+  const items = [{ a: 1, b: 10 }, [' ', 10, 10, 'a'], ['-', 11, null, 'b'], ['+', null, 11, 'B'], ['\\', null, null, 'n'], [' ', 12, 12, 'c']];
+  // A draft on the old side of a context line also marks its new side, so the unified view finds it.
+  assert.deepEqual(targetLines(items, one.target), ['LEFT10', 'RIGHT10']);
+  assert.deepEqual(targetLines(items, { path: 'a.rs', line: 12, side: 'RIGHT', start_line: 10, start_side: 'RIGHT' }),
+    ['LEFT10', 'RIGHT10', 'LEFT11', 'RIGHT11', 'LEFT12', 'RIGHT12']);
+  assert.deepEqual(targetLines(items, range.target), ['LEFT11', 'RIGHT11']);
+  assert.deepEqual(targetLines(items, { path: 'a.rs', line: 40, side: 'RIGHT' }), []);
+});
+
+test('stored drafts: 60 days, and entries of another form are left out', () => {
+  const at = (d) => new Date(NOW - d * 86400000).toISOString();
+  const target = { path: 'a.rs', line: 3, side: 'RIGHT' };
+  const all = {
+    'o/r#1:reply:T': { text: 'x', at: at(59) },
+    'o/r#1:review': { text: '', event: 'APPROVE', at: at(1) },
+    'o/r#1:new:a.rs:RIGHT3': { text: 'y', at: at(1), target },
+    'o/r#1:old': { text: 'x', at: at(61) },
+    'o/r#1:no-at': { text: 'x' },
+    'o/r#1:no-text': { at: at(1) },
+    'o/r#1:new:a.rs:RIGHT4': { text: 'y', at: at(1) },
+    'o/r#1:null': null,
+  };
+  assert.deepEqual(Object.keys(liveDrafts(all, NOW)), ['o/r#1:reply:T', 'o/r#1:review', 'o/r#1:new:a.rs:RIGHT3']);
+  assert.deepEqual(liveDrafts(null, NOW), {});
+  assert.deepEqual(liveDrafts('text', NOW), {});
+});
+
+test('my approval: of the head, of an older commit, or none', () => {
+  const r = (approvals) => row(1, { head_sha: 'h2', approvals });
+  assert.equal(myApproval(r([{ login: 'me', counts: true, commit: 'h2' }]), 'me'), 'head');
+  assert.equal(myApproval(r([{ login: 'me', counts: true, commit: 'h1' }]), 'me'), 'old');
+  // An approval that was stored before approvals had a commit is not of the head.
+  assert.equal(myApproval(r([{ login: 'me', counts: true }]), 'me'), 'old');
+  assert.equal(myApproval(r([{ login: 'x', counts: true, commit: 'h2' }]), 'me'), null);
 });
 
 test('assignee options: assigned first, then triage or more, then the typed login', () => {

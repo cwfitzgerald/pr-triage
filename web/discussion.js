@@ -29,6 +29,7 @@ function hunk(text) {
 }
 
 const pendingChip = () => h('span', { class: 'chip pending', title: 'Only you see it until you submit your review' }, 'pending');
+const confirmDelete = () => confirm('Delete this draft? This cannot be undone.');
 const draftChip = () => h('span', { class: 'chip draft', title: 'Not sent to GitHub. Only this browser has it.' }, 'draft');
 
 /** One comment of a thread. A pending comment of the user can change or go. */
@@ -83,6 +84,7 @@ function replyField(t, rv) {
     // A reply that did not send is a draft: it can go.
     const note = !focus && h('div', { class: 'draft-note' }, draftChip(), ' Not sent. ',
       h('button', { class: 'link', onclick: () => {
+        if (!confirmDelete()) return;
         rv.setDraft(key, '');
         slot.replaceChildren(button);
         button.focus();
@@ -120,8 +122,8 @@ function draftCard(key, d, rv) {
   return h('article', { class: 'dc thread draft', 'data-key': `draft:${key}` },
     h('div', { class: 'dc-head' }, h('code', { class: 'dc-where', title: where(t) }, where(t)), draftChip(),
       h('span', { class: 'spacer' }),
-      h('button', { class: 'link', title: 'Open the draft in the diff', onclick: () => rv.openDraft(t) }, 'Continue'),
-      h('button', { class: 'link', onclick: () => confirm('Delete this draft? This cannot be undone.') && rv.setDraft(key, '') }, 'Delete')),
+      h('button', { class: 'link', title: 'Open the draft in the diff', onclick: () => rv.openDraft(key, t) }, 'Continue'),
+      h('button', { class: 'link', onclick: () => confirmDelete() && rv.setDraft(key, '') }, 'Delete draft')),
     h('div', { class: 'md draft-text' }, d.text));
 }
 

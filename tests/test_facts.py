@@ -273,30 +273,40 @@ def test_build_skips_pending_reviews_and_counts_approvals(repo):
         reviews=[review("2026-01-03T00:00:00Z", "bob", state="PENDING")],
         latestOpinionatedReviews={
             "nodes": [
-                {"author": {"login": "bob"}, "authorAssociation": "MEMBER", "state": "APPROVED"},
+                {
+                    "author": {"login": "bob"},
+                    "authorAssociation": "MEMBER",
+                    "state": "APPROVED",
+                    "commit": {"oid": "b1"},
+                },
                 {
                     "author": {"login": "c"},
                     "authorAssociation": "COLLABORATOR",
                     "state": "APPROVED",
+                    "commit": None,
                 },
                 {
                     "author": {"login": "d"},
                     "authorAssociation": "MEMBER",
                     "state": "CHANGES_REQUESTED",
+                    "commit": {"oid": "d1"},
                 },
             ]
         },
     )
     f = facts.build(repo, n)
     assert f["wait_rule"] == "opened"
-    assert f["approvals"] == [{"login": "bob", "counts": True}, {"login": "c", "counts": False}]
+    assert f["approvals"] == [
+        {"login": "bob", "counts": True, "commit": "b1"},
+        {"login": "c", "counts": False, "commit": None},
+    ]
     assert f["changes_requested"] == ["d"]
 
 
 def test_build_lists_approval_without_write_access(repo):
     approval = {"author": {"login": "c"}, "authorAssociation": "COLLABORATOR", "state": "APPROVED"}
-    n = node(latestReviews={"nodes": [approval]})
-    assert facts.build(repo, n)["approvals"] == [{"login": "c", "counts": False}]
+    n = node(latestReviews={"nodes": [approval | {"commit": {"oid": "c1"}}]})
+    assert facts.build(repo, n)["approvals"] == [{"login": "c", "counts": False, "commit": "c1"}]
 
 
 def test_permissions_decide_reviewers(repo):
@@ -322,14 +332,15 @@ def test_permissions_in_build(repo):
             "author": {"login": login},
             "authorAssociation": "COLLABORATOR",
             "state": "APPROVED",
+            "commit": {"oid": "h"},
         }
 
     n = node(latestOpinionatedReviews={"nodes": [approval("tri"), approval("wri"), approval("x")]})
     f = facts.build(repo, n)
     assert f["approvals"] == [
-        {"login": "tri", "counts": False},
-        {"login": "wri", "counts": True},
-        {"login": "x", "counts": False},
+        {"login": "tri", "counts": False, "commit": "h"},
+        {"login": "wri", "counts": True, "commit": "h"},
+        {"login": "x", "counts": False, "commit": "h"},
     ]
     assert f["author_association"] == "contributor"
     assert f["author_permission"] == "maintain"

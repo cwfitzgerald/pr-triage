@@ -53,6 +53,12 @@ async def bad_request(request: Request, exc: BadRequest) -> JSONResponse:
     return JSONResponse({"error": exc.message}, status_code=exc.status)
 
 
+def error_text(e: BaseException) -> str:
+    """Return the type and the first line of an error. httpx adds a line with a help URL."""
+    first_line = str(e).partition("\n")[0]
+    return f"{type(e).__name__}: {first_line}"
+
+
 def git_error(e: subprocess.CalledProcessError) -> str:
     """Return the error text of a failed git command."""
     stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr
@@ -92,13 +98,7 @@ _HEAD = {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
 _PENDING = {
     "oneOf": [
         {"type": "null"},
-        # `commit` is in the discussion response. The server does not use it here.
-        _object(
-            ["id", "comments"],
-            id=_ID,
-            comments={"type": "integer", "minimum": 0},
-            commit={"type": ["string", "null"]},
-        ),
+        _object(["id", "comments"], id=_ID, comments={"type": "integer", "minimum": 0}),
     ]
 }
 
@@ -191,7 +191,7 @@ class Syncer:
                         self.errors.pop(repo.slug, None)
                 except Exception as e:
                     traceback.print_exc()
-                    self.errors[repo.slug] = f"{type(e).__name__}: {e}"
+                    self.errors[repo.slug] = error_text(e)
                 self.last_run[repo.slug] = {
                     "seconds": round(time.monotonic() - start, 1),
                     "cost": client.cost - cost,
@@ -199,7 +199,7 @@ class Syncer:
             conn.close()
         except BaseException as e:
             for repo in repos:
-                self.errors[repo.slug] = f"{type(e).__name__}: {e}"
+                self.errors[repo.slug] = error_text(e)
         finally:
             self.start_warm(repos)
             self.progress = None
@@ -240,7 +240,7 @@ class Syncer:
                 self.limits_client = github.Client(github.token(self.config.root))
             self.limits = self.limits_client.rate_limits()
         except BaseException as e:
-            self.limits = {"error": f"{type(e).__name__}: {e}"}
+            self.limits = {"error": error_text(e)}
         finally:
             self.limits_at = time.monotonic()
             self.limits_lock.release()
@@ -369,7 +369,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         except assign.AssignError as e:
             raise BadRequest(422, str(e)) from e
         except Exception as e:
-            raise BadRequest(502, f"GitHub write failed: {type(e).__name__}: {e}") from e
+            raise BadRequest(502, f"GitHub write failed: {error_text(e)}") from e
         return JSONResponse(db.row(conn, repo.slug, row["number"]))
 
     def write_review(pr_id: str, repo, action: str, body: dict) -> tuple[str | None, str | None]:
@@ -401,8 +401,13 @@ def app(config: Config, warm: bool = False) -> Starlette:
                     review.queue(c, pr_id, head, repo.queue_command)
                 except review.WriteUnknown as e:
                     return association, f"Approved. The queue comment is not known: {e}"
-                except Exception as e:
+                except review.ReviewError as e:
                     return association, f"Approved, but not queued: {e}"
+                except Exception as e:
+                    return (
+                        association,
+                        f"Approved, but not queued: GitHub read failed: {error_text(e)}",
+                    )
             return association, None
         return None, None
 
@@ -429,14 +434,17 @@ def app(config: Config, warm: bool = False) -> Starlette:
         except review.WriteUnknown as e:
             raise BadRequest(502, str(e)) from e
         except Exception as e:
-            raise BadRequest(502, f"GitHub write failed: {type(e).__name__}: {e}") from e
+            # Each failure of a write is one of the two above, so this is a failed read.
+            raise BadRequest(502, f"GitHub read failed: {error_text(e)}") from e
         # The write is done, so a failure after it is no failure of the request: a retry writes
         # again.
         errors = [error] if error else []
         if action == "submit" and body["event"] != "COMMENT":
             try:
                 approved = body["event"] == "APPROVE"
-                review.store_verdict(conn, repo, number, config.me, approved, association)
+                review.store_verdict(
+                    conn, repo, number, config.me, approved, association, body["head"]
+                )
             except Exception as e:
                 traceback.print_exc()
                 errors.append(f"Saved on GitHub, but the store of the verdict failed: {e}")
@@ -449,7 +457,9 @@ def app(config: Config, warm: bool = False) -> Starlette:
             data = found and json.loads(gzip.decompress(found))
         except Exception as e:
             traceback.print_exc()
-            errors.append(f"Saved on GitHub, but the read of the discussion failed: {e}")
+            errors.append(
+                f"Saved on GitHub, but the read of the discussion failed: {error_text(e)}"
+            )
         return JSONResponse({"row": row, "discussion": data, "error": " ".join(errors) or None})
 
     async def pr_panel(request: Request, kind: str) -> Response:
@@ -466,7 +476,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(502, f"git failed: {git_error(e)}") from e
         except Exception as e:
             traceback.print_exc()
-            raise BadRequest(502, f"{kind} failed: {type(e).__name__}: {e}") from e
+            raise BadRequest(502, f"{kind} failed: {error_text(e)}") from e
         if body is None:
             raise BadRequest(404, "GitHub has no such PR")
         return Response(body, media_type="application/json", headers={"Content-Encoding": "gzip"})
@@ -484,7 +494,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(502, f"git failed: {git_error(e)}") from e
         except Exception as e:
             traceback.print_exc()
-            raise BadRequest(502, f"file failed: {type(e).__name__}: {e}") from e
+            raise BadRequest(502, f"file failed: {error_text(e)}") from e
         return JSONResponse({"lines": lines})
 
     pr = "{owner}/{name}/{number:int}"

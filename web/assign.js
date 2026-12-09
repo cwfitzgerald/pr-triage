@@ -6,7 +6,7 @@ import { assignOptions, rowKey } from './model.js';
 const WIDTH = 280;
 const pop = h('div', { class: 'apop', popover: 'manual' });
 document.body.append(pop);
-/** The open picker as `{key, apply}`, or null. */
+/** The open picker as `{key, apply, anchor}`, or null. */
 let open = null;
 
 function close() {
@@ -15,10 +15,13 @@ function close() {
 }
 
 // Escape, or a press outside the box and the assignee buttons, closes the picker without a change.
+// After Escape the focus goes back to the button that opened the picker.
 document.addEventListener('keydown', (e) => {
   if (!open || e.key !== 'Escape') return;
   e.preventDefault();
+  const { anchor } = open;
   close();
+  anchor.focus();
 });
 document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) && !e.target.closest('.assign-btn') && close());
 
@@ -71,7 +74,7 @@ export function openAssign(anchor, row, ctx) {
   draw();
   pop.replaceChildren(h('div', { class: 'apop-title' }, `Assignees of #${row.number}`), search, list);
   if (!pop.matches(':popover-open')) pop.showPopover();
-  open = { key: rowKey(row), apply };
+  open = { key: rowKey(row), apply, anchor };
   placeBox(pop, anchor, { width: WIDTH, need: 260 });
   search.focus();
 }
