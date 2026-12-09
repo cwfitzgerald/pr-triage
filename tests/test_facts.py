@@ -189,6 +189,7 @@ def test_last_human_activity_skips_bots(repo):
 
 
 def test_last_conversation_skips_pushes_bots_and_commands(repo):
+    repo.queue_command = "/queue"
     n = node(
         [
             comment("2026-01-02T00:00:00Z", "carol"),
@@ -196,10 +197,14 @@ def test_last_conversation_skips_pushes_bots_and_commands(repo):
             force_push("2026-01-05T00:00:00Z", "alice"),
             comment("2026-01-06T00:00:00Z", "mergify", bot=True),
             comment("2026-01-07T00:00:00Z", "bob", body="@mergifyio rebase"),
+            comment("2026-01-08T00:00:00Z", "bob", "MEMBER", body="/queue\n"),
         ],
         [review("2026-01-03T00:00:00Z", "bob")],
     )
-    assert facts.last_conversation(facts.events(repo, n)) == "2026-01-03T00:00:00Z"
+    evs = facts.events(repo, n)
+    assert facts.last_conversation(repo, evs) == "2026-01-03T00:00:00Z"
+    # The queue command is no review contact either, so the push of the author is the last action.
+    assert facts.wait(repo, n, evs)[:2] == ("2026-01-04T00:00:00Z", "author_acted")
 
 
 BOXES = """## Checklist

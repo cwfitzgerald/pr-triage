@@ -31,6 +31,9 @@ def test_build_orders_items_and_drops_noise(repo):
             "submittedAt": None if state == "PENDING" else at,
             "url": "u",
             "viewerDidAuthor": mine,
+            "commit": {"oid": "c" * 40},
+            # All inline comments of the review, also those that the threads do not hold.
+            "comments": {"totalCount": 3},
         }
 
     def inline(at, rid, state="SUBMITTED", mine=False):
@@ -104,7 +107,7 @@ def test_build_orders_items_and_drops_noise(repo):
     assert (approval["state"], approval["role"]) == ("approved", "maintainer")
     assert (starter["state"], starter["comments"]) == ("commented", 1)
     assert (pending["state"], pending["comments"]) == ("pending", 1)
-    assert out["pending"] == {"id": "RP", "comments": 1}
+    assert out["pending"] == {"id": "RP", "comments": 3, "commit": "c" * 40}
     # An outdated thread names the original lines.
     assert (thread_item["start_line"], thread_item["line"]) == (5, 7)
     assert thread_item["more_comments"] == 1 and thread_item["pending"]

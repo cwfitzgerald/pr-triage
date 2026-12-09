@@ -88,7 +88,6 @@ def test_sync_repo(repo, conn, tmp_path):
         ("Mergeable",),
         ("Authors",),
         ("Closed PRs",),
-        ("Diff ids",),
         ("Writing",),
     ]
     rows = stored(conn)

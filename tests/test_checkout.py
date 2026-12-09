@@ -138,9 +138,59 @@ def test_diff_id(tmp_path):
     f.write_text(f.read_text().replace("four\n", "FOUR\n"))
     git(tmp_path, "commit", "-qam", "change")
     assert checkout.diff_id(tmp_path, "trunk", "merged") != pr
-    assert checkout.diff_id(tmp_path, "trunk", "trunk") is None
-    assert checkout.diff_id(tmp_path, "trunk", "nosuchref") is None
-    assert checkout.missing(tmp_path, [rev(tmp_path, "pr"), "b" * 40]) == {"b" * 40}
+    # An empty diff has the empty id, which the next sync keeps. A missing commit has no id.
+    assert checkout.diff_id(tmp_path, "trunk", "trunk") == ""
+    assert checkout.diff_id(tmp_path, "trunk", "b" * 40) is None
+    pr_oid = rev(tmp_path, "pr")
+    assert checkout.resolve(tmp_path, [pr_oid, "b" * 40, "refs/heads/pr"]) == {
+        pr_oid: pr_oid,
+        "b" * 40: None,
+        "refs/heads/pr": pr_oid,
+    }
+
+
+def test_diff_id_of_renames_binaries_modes_and_unrelated_histories(tmp_path):
+    git(tmp_path, "init", "-q", "-b", "trunk")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "a.rs").write_text("".join(f"line {i}\n" for i in range(20)))
+    (tmp_path / "b.bin").write_bytes(b"\0\1\2")
+    (tmp_path / "run.sh").write_text("echo\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "base")
+
+    def change(branch, edit):
+        git(tmp_path, "switch", "-qc", branch, "trunk")
+        edit()
+        git(tmp_path, "add", "-A")
+        git(tmp_path, "commit", "-qm", branch)
+        return checkout.diff_id(tmp_path, "trunk", branch)
+
+    rename = change("rename", lambda: (tmp_path / "a.rs").rename(tmp_path / "c.rs"))
+    rename2 = change("rename2", lambda: (tmp_path / "a.rs").rename(tmp_path / "d.rs"))
+    binary = change("binary", lambda: (tmp_path / "b.bin").write_bytes(b"\0\1\3"))
+    binary2 = change("binary2", lambda: (tmp_path / "b.bin").write_bytes(b"\0\1\4"))
+    mode = change("mode", lambda: (tmp_path / "run.sh").chmod(0o755))
+    ids = [rename, rename2, binary, binary2, mode]
+    # Each change has an id, and the ids differ: the paths, the blobs and the mode count.
+    assert all(ids) and len(set(ids)) == len(ids)
+    git(tmp_path, "switch", "-q", "--orphan", "other")
+    (tmp_path / "e.rs").write_text("x\n")
+    git(tmp_path, "add", "e.rs")
+    git(tmp_path, "commit", "-qm", "other")
+    # No merge base: git fails each time, so the id is the empty id.
+    assert checkout.diff_id(tmp_path, "trunk", "other") == ""
+
+
+def test_find_diff_ids(monkeypatch, tmp_path):
+    ids = {"h1": "x", "h2": "", "h3": None}
+    monkeypatch.setattr(checkout, "diff_id", lambda path, base, head: ids[head])
+    steps = []
+    todo = [("b", "h1"), ("b", "h2"), ("b", "h3")]
+    new = sync.find_diff_ids(Repo(slug="o/r", checkout=tmp_path), todo, lambda *a: steps.append(a))
+    # The empty id is stored; no id is computed again at the next sync.
+    assert new == [("o/r", "h1", "x"), ("o/r", "h2", "")]
+    assert steps == [("Diff ids", 0, 3), ("Diff ids", 1, 3), ("Diff ids", 2, 3)]
 
 
 def test_diff_id_todo(conn, monkeypatch, tmp_path):
@@ -157,7 +207,10 @@ def test_diff_id_todo(conn, monkeypatch, tmp_path):
         "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
         "VALUES ('o/r', 2, '2026-01-01T00:00:00Z', 'old2', '{}')"
     )
-    monkeypatch.setattr(checkout, "missing", lambda path, oids: {"h3", "old2"})
+    absent = {"h3", "old2"}
+    monkeypatch.setattr(
+        checkout, "resolve", lambda path, revs: {r: None if r in absent else r for r in revs}
+    )
     todo, fetch = sync.diff_id_todo(conn, repo, nodes)
     # PR 1 has its id. The checkout lacks the head of PR 3, and GitHub has only current heads.
     assert todo == [("b1", "h2"), ("b1", "old2"), ("b1", "h3")]

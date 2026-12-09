@@ -64,6 +64,18 @@ def is_maintainer(repo: Repo, login: str | None, association: str | None) -> boo
     return association in {"MEMBER", "OWNER"} or login in repo.extra_maintainers
 
 
+def approval(repo: Repo, login: str | None, association: str | None) -> dict:
+    """Return an entry of `approvals`. `counts` is true for a maintainer."""
+    return {"login": login, "counts": is_maintainer(repo, login, association)}
+
+
+def is_command(repo: Repo, body: str) -> bool:
+    """True for a Mergify command or the `queue_command` of the repository."""
+    if repo.queue_command and body.strip() == repo.queue_command.strip():
+        return True
+    return bool(MERGIFY_COMMAND.match(body))
+
+
 def matches(path: str, patterns: list[str]) -> bool:
     p = PurePosixPath(path)
     return any(p.full_match(pattern) for pattern in patterns)
@@ -161,16 +173,16 @@ def events(repo: Repo, node: dict) -> list[Event]:
 def is_contact(repo: Repo, author: str | None, e: Event) -> bool:
     """True for a review or comment by a reviewer who is not the author.
 
-    Bot comments and Mergify commands are not contact.
+    Bot comments and commands (see `is_command`) are not contact.
     """
     if e.kind not in ("review", "comment") or e.is_bot or e.login == author:
         return False
-    if e.kind == "comment" and MERGIFY_COMMAND.match(e.body):
+    if e.kind == "comment" and is_command(repo, e.body):
         return False
     return is_reviewer(repo, e.login, e.association)
 
 
-def is_author_action(author: str | None, e: Event) -> bool:
+def is_author_action(repo: Repo, author: str | None, e: Event) -> bool:
     if e.kind == "ready":
         return True
     if e.login != author:
@@ -178,7 +190,7 @@ def is_author_action(author: str | None, e: Event) -> bool:
     if e.kind == "commit":
         return not e.is_merge
     if e.kind == "comment":
-        return not MERGIFY_COMMAND.match(e.body)
+        return not is_command(repo, e.body)
     return e.kind in ("force_push", "review")
 
 
@@ -194,7 +206,7 @@ def wait(repo: Repo, node: dict, evs: list[Event]) -> tuple[str | None, str | No
             return readies[-1], "ready", "maintainer"
         return node["createdAt"], "opened", "maintainer"
     last = contacts[-1]
-    actions = [e.at for e in evs if e.at > last and is_author_action(author, e)]
+    actions = [e.at for e in evs if e.at > last and is_author_action(repo, author, e)]
     if actions:
         return actions[0], "author_acted", "maintainer"
     # An approved PR needs the queue command from a maintainer.
@@ -224,12 +236,12 @@ def last_human_activity(evs: list[Event]) -> str | None:
     return times[-1] if times else None
 
 
-def last_conversation(evs: list[Event]) -> str | None:
-    """Return the time of the last review or comment that is not from a bot or a Mergify command."""
+def last_conversation(repo: Repo, evs: list[Event]) -> str | None:
+    """Return the time of the last review or comment that is not from a bot or a command."""
     times = [
         e.at
         for e in evs
-        if e.kind in ("review", "comment") and not e.is_bot and not MERGIFY_COMMAND.match(e.body)
+        if e.kind in ("review", "comment") and not e.is_bot and not is_command(repo, e.body)
     ]
     return times[-1] if times else None
 
@@ -310,7 +322,7 @@ def build(repo: Repo, node: dict) -> dict:
         "updated_at": node["updatedAt"],
         "closed_at": node["closedAt"],
         "last_human_activity_at": last_human_activity(evs),
-        "last_conversation_at": last_conversation(evs),
+        "last_conversation_at": last_conversation(repo, evs),
         "last_push_at": last_push(evs),
         "head_sha": node["headRefOid"],
         "base_ref": node["baseRefName"],
@@ -324,10 +336,7 @@ def build(repo: Repo, node: dict) -> dict:
             if (r := n["requestedReviewer"])
         ],
         "approvals": [
-            {
-                "login": login_of(r["author"]),
-                "counts": is_maintainer(repo, login_of(r["author"]), r["authorAssociation"]),
-            }
+            approval(repo, login_of(r["author"]), r["authorAssociation"])
             for r in reviews
             if r["state"] == "APPROVED"
         ],

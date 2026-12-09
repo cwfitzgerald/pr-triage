@@ -20,9 +20,9 @@ def token(cwd: Path) -> str:
             return value
     try:
         out = subprocess.run(
-            ["gh", "auth", "token"], cwd=cwd, capture_output=True, text=True, check=True
+            ["gh", "auth", "token"], cwd=cwd, capture_output=True, text=True, check=True, timeout=10
         )
-    except (OSError, subprocess.CalledProcessError) as e:
+    except (OSError, subprocess.SubprocessError) as e:
         raise SystemExit(f"no GitHub token: set GH_TOKEN or log in with gh ({e})") from e
     return out.stdout.strip()
 
@@ -69,10 +69,12 @@ class Client:
         body = {"query": query}
         if variables:
             body["variables"] = variables
-        for attempt in range(3):
+        # GitHub returns 502 for queries that time out on its side. Try a query again, but not a
+        # mutation: it can be done on GitHub.
+        tries = 1 if query.lstrip().startswith("mutation") else 3
+        for attempt in range(tries):
             resp = self.http.post(URL, json=body)
-            # GitHub returns 502 for queries that time out on its side. Try again.
-            if resp.status_code not in (502, 503, 504) or attempt == 2:
+            if resp.status_code not in (502, 503, 504) or attempt == tries - 1:
                 break
         resp.raise_for_status()
         out = resp.json()

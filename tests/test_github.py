@@ -26,6 +26,24 @@ def test_not_found_errors_are_allowed():
         c.query("query { x }")
 
 
+def test_retry_only_queries():
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(502)
+
+    c = Client("t")
+    c.http = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(httpx.HTTPStatusError):
+        c.run("query { x }")
+    assert len(sent) == 3
+    sent.clear()
+    with pytest.raises(httpx.HTTPStatusError):
+        c.run("\nmutation { x }")
+    assert len(sent) == 1
+
+
 def test_rate_limits():
     def limit(n):
         return {"limit": n, "remaining": n - 1, "used": 1, "reset": 1765000000}

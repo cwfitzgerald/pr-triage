@@ -55,16 +55,18 @@ def conflicted_files(checkout: Path, base_sha: str, head_sha: str) -> list[str] 
     return parse_merge_tree(out.returncode, out.stdout)
 
 
-def missing(checkout: Path, oids: list[str]) -> set[str]:
-    """Return the objects of `oids` that the checkout does not have."""
+def resolve(checkout: Path, revs: list[str]) -> dict[str, str | None]:
+    """Return the commit id of each rev in `revs`, or None if the checkout does not have it."""
     out = subprocess.run(
-        ["git", "-C", str(checkout), "cat-file", "--batch-check"],
-        input="".join(f"{o}\n" for o in oids),
+        ["git", "-C", str(checkout), "cat-file", "--batch-check=%(objectname)"],
+        input="".join(f"{r}^{{commit}}\n" for r in revs),
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    return {line.split()[0] for line in out.splitlines() if line.endswith(" missing")}
+    # One line for each rev. A rev that git cannot find gives `REV missing` or `REV ambiguous`.
+    found = zip(revs, out.splitlines(), strict=True)
+    return {r: o if re.fullmatch(r"[0-9a-f]{40,64}", o) else None for r, o in found}
 
 
 # No context lines, so that a change of the lines next to a hunk does not change the id. The
@@ -77,7 +79,8 @@ DIFF_ID_ARGS += ["--src-prefix=a/", "--dst-prefix=b/"]
 def diff_id(checkout: Path, base: str, head: str) -> str | None:
     """Return the diff id of the PR at `head` with the base branch at `base` (see DESIGN.md).
 
-    None if git fails or the diff is empty.
+    An empty diff, or a failure of git with both commits in the checkout, gives the empty id.
+    None if the checkout lacks a commit.
     """
     cmd = ["git", "-C", str(checkout)]
     try:
@@ -88,8 +91,9 @@ def diff_id(checkout: Path, base: str, head: str) -> str | None:
             [*cmd, "patch-id", "--verbatim"], input=patch, check=True, capture_output=True
         ).stdout.split()
     except subprocess.CalledProcessError:
-        return None
-    return out[0].decode() if out else None
+        # Two commits with no merge base give a failure that does not change.
+        return "" if None not in resolve(checkout, [base, head]).values() else None
+    return out[0].decode() if out else ""
 
 
 def conflict_kind(files: list[str] | None, trivial_paths: list[str]) -> str | None:

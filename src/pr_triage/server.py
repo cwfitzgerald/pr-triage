@@ -88,6 +88,19 @@ def _object(required: list[str], **properties) -> dict:
 
 
 _HEAD = {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
+# The pending review that the UI showed, as `discussion.pending` gives it.
+_PENDING = {
+    "oneOf": [
+        {"type": "null"},
+        # `commit` is in the discussion response. The server does not use it here.
+        _object(
+            ["id", "comments"],
+            id=_ID,
+            comments={"type": "integer", "minimum": 0},
+            commit={"type": ["string", "null"]},
+        ),
+    ]
+}
 
 
 REVIEW_SCHEMAS = {
@@ -105,14 +118,16 @@ REVIEW_SCHEMAS = {
     "reply": _object(["thread", "body"], thread=_ID, body=_BODY),
     "edit": _object(["comment", "body"], comment=_ID, body=_BODY),
     "delete": _object(["comment"], comment=_ID),
-    "discard": _object([]),
+    "discard": _object(["pending"], pending=_PENDING),
     "submit": _object(
-        ["event", "body"],
+        ["event", "body", "head", "pending"],
         event={"enum": ["COMMENT", "APPROVE", "REQUEST_CHANGES"]},
         body={"type": "string", "maxLength": 65536},
         head=_HEAD,
+        pending=_PENDING,
         queue={"type": "boolean"},
     ),
+    "queue": _object(["head"], head=_HEAD),
 }
 
 
@@ -138,7 +153,9 @@ class Syncer:
         # `{core, graphql}` or `{error}`, or None before the first read.
         self.limits: dict | None = None
         self.limits_at = float("-inf")
+        # One read of the rate limits at a time, with one client.
         self.limits_lock = threading.Lock()
+        self.limits_client: github.Client | None = None
 
     def start(self, slug: str | None) -> bool:
         """Start a sync of `slug`, or of all repositories. Return False if one runs already."""
@@ -184,12 +201,11 @@ class Syncer:
             for repo in repos:
                 self.errors[repo.slug] = f"{type(e).__name__}: {e}"
         finally:
-            self.limits_lock.acquire()
-            self.read_limits()
             self.start_warm(repos)
             self.progress = None
             self.running = []
             self.lock.release()
+        self.read_limits()
 
     def start_warm(self, repos) -> None:
         """Fill the panel store for `repos` in a background thread, one fill at a time."""
@@ -211,14 +227,18 @@ class Syncer:
 
     def rate_limits(self) -> dict | None:
         """Return the stored rate limits. Start a new read if they are older than a minute."""
-        if time.monotonic() - self.limits_at > 60 and self.limits_lock.acquire(blocking=False):
+        if time.monotonic() - self.limits_at > 60 and not self.limits_lock.locked():
             threading.Thread(target=self.read_limits, daemon=True).start()
         return self.limits
 
     def read_limits(self) -> None:
-        """Read the rate limits from GitHub. The caller holds `limits_lock`."""
+        """Read the rate limits from GitHub, unless a read runs."""
+        if not self.limits_lock.acquire(blocking=False):
+            return
         try:
-            self.limits = github.Client(github.token(self.config.root)).rate_limits()
+            if self.limits_client is None:
+                self.limits_client = github.Client(github.token(self.config.root))
+            self.limits = self.limits_client.rate_limits()
         except BaseException as e:
             self.limits = {"error": f"{type(e).__name__}: {e}"}
         finally:
@@ -352,10 +372,12 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(502, f"GitHub write failed: {type(e).__name__}: {e}") from e
         return JSONResponse(db.row(conn, repo.slug, row["number"]))
 
-    def write_review(row: dict, repo, action: str, body: dict) -> str | None:
-        """Make one review write on GitHub. Return the error of a failed queue command."""
-        number = row["number"]
-        pr_id = review.node_id(conn, repo.slug, number)
+    def write_review(pr_id: str, repo, action: str, body: dict) -> tuple[str | None, str | None]:
+        """Make one review write on GitHub. Nothing here uses the database.
+
+        Return the author association of a submitted review, and the error of a failed queue
+        comment after an approval.
+        """
         c = client()
         if action == "thread":
             target = {k: body.get(k) for k in ("path", "line", "side", "start_line", "start_side")}
@@ -363,41 +385,63 @@ def app(config: Config, warm: bool = False) -> Starlette:
         elif action == "reply":
             review.reply(c, pr_id, body["thread"], body["body"])
         elif action == "edit":
-            review.edit(c, body["comment"], body["body"])
+            review.edit(c, pr_id, body["comment"], body["body"])
         elif action == "delete":
-            review.delete(c, body["comment"])
+            review.delete(c, pr_id, body["comment"])
         elif action == "discard":
-            review.discard(c, pr_id)
+            review.discard(c, pr_id, body["pending"])
+        elif action == "queue":
+            review.queue(c, pr_id, body["head"], repo.queue_command)
         else:
             text = body["body"] or None
-            review.submit(c, conn, repo, config.me, number, body["event"], text, body.get("head"))
+            event, head = body["event"], body["head"]
+            association = review.submit(c, pr_id, event, text, head, body["pending"])
             if body.get("queue"):
                 try:
-                    review.queue(c, pr_id, repo.queue_command)
+                    review.queue(c, pr_id, head, repo.queue_command)
+                except review.WriteUnknown as e:
+                    return association, f"Approved. The queue comment is not known: {e}"
                 except Exception as e:
-                    return f"Approved, but not queued: the queue comment failed: {e}"
-        return None
+                    return association, f"Approved, but not queued: {e}"
+            return association, None
+        return None, None
 
     async def review_write(request: Request) -> JSONResponse:
         """Make one review write on GitHub. Returns `{row, discussion, error}` after it."""
         row, repo = known_pr(request)
+        number = row["number"]
         action = request.path_params["action"]
         if action not in REVIEW_SCHEMAS:
             raise BadRequest(404, f"unknown review action {action}")
         body = await json_body(request)
         if errs := assess.errors(REVIEW_SCHEMAS[action], body):
             raise BadRequest(400, f"invalid body: {errs}")
-        if body.get("queue") and (body["event"] != "APPROVE" or not repo.queue_command):
-            raise BadRequest(400, "only an approval in a repository with a queue_command queues")
+        queues = action == "queue" or body.get("queue")
+        if queues and not repo.queue_command:
+            raise BadRequest(400, f"{repo.slug} has no queue_command in triage.toml")
+        if body.get("queue") and body["event"] != "APPROVE":
+            raise BadRequest(400, "only an approval queues")
+        pr_id = review.node_id(conn, repo.slug, number)
         try:
-            error = await run_in_threadpool(write_review, row, repo, action, body)
+            association, error = await run_in_threadpool(write_review, pr_id, repo, action, body)
         except review.ReviewError as e:
             raise BadRequest(422, str(e)) from e
+        except review.WriteUnknown as e:
+            raise BadRequest(502, str(e)) from e
         except Exception as e:
             raise BadRequest(502, f"GitHub write failed: {type(e).__name__}: {e}") from e
-        row = db.row(conn, repo.slug, row["number"])
+        # The write is done, so a failure after it is no failure of the request: a retry writes
+        # again.
+        errors = [error] if error else []
+        if action == "submit" and body["event"] != "COMMENT":
+            try:
+                approved = body["event"] == "APPROVE"
+                review.store_verdict(conn, repo, number, config.me, approved, association)
+            except Exception as e:
+                traceback.print_exc()
+                errors.append(f"Saved on GitHub, but the store of the verdict failed: {e}")
+        row = db.row(conn, repo.slug, number)
         data = None
-        # The write is done, so a failed read is no failure of the request: a retry writes again.
         try:
             found = await run_in_threadpool(
                 panel.response, "discussion", client(), conn, repo, row, True
@@ -405,8 +449,8 @@ def app(config: Config, warm: bool = False) -> Starlette:
             data = found and json.loads(gzip.decompress(found))
         except Exception as e:
             traceback.print_exc()
-            error = f"Saved on GitHub, but the read of the discussion failed: {e}"
-        return JSONResponse({"row": row, "discussion": data, "error": error})
+            errors.append(f"Saved on GitHub, but the read of the discussion failed: {e}")
+        return JSONResponse({"row": row, "discussion": data, "error": " ".join(errors) or None})
 
     async def pr_panel(request: Request, kind: str) -> Response:
         """The diff or the discussion of a PR from the panel store. `?fresh=1` builds it again."""

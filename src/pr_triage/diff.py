@@ -250,13 +250,6 @@ def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
     return files
 
 
-def resolve(checkout_dir: Path, ref: str) -> str | None:
-    """Return the commit id of `ref`, or None if the checkout does not have it."""
-    cmd = ["git", "-C", str(checkout_dir), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]
-    out = subprocess.run(cmd, capture_output=True, text=True)
-    return out.stdout.strip() or None
-
-
 def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
     """Return the diff of a PR at `head_sha` against the branch `base_ref`.
 
@@ -264,13 +257,12 @@ def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
     Raises `subprocess.CalledProcessError` if git fails.
     """
     base = f"refs/triage/base-{base_ref}"
-    if not resolve(repo.checkout, head_sha) or not resolve(repo.checkout, base):
+    if None in checkout.resolve(repo.checkout, [head_sha, base]).values():
         checkout.fetch(repo, {number: base_ref})
         # After a push that the database does not have, GitHub no longer has `head_sha`.
         # Then the diff is of the head that GitHub has now.
-        head_sha = resolve(repo.checkout, head_sha) or resolve(
-            repo.checkout, f"refs/triage/pr-{number}"
-        )
+        found = checkout.resolve(repo.checkout, [head_sha, f"refs/triage/pr-{number}"])
+        head_sha = found[head_sha] or found[f"refs/triage/pr-{number}"]
     merge_base = git(repo.checkout, "merge-base", base, head_sha).strip()
     files = [
         {**f, "class": file_class(repo, f["path"])}

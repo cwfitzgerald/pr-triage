@@ -5,6 +5,7 @@ review of the user, and its comments, only to the user: the token is the token o
 """
 
 from collections import Counter
+from dataclasses import replace
 
 from . import db
 from .config import Repo
@@ -30,7 +31,7 @@ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
   }} }}
   reviews(last: 100) {{ totalCount nodes {{
     id author {{ {ACTOR} }} authorAssociation state bodyHTML createdAt submittedAt url
-    viewerDidAuthor
+    viewerDidAuthor commit {{ oid }} comments {{ totalCount }}
   }} }}
   reviewThreads(last: 100) {{ totalCount nodes {{
     id isResolved isOutdated path line originalLine diffSide startLine originalStartLine
@@ -202,7 +203,9 @@ def build(repo: Repo, pr: dict) -> dict:
         if r["state"] == "PENDING":
             if not r["viewerDidAuthor"]:
                 continue
-            pending = {"id": r["id"], "comments": counts[r["id"]]}
+            commit = (r["commit"] or {}).get("oid")
+            total = r["comments"]["totalCount"]
+            pending = {"id": r["id"], "comments": total, "commit": commit}
         # A COMMENTED review with no body that starts no thread only holds replies, which the
         # threads show.
         elif r["state"] == "COMMENTED" and not r["bodyHTML"].strip() and r["id"] not in starts:
@@ -238,7 +241,8 @@ def build(repo: Repo, pr: dict) -> dict:
 
 def read(client: Client, conn, repo: Repo, number: int) -> dict | None:
     """Read the discussion of a PR from GitHub. Returns None if GitHub has no such PR."""
-    repo.permissions = db.permissions(conn, repo.slug)
+    # A copy: request threads share the config.
+    repo = replace(repo, permissions=db.permissions(conn, repo.slug))
     data = client.query(QUERY, owner=repo.owner, name=repo.name, number=number)
     pr = data["repository"]["pullRequest"]
     return pr and build(repo, pr)

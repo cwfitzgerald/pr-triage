@@ -292,7 +292,7 @@ def diff_id_todo(
             todo += [(n, n["baseRef"]["target"]["oid"], head) for head in sorted(heads)]
     oids = sorted({o for _, base, head in todo for o in (base, head)})
     try:
-        absent = checkout.missing(repo.checkout, oids)
+        absent = {o for o, found in checkout.resolve(repo.checkout, oids).items() if found is None}
     except (OSError, subprocess.CalledProcessError):
         absent = set(oids)
     fetch = {
@@ -303,11 +303,14 @@ def diff_id_todo(
     return [(base, head) for _, base, head in todo], fetch
 
 
-def find_diff_ids(repo: Repo, todo: list[tuple[str, str]]) -> list[tuple]:
+def find_diff_ids(
+    repo: Repo, todo: list[tuple[str, str]], step: Progress = no_progress
+) -> list[tuple]:
     """Compute the diff id of each `(base, head)` pair. Return the new rows for `diff_ids`."""
     new = []
-    for base, head in todo:
-        if found := checkout.diff_id(repo.checkout, base, head):
+    for i, (base, head) in enumerate(todo):
+        step("Diff ids", i, len(todo))
+        if (found := checkout.diff_id(repo.checkout, base, head)) is not None:
             new.append((repo.slug, head, found))
     return new
 
@@ -371,9 +374,8 @@ def sync_repo(
     id_todo, id_fetch = diff_id_todo(conn, repo, nodes)
     conflicts, new_conflicts, git_error = find_conflicts(conn, repo, nodes, id_fetch, step)
     git_seconds = time.monotonic() - git_start
-    step("Diff ids")
     ids_start = time.monotonic()
-    new_ids = find_diff_ids(repo, id_todo)
+    new_ids = find_diff_ids(repo, id_todo, step)
     ids_seconds = time.monotonic() - ids_start
     step("Writing")
     # All reads are done. Write in one short transaction.

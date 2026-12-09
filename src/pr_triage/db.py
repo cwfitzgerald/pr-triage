@@ -145,8 +145,8 @@ def diff_ids(conn: sqlite3.Connection, repo: str) -> dict[str, str]:
 
 
 def same_code(ids: dict[str, str], a: str, b: str) -> bool:
-    """True if heads `a` and `b` are equal or have the same known diff id."""
-    return a == b or (ids.get(a) is not None and ids.get(a) == ids.get(b))
+    """True if heads `a` and `b` are equal or have the same diff id that is not empty."""
+    return a == b or (bool(ids.get(a)) and ids.get(a) == ids.get(b))
 
 
 def stale(facts: dict, current: dict | None, ids: dict[str, str]) -> str:

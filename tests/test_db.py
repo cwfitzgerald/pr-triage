@@ -46,6 +46,11 @@ def test_stale_by_diff_id():
     # An unknown id is a change of the code.
     assert db.stale(facts(), old, {HEAD: "x"}) == "code"
     assert db.stale(facts(), old, {}) == "code"
+    # The empty id (an empty diff, or no merge base) matches nothing.
+    assert db.stale(facts(), old, {HEAD: "", "b" * 40: ""}) == "code"
+    # Equal ids and a later conversation: the conversation decides.
+    early = old | {"assessed_at": "2026-01-04T12:00:00Z"}
+    assert db.stale(facts(), early, {HEAD: "x", "b" * 40: "x"}) == "conversation"
 
 
 def test_stale_conversation_skips_pushes():
