@@ -20,8 +20,8 @@ document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) 
 
 /**
  * Opens the picker for the row, below the anchor or above it. A click on a person only marks the
- * change. A second call for the same PR (a click on its assignees) closes the picker and gives the
- * marked changes to `ctx.setAssignees`.
+ * change. A second call for the same PR (a click on its assignees), or Enter in the empty search field,
+ * closes the picker and gives the marked changes to `ctx.setAssignees`.
  */
 export function openAssign(anchor, row, ctx) {
   if (open?.key === rowKey(row)) return void open.apply();
@@ -32,7 +32,8 @@ export function openAssign(anchor, row, ctx) {
   const search = h('input', {
     type: 'search', placeholder: 'Find a person or type a login', 'aria-label': 'Find a person',
     oninput: draw,
-    onkeydown: (e) => e.key === 'Enter' && search.value.trim() && list.querySelector('button')?.click(),
+    // Enter marks the first person for the typed text. With no text, it applies the marked changes.
+    onkeydown: (e) => e.key === 'Enter' && (search.value.trim() ? list.querySelector('button')?.click() : apply()),
   });
   const changes = () => {
     const now = row.assignees ?? [];
