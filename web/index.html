@@ -15,21 +15,26 @@
 <body>
 <header id="toolbar">
   <div class="bar">
-    <strong class="brand">pr-triage</strong>
-    <select id="view" title="View" aria-label="View"></select>
-    <button id="save-view" title="Save the current state as a named view">Save</button>
-    <button id="delete-view" title="Delete the saved view">Delete</button>
+    <span class="bar">
+      <strong class="brand">pr-triage</strong>
+      <select id="view" title="View" aria-label="View"></select>
+      <button id="save-view" title="Save the current state as a named view">Save</button>
+      <button id="delete-view" title="Delete the saved view">Delete</button>
+    </span>
     <input id="search" type="search" placeholder="Search ( / )" autocomplete="off" spellcheck="false">
-    <label>Group <select id="group"></select></label>
-    <details class="menu" id="filters"><summary>Filters</summary><div class="panel" id="filter-panel"></div></details>
-    <details class="menu" id="columns"><summary>Columns</summary><div class="panel" id="column-panel"></div></details>
-    <span id="toggles"></span>
+    <span class="bar">
+      <label>Group <select id="group"></select></label>
+      <details class="menu" id="filters"><summary>Filters</summary><div class="panel" id="filter-panel"></div></details>
+      <details class="menu" id="columns"><summary>Columns</summary><div class="panel" id="column-panel"></div></details>
+    </span>
+    <span class="bar" id="toggles"></span>
     <span id="count" class="muted"></span>
-    <span class="spacer"></span>
-    <span id="notice" role="status"></span>
-    <span id="status" role="status"></span>
-    <select id="theme" title="Theme" aria-label="Theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
-    <span class="nowrap"><button id="sync">Sync</button> <span id="sync-info" class="muted"></span> <span id="sync-error" class="bad"></span></span>
+    <span class="bar bar-end">
+      <span id="notice" role="status"></span>
+      <span id="status" role="status"></span>
+      <select id="theme" title="Theme" aria-label="Theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      <span class="nowrap"><button id="sync">Sync</button> <span id="sync-info" class="muted"></span> <span id="sync-error" class="bad"></span></span>
+    </span>
   </div>
   <div class="bar" id="chips" hidden></div>
 </header>
