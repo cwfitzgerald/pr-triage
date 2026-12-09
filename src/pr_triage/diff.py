@@ -213,16 +213,16 @@ def file_type(mode: str) -> str:
     return mode[:3]
 
 
-def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
-    """Return the files of the diff from `base` to `head`, with hunks and syntax classes.
+def changes(checkout_dir: Path, base: str, head: str, *flags: str) -> list[dict]:
+    """Return the files of the diff from `base` to `head` as `parse_raw` gives them, with hunks.
 
-    `new_lines` is the line count of the new file, or None if the diff has no text of it.
+    `flags` go to the patch command.
     """
     # The two config values and `--submodule` undo user settings that change the output shape.
     args = ["-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "diff"]
     args += ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "-M"]
     files = parse_raw(git(checkout_dir, *args, "--raw", "-z", "--no-abbrev", base, head))
-    patches = iter(parse_patch(git(checkout_dir, *args, "--patch", base, head)))
+    patches = iter(parse_patch(git(checkout_dir, *args, "--patch", *flags, base, head)))
     for f in files:
         f.update(next(patches))
         # The patch shows a change of file type as a deletion and then an addition.
@@ -232,6 +232,15 @@ def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
             f["hunks"] += added["hunks"]
     if next(patches, None) is not None:
         raise RuntimeError("git gave more patches than files")
+    return files
+
+
+def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
+    """Return the files of the diff from `base` to `head`, with hunks and syntax classes.
+
+    `new_lines` is the line count of the new file, or None if the diff has no text of it.
+    """
+    files = changes(checkout_dir, base, head)
     ids = {
         f[k + "_blob"]
         for f in files
@@ -250,8 +259,8 @@ def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
     return files
 
 
-def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
-    """Return the diff of a PR at `head_sha` against the branch `base_ref`.
+def pr_range(repo: Repo, number: int, base_ref: str, head_sha: str) -> tuple[str, str]:
+    """Return the merge base and the head of a PR at `head_sha` against the branch `base_ref`.
 
     Fetches into `refs/triage/*` if the checkout does not have the head or the base branch.
     Raises `subprocess.CalledProcessError` if git fails.
@@ -263,7 +272,15 @@ def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
         # Then the diff is of the head that GitHub has now.
         found = checkout.resolve(repo.checkout, [head_sha, f"refs/triage/pr-{number}"])
         head_sha = found[head_sha] or found[f"refs/triage/pr-{number}"]
-    merge_base = git(repo.checkout, "merge-base", base, head_sha).strip()
+    return git(repo.checkout, "merge-base", base, head_sha).strip(), head_sha
+
+
+def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
+    """Return the diff of a PR at `head_sha` against the branch `base_ref`.
+
+    Raises `subprocess.CalledProcessError` if git fails.
+    """
+    merge_base, head_sha = pr_range(repo, number, base_ref, head_sha)
     files = [
         {**f, "class": file_class(repo, f["path"])}
         for f in build(repo.checkout, merge_base, head_sha)
