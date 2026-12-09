@@ -188,10 +188,10 @@ function report(rv, el, line, message) {
  * kept. After a write, `close` closes the editor and `back` puts the focus back to the control that
  * opened it; Cancel and Escape do the same. Cmd/Ctrl+Enter sends. The text stays in the drafts,
  * with `info()`, until a send succeeds. With `empty`, an empty text sends. With `blocked`, the send
- * buttons are disabled. `el.box` can name a fieldset that holds the editor.
+ * buttons are disabled. With `line`, Enter sends too. `el.box` can name a fieldset that holds the editor.
  */
 export function editor(rv, key, opts) {
-  const { label, send, close, back, initial = '', placeholder = '', rows = 4, extra = [], empty = false, blocked = false, info = () => ({}) } = opts;
+  const { label, send, close, back, initial = '', placeholder = '', rows = 4, extra = [], empty = false, blocked = false, line = false, info = () => ({}) } = opts;
   const area = h('textarea', { rows, placeholder, value: rv.draft(key)?.text ?? initial, 'aria-label': placeholder || label });
   const error = h('div', { class: 'bad editor-error', role: 'alert' });
   const finish = () => {
@@ -225,7 +225,10 @@ export function editor(rv, key, opts) {
   const button = (text, fn, cls) => h('button', { class: cls, disabled: blocked, onclick: () => run(fn) }, text);
   area.addEventListener('input', () => rv.setDraft(key, area.value !== initial ? area.value : '', info()));
   area.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) blocked || run(send);
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || line)) {
+      e.preventDefault();
+      blocked || run(send);
+    }
     else if (e.key === 'Escape') {
       e.preventDefault();
       finish();

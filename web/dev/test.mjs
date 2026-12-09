@@ -6,7 +6,7 @@ import {
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
-  hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, targetLines, liveDrafts, myApproval,
+  hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, targetLines, liveDrafts, myApproval, nestThreads,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -422,6 +422,15 @@ test('drafts of new threads: the key names the lines, each line of the range is 
     ['LEFT10', 'RIGHT10', 'LEFT11', 'RIGHT11', 'LEFT12', 'RIGHT12']);
   assert.deepEqual(targetLines(items, range.target), ['LEFT11', 'RIGHT11']);
   assert.deepEqual(targetLines(items, { path: 'a.rs', line: 40, side: 'RIGHT' }), []);
+});
+
+test('discussion: a review holds the threads that it started, other threads keep their place', () => {
+  const items = [
+    { kind: 'thread', id: 'T1', review: 'R1' }, { kind: 'review', id: 'R1' }, { kind: 'comment', id: 'C' },
+    { kind: 'thread', id: 'T2', review: 'Rold' }, { kind: 'thread', id: 'T3', review: 'R1' }, { kind: 'review', id: 'R2' },
+  ];
+  assert.deepEqual(nestThreads(items).map(([i, ts]) => [i.id, ts.map((t) => t.id)]),
+    [['R1', ['T1', 'T3']], ['C', []], ['T2', []], ['R2', []]]);
 });
 
 test('stored drafts: 60 days, and entries of another form are left out', () => {

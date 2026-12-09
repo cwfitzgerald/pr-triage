@@ -122,6 +122,7 @@ MINE = {
     "__typename": "PullRequestReviewComment",
     "state": "PENDING",
     "viewerDidAuthor": True,
+    "body": "old",
     "pullRequest": {"id": "PR_1"},
 }
 THREAD = {"__typename": "PullRequestReviewThread", "pullRequest": {"id": "PR_1"}}
@@ -131,12 +132,10 @@ def test_reply_edit_delete_discard():
     c = FakeClient(pending=pending("b" * 40), nodes={"C_1": MINE, "T_1": THREAD})
     # A pending review of an older commit takes replies.
     review.reply(c, "PR_1", "T_1", "yes")
-    review.edit(c, "PR_1", "C_1", "new")
     review.delete(c, "PR_1", "C_1")
     review.discard(c, "PR_1", SHOWN)
     assert c.calls == [
         ("addPullRequestReviewThreadReply", {"review": "R_p", "thread": "T_1", "body": "yes"}),
-        ("updatePullRequestReviewComment", {"id": "C_1", "body": "new"}),
         ("deletePullRequestReviewComment", {"id": "C_1"}),
         ("deletePullRequestReview", {"review": "R_p"}),
     ]
@@ -161,12 +160,50 @@ def test_reply_edit_delete_discard():
         MINE | {"pullRequest": {"id": "PR_2"}},
     ],
 )
-def test_edit_and_delete_only_a_pending_comment_of_the_user_in_the_pr(node):
+def test_delete_only_a_pending_comment_of_the_user_in_the_pr(node):
     c = FakeClient(nodes={"C_1": node})
     with pytest.raises(review.ReviewError):
-        review.edit(c, "PR_1", "C_1", "new")
-    with pytest.raises(review.ReviewError):
         review.delete(c, "PR_1", "C_1")
+    assert c.calls == []
+
+
+PR = {"__typename": "PullRequest", "id": "PR_1", "body": "a\r\nb", "title": "Fix"}
+
+
+def test_edit_each_text_of_the_pr():
+    texts = {
+        "PR_1": PR,
+        "IC_1": {"__typename": "IssueComment", "body": "x", "issuePr": {"id": "PR_1"}},
+        "R_1": {"__typename": "PullRequestReview", "body": "", "pullRequest": {"id": "PR_1"}},
+        # A comment of another user: GitHub decides.
+        "C_1": MINE | {"state": "SUBMITTED", "viewerDidAuthor": False},
+    }
+    c = FakeClient(nodes=texts)
+    # The line ends do not count.
+    review.edit(c, "PR_1", "PR_1", "a\nb", "new")
+    for node in ("IC_1", "R_1", "C_1"):
+        review.edit(c, "PR_1", node, texts[node]["body"], "new")
+    review.retitle(c, "PR_1", "Fix", "Fix it")
+    assert c.calls == [
+        ("updatePullRequest", {"id": "PR_1", "text": "new"}),
+        ("updateIssueComment", {"id": "IC_1", "text": "new"}),
+        ("updatePullRequestReview", {"id": "R_1", "text": "new"}),
+        ("updatePullRequestReviewComment", {"id": "C_1", "text": "new"}),
+        ("updatePullRequest", {"id": "PR_1", "text": "Fix it"}),
+    ]
+    assert "title: $text" in review.UPDATE.format(name="n", key="k", field="title")
+
+
+def test_edit_of_a_changed_text_or_of_another_pr_is_refused():
+    other = {"__typename": "IssueComment", "body": "x", "issuePr": {"id": "PR_2"}}
+    c = FakeClient(nodes={"PR_1": PR, "IC_2": other, "T_1": THREAD})
+    with pytest.raises(review.ReviewError, match="changed after the edit started"):
+        review.edit(c, "PR_1", "PR_1", "a", "new")
+    with pytest.raises(review.ReviewError, match="changed after the edit started"):
+        review.retitle(c, "PR_1", "Fox", "new")
+    for node in ("IC_2", "T_1", "X"):
+        with pytest.raises(review.ReviewError, match="not in this PR"):
+            review.edit(c, "PR_1", node, "x", "new")
     assert c.calls == []
 
 

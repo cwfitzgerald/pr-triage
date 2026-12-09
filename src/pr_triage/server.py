@@ -80,6 +80,7 @@ ASSIGNEE_SCHEMA = {
 # The bodies of the review writes, by the last part of the path.
 _ID = {"type": "string", "minLength": 1, "maxLength": 200}
 _BODY = {"type": "string", "minLength": 1, "maxLength": 65536}
+_TITLE = {"type": "string", "minLength": 1, "maxLength": 1024}
 _SIDE = {"enum": ["LEFT", "RIGHT"]}
 _LINE = {"type": "integer", "minimum": 1}
 
@@ -116,7 +117,8 @@ REVIEW_SCHEMAS = {
     )
     | {"dependentRequired": {"start_line": ["start_side"], "start_side": ["start_line"]}},
     "reply": _object(["thread", "body"], thread=_ID, body=_BODY),
-    "edit": _object(["comment", "body"], comment=_ID, body=_BODY),
+    "edit": _object(["id", "base", "body"], id=_ID, base={"type": "string"}, body=_BODY),
+    "title": _object(["base", "title"], base={"type": "string"}, title=_TITLE),
     "delete": _object(["comment"], comment=_ID),
     "discard": _object(["pending"], pending=_PENDING),
     "submit": _object(
@@ -392,7 +394,9 @@ def app(config: Config, warm: bool = False) -> Starlette:
         elif action == "reply":
             review.reply(c, pr_id, body["thread"], body["body"])
         elif action == "edit":
-            review.edit(c, pr_id, body["comment"], body["body"])
+            review.edit(c, pr_id, body["id"], body["base"], body["body"])
+        elif action == "title":
+            review.retitle(c, pr_id, body["base"], body["title"])
         elif action == "delete":
             review.delete(c, pr_id, body["comment"])
         elif action == "discard":
@@ -459,6 +463,12 @@ def app(config: Config, warm: bool = False) -> Starlette:
             except Exception as e:
                 traceback.print_exc()
                 errors.append(f"Saved on GitHub, but the store of the verdict failed: {e}")
+        if action == "title":
+            try:
+                review.store_title(conn, repo.slug, number, body["title"])
+            except Exception as e:
+                traceback.print_exc()
+                errors.append(f"Saved on GitHub, but the store of the title failed: {e}")
         row = db.row(conn, repo.slug, number)
         data = None
         try:

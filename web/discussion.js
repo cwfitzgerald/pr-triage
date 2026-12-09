@@ -2,7 +2,7 @@
 // and the drafts of new threads of the user.
 
 import { h, extLink, githubHtml, avatar, age, stamp, placeBox } from './dom.js';
-import { plural } from './model.js';
+import { plural, nestThreads } from './model.js';
 import { editor } from './review.js';
 
 const REVIEW = { approved: 'approved', changes_requested: 'requested changes', commented: 'reviewed', dismissed: 'review dismissed', pending: 'started a review' };
@@ -65,11 +65,11 @@ function reactions(item, rv) {
 /** Focuses the first element for the selector that shows. */
 const focusShown = (selector) => [...document.querySelectorAll(selector)].find((el) => el.checkVisibility())?.focus();
 
-/** The line of an item: who, what and when. */
-function head(item, now, what, tag = 'div', rv = null) {
+/** The line of an item: who, what and when. `tools` are controls before the reactions. */
+function head(item, now, what, tag = 'div', rv = null, tools = null) {
   return h(tag, { class: 'dc-head' }, avatar(item.author, item.avatar), h('b', null, item.author),
     item.role !== 'other' && h('span', { class: 'chip' }, item.role), what,
-    h('span', { class: 'spacer' }), reactions(item, rv),
+    h('span', { class: 'spacer' }), tools, reactions(item, rv),
     h('span', { class: 'muted', title: stamp(item.at) }, age(item.at, now)),
     item.url && extLink(item.url, '↗'));
 }
@@ -83,29 +83,62 @@ const pendingChip = () => h('span', { class: 'chip pending', title: 'Only you se
 const confirmDelete = () => confirm('Delete this draft? This cannot be undone.');
 const draftChip = () => h('span', { class: 'chip draft', title: 'Not sent to GitHub. Only this browser has it.' }, 'draft');
 
-/** One comment of a thread. A pending comment of the user can change or go. */
-function threadComment(c, t, now, rv) {
-  const own = rv && c.pending && c.mine;
-  const error = h('div', { class: 'bad dc-error', role: 'alert' });
-  const text = githubHtml(c.html);
-  const key = `edit:${c.id}`;
-  const back = () => focusShown(`[data-comment="${c.id}"] .edit-btn`);
-  const edit = (focus) => {
+/**
+ * A button that edits a text of the PR in place of the node `text`. `body()` is the markdown on
+ * GitHub, and `send(text, base)` makes the write with `base`, the markdown that the edit started
+ * from. `opts` go to the editor. An edit that did not send is a draft: `restore()` opens it again.
+ */
+export function editButton(rv, key, body, text, send, opts = {}) {
+  const lf = (s) => s.replaceAll('\r\n', '\n');
+  let slot = null;
+  const button = h('button', { class: 'edit-btn', title: 'Edit', 'aria-label': 'Edit', 'data-edit': key, onclick: (e) => {
+    e.preventDefault();
+    open(true);
+  } }, '✎');
+  const open = (focus) => {
+    if (slot?.parentNode) return slot.querySelector('textarea').focus();
+    const card = text.parentElement?.closest('details');
+    if (card) card.open = true;
+    const base = rv.draft(key)?.base ?? body();
+    const close = () => slot.replaceWith(text);
     const ed = editor(rv, key, {
-      label: 'Save', initial: c.body, send: (body) => rv.post('edit', { comment: c.id, body }),
-      close: () => ed.replaceWith(text), back,
+      ...opts, label: 'Save', initial: lf(body()), info: () => ({ base }), send: (t) => send(t, base),
+      close, back: () => focusShown(`[data-edit="${key}"]`),
     });
-    text.replaceWith(ed);
+    // An edit that did not send is a draft: it can go.
+    const note = !focus && h('div', { class: 'draft-note' }, draftChip(),
+      lf(base) === lf(body()) ? ' Not sent. ' : ' The text on GitHub changed after this edit started. ',
+      h('button', { class: 'link', onclick: () => {
+        if (!confirmDelete()) return;
+        rv.setDraft(key, '');
+        close();
+        button.focus();
+      } }, 'Delete draft'));
+    slot = h('div', { class: 'dc-edit' }, note, ed);
+    text.replaceWith(slot);
     if (focus) ed.area.focus();
   };
-  const buttons = own && [
-    h('button', { class: 'link edit-btn', onclick: () => edit(true) }, 'Edit'),
-    h('button', { class: 'link', onclick: () => remove() }, 'Delete'),
-  ];
-  const remove = async () => {
+  button.restore = () => rv.draft(key) && open(false);
+  return button;
+}
+
+/** The Edit button of an item if the user can edit its text, else null. The editor shows in place of `text`. */
+function itemEdit(item, text, rv) {
+  if (!rv || item.body == null) return null;
+  const button = editButton(rv, `edit:${item.id}`, () => item.body, text, (body, base) => rv.post('edit', { id: item.id, base, body }));
+  button.classList.add('react');
+  return button;
+}
+
+/** One comment of a thread. A pending comment of the user can go. */
+function threadComment(c, t, now, rv) {
+  const error = h('div', { class: 'bad dc-error', role: 'alert' });
+  const text = githubHtml(c.html);
+  const edit = itemEdit(c, text, rv);
+  const remove = rv && c.pending && c.mine && h('button', { class: 'link', onclick: async () => {
     if (!confirm('Delete this pending comment?')) return;
     error.textContent = '';
-    for (const b of buttons) b.disabled = true;
+    remove.disabled = true;
     try {
       const out = await rv.post('delete', { comment: c.id });
       if (out.error) rv.ctx.flash(out.error);
@@ -113,11 +146,10 @@ function threadComment(c, t, now, rv) {
     } catch (e) {
       error.textContent = e.message;
     }
-    for (const b of buttons) b.disabled = false;
-  };
-  const el = h('div', { class: 'dc-reply', 'data-comment': c.id }, head(c, now, [c.pending && pendingChip(), buttons], 'div', rv), text, error);
-  // An edit that did not send opens again with its text.
-  if (own && rv.draft(key)) edit(false);
+    remove.disabled = false;
+  } }, 'Delete');
+  const el = h('div', { class: 'dc-reply', 'data-comment': c.id }, head(c, now, [c.pending && pendingChip(), remove], 'div', rv, edit), text, error);
+  edit?.restore();
   return el;
 }
 
@@ -208,11 +240,15 @@ function entry(item, now, rv) {
     item.state === 'pending' && pendingChip(),
     item.comments > 0 && h('span', { class: 'muted' }, plural(item.comments, 'inline comment'))]
     : item.kind === 'description' && h('span', { class: 'muted' }, 'opened the PR');
-  const body = item.html?.trim() && githubHtml(item.html);
+  // An empty text that can change has a place for the editor.
+  const body = item.html?.trim() ? githubHtml(item.html) : document.createComment('');
+  const edit = itemEdit(item, body, rv);
   const cls = `dc ${item.kind}${item.kind === 'review' ? ` rv-${item.state}` : ''}`;
   // A bot comment starts closed.
-  if (item.role === 'bot' && body) return h('details', { class: cls, 'data-key': key }, head(item, now, what, 'summary', rv), body);
-  return h('article', { class: cls, 'data-key': key }, head(item, now, what, 'div', rv), body);
+  const el = item.role === 'bot' && item.html?.trim() ? h('details', { class: cls, 'data-key': key }, head(item, now, what, 'summary', rv, edit), body)
+    : h('article', { class: cls, 'data-key': key }, head(item, now, what, 'div', rv, edit), body);
+  edit?.restore();
+  return el;
 }
 
 /**
@@ -246,11 +282,19 @@ export function renderDiscussion(data, rv, state = null) {
   const now = Date.now();
   const older = Object.entries(data.older).map(([k, n]) => `${n} ${OLDER[k]}`).join(', ');
   const drafts = rv.drafts('new:').filter(([, d]) => d.target);
+  const draftCards = drafts.map(([key, d]) => draftCard(key, d, rv));
+  // A review holds its threads below it, indented, and the pending review holds the drafts of new threads.
+  const indent = (el) => {
+    el.classList.add('nested');
+    return el;
+  };
+  const pending = data.items.some((i) => i.kind === 'review' && i.state === 'pending');
   const list = h('div', { class: 'disc' },
     entry({ ...data, kind: 'description', at: data.created_at }, now, rv),
     older && h('p', { class: 'muted' }, `GitHub has more, older items: ${older}.`),
-    data.items.map((i) => entry(i, now, rv)),
-    drafts.map(([key, d]) => draftCard(key, d, rv)),
+    nestThreads(data.items).map(([i, threads]) => [entry(i, now, rv), threads.map((t) => indent(entry(t, now, rv))),
+      i.kind === 'review' && i.state === 'pending' && draftCards.map(indent)]),
+    !pending && draftCards,
     commentField(rv));
   for (const d of list.querySelectorAll('details[data-key]')) if (state?.open.has(d.dataset.key)) d.open = state.open.get(d.dataset.key);
   /** A checkbox that the browser keeps. `apply(checked)` shows its effect on the list. */

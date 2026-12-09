@@ -31,20 +31,21 @@ EVENT_TYPES = (
 QUERY = f"""
 query($owner: String!, $name: String!, $number: Int!) {{
 repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
-  id bodyHTML createdAt author {{ {ACTOR} }} authorAssociation {REACTIONS}
+  id body bodyHTML viewerCanUpdate createdAt author {{ {ACTOR} }} authorAssociation {REACTIONS}
   comments(last: 100) {{ totalCount nodes {{
-    id author {{ {ACTOR} }} authorAssociation bodyHTML createdAt isMinimized url {REACTIONS}
+    id author {{ {ACTOR} }} authorAssociation body bodyHTML viewerCanUpdate createdAt isMinimized
+    url {REACTIONS}
   }} }}
   reviews(last: 100) {{ totalCount nodes {{
-    id author {{ {ACTOR} }} authorAssociation state bodyHTML createdAt submittedAt url
-    viewerDidAuthor commit {{ oid }} comments {{ totalCount }} {REACTIONS}
+    id author {{ {ACTOR} }} authorAssociation state body bodyHTML viewerCanUpdate createdAt
+    submittedAt url viewerDidAuthor commit {{ oid }} comments {{ totalCount }} {REACTIONS}
   }} }}
   reviewThreads(last: 100) {{ totalCount nodes {{
     id isResolved isOutdated path line originalLine diffSide startLine originalStartLine
     startDiffSide viewerCanReply
     comments(first: 50) {{ totalCount nodes {{
-      id author {{ {ACTOR} }} authorAssociation body bodyHTML createdAt url diffHunk state
-      viewerDidAuthor pullRequestReview {{ id }} {THREAD_REACTIONS}
+      id author {{ {ACTOR} }} authorAssociation body bodyHTML viewerCanUpdate createdAt url
+      diffHunk state viewerDidAuthor pullRequestReview {{ id }} {THREAD_REACTIONS}
     }} }}
   }} }}
   timelineItems(last: 100, itemTypes: {EVENT_TYPES}) {{ totalCount nodes {{
@@ -152,6 +153,11 @@ def reactions(node: dict) -> list[dict]:
     ]
 
 
+def editable(node: dict) -> dict:
+    """Return `{body}`, the markdown of the node, if the user can edit it, else nothing."""
+    return {"body": node["body"]} if node["viewerCanUpdate"] else {}
+
+
 def review_of(comment: dict) -> str | None:
     """Return the node ID of the review that holds an inline comment."""
     return (comment["pullRequestReview"] or {}).get("id")
@@ -160,7 +166,7 @@ def review_of(comment: dict) -> str | None:
 def thread(repo: Repo, t: dict) -> dict | None:
     """Return an inline review thread as `{kind: thread, ...}`, or None if it has no comment.
 
-    A pending comment of the user also has its markdown `body`, for an edit.
+    `review` is the review of its first comment.
     """
     comments = t["comments"]["nodes"]
     if not comments:
@@ -182,12 +188,13 @@ def thread(repo: Repo, t: dict) -> dict | None:
                 "reactions": reactions(c),
                 "pending": pending,
                 "mine": c["viewerDidAuthor"],
-                **({"body": c["body"]} if pending and c["viewerDidAuthor"] else {}),
+                **editable(c),
             }
         )
     return {
         "kind": "thread",
         "id": t["id"],
+        "review": review_of(comments[0]),
         "at": comments[0]["createdAt"],
         "path": t["path"],
         "line": t["line"] if current else t["originalLine"],
@@ -217,6 +224,7 @@ def build(repo: Repo, pr: dict) -> dict:
                     "at": c["createdAt"],
                     **who_,
                     "html": c["bodyHTML"],
+                    **editable(c),
                     "url": c["url"],
                     "reactions": reactions(c),
                 }
@@ -245,6 +253,7 @@ def build(repo: Repo, pr: dict) -> dict:
                 **person(repo, r["author"], r["authorAssociation"]),
                 "state": r["state"].lower(),
                 "html": r["bodyHTML"],
+                **editable(r),
                 "url": r["url"],
                 "reactions": reactions(r),
                 "comments": counts[r["id"]],
@@ -263,6 +272,7 @@ def build(repo: Repo, pr: dict) -> dict:
         **person(repo, pr["author"], pr["authorAssociation"]),
         "id": pr["id"],
         "html": pr["bodyHTML"],
+        **editable(pr),
         "reactions": reactions(pr),
         "items": items,
         "pending": pending,

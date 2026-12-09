@@ -20,7 +20,9 @@ def test_build_orders_items_and_drops_noise(repo):
         return {
             "author": user("a"),
             "authorAssociation": "NONE",
+            "body": "hi",
             "bodyHTML": "<p>hi</p>",
+            "viewerCanUpdate": False,
             "createdAt": at,
             "isMinimized": minimized,
             "url": "u",
@@ -37,7 +39,9 @@ def test_build_orders_items_and_drops_noise(repo):
             "author": user("m"),
             "authorAssociation": "MEMBER",
             "state": state,
+            "body": body,
             "bodyHTML": body,
+            "viewerCanUpdate": mine,
             "createdAt": at,
             "submittedAt": None if state == "PENDING" else at,
             "url": "u",
@@ -53,6 +57,7 @@ def test_build_orders_items_and_drops_noise(repo):
             **comment(at),
             "id": f"C{at}",
             "body": "raw",
+            "viewerCanUpdate": mine,
             "diffHunk": "@@\n" + "x\n" * 9 + "+y",
             "state": state,
             "viewerDidAuthor": mine,
@@ -87,7 +92,9 @@ def test_build_orders_items_and_drops_noise(repo):
     pr = {
         "id": "PR_1",
         "reactionGroups": [],
+        "body": "body\r\n",
         "bodyHTML": "<p>body</p>",
+        "viewerCanUpdate": True,
         "createdAt": "2026-01-01T00:00:00Z",
         "author": user("a"),
         "authorAssociation": "NONE",
@@ -127,6 +134,11 @@ def test_build_orders_items_and_drops_noise(repo):
     assert (starter["state"], starter["comments"]) == ("commented", 1)
     assert (pending["state"], pending["comments"]) == ("pending", 1)
     assert out["pending"] == {"id": "RP", "comments": 3, "commit": "c" * 40}
+    # Only a text that the user can edit has its markdown.
+    assert (out["body"], pending["body"]) == ("body\r\n", "")
+    assert "body" not in shown and "body" not in approval
+    # A thread names the review of its first comment.
+    assert thread_item["review"] == "R2"
     # An outdated thread names the original lines.
     assert (thread_item["start_line"], thread_item["line"]) == (5, 7)
     assert thread_item["more_comments"] == 1 and thread_item["pending"]
@@ -147,6 +159,7 @@ def test_thread_on_one_line_has_no_start(repo):
         "authorAssociation": "NONE",
         "body": "b",
         "bodyHTML": "b",
+        "viewerCanUpdate": False,
         "createdAt": "t",
         "url": "u",
         "diffHunk": "@@",

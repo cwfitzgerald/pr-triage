@@ -219,7 +219,9 @@ def test_review_writes(tmp_path, monkeypatch):
     assert stale.status_code == 422 and "Sync" in stale.json()["error"]
     assert client.post(f"{URL}/thread", json={**thread, "side": "UP"}).status_code == 400
     assert client.post(f"{URL}/thread", json={**thread, "start_line": 2}).status_code == 400
-    assert client.post(f"{URL}/edit", json={"comment": "C", "body": ""}).status_code == 400
+    assert client.post(f"{URL}/edit", json={"id": "C", "base": "", "body": ""}).status_code == 400
+    assert client.post(f"{URL}/edit", json={"id": "C", "body": "x"}).status_code == 400
+    assert client.post(f"{URL}/title", json={"base": "a", "title": ""}).status_code == 400
     assert client.post(f"{URL}/nope", json={}).status_code == 404
     assert client.post("/api/review/o/r/2/discard", json={"pending": None}).status_code == 404
     # The repository has no queue command.
@@ -260,18 +262,28 @@ def test_review_writes(tmp_path, monkeypatch):
         {"pullRequest": {"id": "other"}},
     ],
 )
-def test_edit_and_delete_refuse_other_comments(tmp_path, monkeypatch, node):
+def test_delete_refuses_other_comments(tmp_path, monkeypatch, node):
     fake = ReviewClient()
     comment = {"__typename": "PullRequestReviewComment", "state": "PENDING"}
     comment |= {"viewerDidAuthor": True, "pullRequest": {"id": "id"}}
     fake.nodes["C"] = comment | node
     client = review_app(tmp_path, monkeypatch, fake)
-    assert client.post(f"{URL}/edit", json={"comment": "C", "body": "b"}).status_code == 422
     assert client.post(f"{URL}/delete", json={"comment": "C"}).status_code == 422
     assert fake.calls == []
     fake.nodes["C"] = comment
     assert client.post(f"{URL}/delete", json={"comment": "C"}).is_success
     assert fake.calls == ["deletePullRequestReviewComment"]
+
+
+def test_title_goes_into_the_row(tmp_path, monkeypatch):
+    fake = ReviewClient()
+    fake.nodes["id"] = {"__typename": "PullRequest", "id": "id", "body": "", "title": "Old"}
+    client = review_app(tmp_path, monkeypatch, fake)
+    stale = client.post(f"{URL}/title", json={"base": "Older", "title": "New"})
+    assert stale.status_code == 422 and "Reload" in stale.json()["error"]
+    out = client.post(f"{URL}/title", json={"base": "Old", "title": "New"}).json()
+    assert fake.calls == ["updatePullRequest"]
+    assert out["row"]["title"] == "New" and out["error"] is None
 
 
 def test_store_failure_after_the_write(tmp_path, monkeypatch):

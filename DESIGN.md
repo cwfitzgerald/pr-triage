@@ -10,8 +10,9 @@ long, and give the maintainer a head start on each review.
 
 - The tool writes to GitHub only when the user starts the write in the UI: the change of the
   assignees of a PR (`assign.py`), and the review of the user (`review.py`): pending inline comments
-  and replies, their edit and delete, the submit or the discard of the review, the queue command
-  comment after an approval, a comment on the PR, and the reactions of the user. All other GitHub
+  and replies, their delete, the submit or the discard of the review, the queue command comment
+  after an approval, a comment on the PR, the reactions of the user, and the edit of a text of the
+  PR (the title, the description, a comment, a review or an inline comment). All other GitHub
   access is read only.
 - In the local checkout of a repository, the tool writes only refs under `refs/triage/*` and git
   objects. It does not change other refs, the index or the working tree.
@@ -350,8 +351,10 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   string, `n` number or constant, `f` function, `t` type, or empty. A repository without a checkout
   gets 409.
 - `GET /api/discussion/{slug}/{number}` →
-  `{id, read_at, author, role, avatar, created_at, html, reactions, items, pending, older}`, read
-  from GitHub. `id` is the node ID of the PR and `html` is the description as GitHub renders it.
+  `{id, read_at, author, role, avatar, created_at, html, body?, reactions, items, pending, older}`,
+  read from GitHub. `id` is the node ID of the PR and `html` is the description as GitHub renders it.
+  Each text that the user can edit (GitHub's `viewerCanUpdate`) also has `body`, its markdown: the
+  description (then the user can also edit the title), a comment, a review and an inline comment.
   `reactions` are the reactions to a text, each `{content, count, mine, who}`: `content` is the
   GitHub name in lower case (`thumbs_up`, `eyes`, and so on), `mine` tells if the user reacted, and
   `who` holds up to 10 logins. For a comment of a thread `who` is empty, because the logins of each
@@ -362,11 +365,11 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
     `html`, `url` and `comments`, the count of its inline comments. A `commented` review with no
     body that starts no thread holds only replies, which the threads show, so it is not an item.
     A `pending` review is the pending review of the user; GitHub gives it only to its author.
-  - A `thread` (inline review comments) has `id`, `path`, `line`, `side` (`LEFT` or `RIGHT`),
-    `start_line` and `start_side` (null for one line), `resolved`, `outdated`, `can_reply`,
-    `pending` (it has a pending comment), `hunk` and `comments`. A comment has `id`, `at`, the
-    person, `html`, `url`, `reactions`, `pending` and `mine`; a pending comment of the user also has `body`, the
-    markdown for an edit.
+  - A `thread` (inline review comments) has `id`, `review` (the review of its first comment),
+    `path`, `line`, `side` (`LEFT` or `RIGHT`), `start_line` and `start_side` (null for one line),
+    `resolved`, `outdated`, `can_reply`, `pending` (it has a pending comment), `hunk` and
+    `comments`. A comment has `id`, `at`, the person, `html`, `url`, `reactions`, `pending` and
+    `mine`.
   - An `event` (a commit, a force push, a label, and so on) has `text`.
 
   `pending` is the pending review of the user as `{id, comments, commit}`, or null. `comments`
@@ -398,8 +401,14 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
     `start_line` and `start_side` come together. If GitHub has another head, the server refuses,
     because the lines can differ.
   - `reply` `{thread, body}`: a reply to a thread of this PR.
-  - `edit` `{comment, body}`, `delete` `{comment}`: the change or the delete of a pending comment of
-    the user in this PR. The server refuses another comment.
+  - `edit` `{id, base, body}`: sets the markdown of `id`, the PR (its description), or a comment, a
+    review or an inline comment of this PR, to `body`. `base` is the markdown that the edit started
+    from; the server refuses if the text on GitHub is not `base` (line ends do not count), or if
+    `id` is another node. GitHub refuses a text that the user cannot edit.
+  - `title` `{base, title}`: sets the title of the PR, with the same check of `base`. The stored row
+    gets the new title.
+  - `delete` `{comment}`: the delete of a pending comment of the user in this PR. The server refuses
+    another comment.
   - `submit` `{event, body, head, pending, queue?}` with `event` `COMMENT`, `APPROVE` or
     `REQUEST_CHANGES`: submits the pending review, or makes a review of `head` at once if there is
     none. An empty body sends none. The server refuses if GitHub has another head, refuses an
@@ -487,24 +496,32 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   last column. The panel edge drags to change the width. Escape closes the top layer: an open box,
   then the panel. The panel reads both tabs when it opens; the tabs of the PR before stay in view,
   inert, until the new ones are ready, and their boxes close. The header has two lines that do not
-  wrap down to the smallest panel width: the title (cut with an ellipsis), a link to GitHub, a
-  button that reads both tabs again and the close button; then the tabs, the assignees (a narrow
+  wrap down to the smallest panel width: the title (cut with an ellipsis), a button that edits the
+  title if the discussion has `body` (the editor shows in place of the title, and Enter saves), a
+  link to GitHub, a button that reads both tabs again and the close button; then the tabs, the assignees (a narrow
   panel drops their label and cuts them) and the review buttons. Only the newest discussion shows: a
   read or a write that started before the one that shows is dropped. A new discussion keeps the open
   cards, an open editor and the place of the reader in the discussion tab.
   - **Discussion.** The description, comments, reviews and inline threads as cards, oldest first.
-    A review shows its verdict and the count of its inline comments. The head of each text shows
+    A review shows its verdict and the count of its inline comments. The threads that a review
+    started show below it, indented; a reply stays in its thread. A thread whose review is not in
+    the list keeps its place in time. The head of each text shows
     its reactions at the left of the time, with the logins on hover; a click on one adds the
     reaction of the user or removes it, and a button opens a box with all reactions. The list ends
     with a field for a comment on the PR, which GitHub publishes at once. Resolved and outdated threads
     and bot comments start closed. Minimized comments do not show. A checkbox shows the inline
     threads (on by default), and a checkbox adds the other timeline events; the browser keeps
     both. A thread has a reply field. A pending comment, and the pending review, have a `pending`
-    mark; the user can edit and delete a pending comment of the user. A draft of a new thread shows
-    at the end as a card with a `draft` mark, its place and its text, `Continue`, which opens it in
+    mark; the user can delete a pending comment of the user. Each text with `body` has an edit
+    button in its head, at the left of the reactions (it shows on hover and on focus). It opens an
+    editor with the markdown in place of the text; a draft of an edit keeps the markdown that it
+    started from, and if GitHub has another text when the draft opens again, its note says so. A
+    draft of a new thread shows below the pending review, indented, or at the end if there is no
+    pending review, as a card with a `draft` mark, its place and its text, `Continue`, which opens it in
     the diff (on a merged or closed PR it says that the PR takes no new comments), and `Delete
     draft`; a draft of a reply shows in the open reply field of its thread with the same mark and
-    the same `Delete draft`. Each delete of a draft asks first.
+    the same `Delete draft`; a draft of an edit opens again in its editor with the same mark and
+    `Delete draft`. Each delete of a draft asks first.
   - **Diff.** A tree of the changed files, and each file as a diff with syntax colors. Three
     filters (source, generated, test) select file classes; with none selected, all files show.
     `Split` shows the old and the new file side by side, and `Wrap` wraps long lines; the browser

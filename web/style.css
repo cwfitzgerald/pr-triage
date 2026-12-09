@@ -553,6 +553,7 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .panel-head { flex: none; padding: 8px 12px 0; background: var(--bar); border-bottom: 1px solid var(--border); }
 /* Each line of the header stays one line: the title and the assignees shrink. */
 .panel-top { display: flex; align-items: center; gap: 8px; }
+.panel-top > .dc-edit { flex: 1; min-width: 0; }
 .panel-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-bar { display: flex; align-items: center; gap: 0 8px; margin-top: 4px; }
 .panel-bar > button { margin-bottom: 4px; }
@@ -758,8 +759,9 @@ details[open] > summary.dc-head::before { content: "▾"; }
 .reacts { display: inline-flex; flex: none; gap: 3px; }
 button.react { padding: 0 5px; border-radius: 10px; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 button.react.mine { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
-button.react-add { color: var(--muted); }
-.dc-head:not(:hover, :focus-within) .react-add { opacity: 0; }
+button:is(.react-add, .react.edit-btn) { color: var(--muted); }
+.dc-head:not(:hover, :focus-within) :is(.react-add, .edit-btn) { opacity: 0; }
+.dc > .dc-edit { padding: 8px 12px; }
 .react-pop { padding: 5px; }
 .react-pop:popover-open { display: flex; gap: 3px; }
 .react-pop button.react { font-size: 15px; line-height: 24px; }
@@ -790,6 +792,8 @@ fieldset:is(.editor, .box) { min-width: 0; margin: 0; padding: 0; border: none; 
 .draft-note { margin-bottom: 4px; color: var(--muted); }
 .dc.thread.pending { border-color: color-mix(in srgb, var(--orange) 50%, var(--border)); }
 .no-threads > .thread { display: none; }
+/* A thread below its review is indented: the review holds it. */
+.disc > .dc.nested { max-width: calc(92ch - 20px); margin: 6px 0 0 20px; }
 .tpop > .dc { margin: 0; border: none; border-radius: 0; overflow: visible; }
 .tpop > .dc + .dc { border-top: 1px solid var(--border); }
 

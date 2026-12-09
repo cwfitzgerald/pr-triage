@@ -685,6 +685,17 @@ export function targetLines(items, t) {
     .flatMap((i) => [i[0] !== '+' && `LEFT${i[1]}`, i[0] !== '-' && `RIGHT${i[2]}`]).filter(Boolean);
 }
 
+/**
+ * The discussion items in order as `[item, threads]`: a review holds the threads that it started.
+ * A thread whose review is not an item keeps its place.
+ */
+export function nestThreads(items) {
+  const reviews = new Set(items.filter((i) => i.kind === 'review').map((i) => i.id));
+  const nested = (i) => i.kind === 'thread' && reviews.has(i.review);
+  const under = Map.groupBy(items.filter(nested), (t) => t.review);
+  return items.filter((i) => !nested(i)).map((i) => [i, under.get(i.id) ?? []]);
+}
+
 /** The days that a draft stays. */
 const DRAFT_DAYS = 60;
 

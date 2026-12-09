@@ -1,4 +1,4 @@
-"""The writes of the user on a PR: the review, comments, reactions and the queue command.
+"""The writes of the user on a PR: the review, comments, reactions, edits and the queue command.
 
 The user starts each write in the UI. Nothing else calls this module. Each new comment goes into
 the pending review of the user, which this module makes first if there is none, so nothing is
@@ -24,13 +24,14 @@ query($pr: ID!) { node(id: $pr) { ... on PullRequest {
 } } }
 """
 
-# The PR of a comment, a review or a thread, for the checks before a write.
+# The PR of a comment, a review or a thread, and the text, for the checks before a write.
 NODE = """
-query($id: ID!) { node(id: $id) { __typename
-  ... on PullRequestReviewComment { state viewerDidAuthor pullRequest { id } }
+query($id: ID!) { node(id: $id) { __typename id
+  ... on PullRequest { body title }
+  ... on PullRequestReviewComment { state viewerDidAuthor body pullRequest { id } }
   ... on PullRequestReviewThread { pullRequest { id } }
-  ... on PullRequestReview { pullRequest { id } }
-  ... on IssueComment { issuePr: pullRequest { id } }
+  ... on PullRequestReview { body pullRequest { id } }
+  ... on IssueComment { body issuePr: pullRequest { id } }
 } }
 """
 
@@ -55,13 +56,20 @@ mutation($review: ID!, $thread: ID!, $body: String!) {
 }
 """
 
-EDIT = """
-mutation($id: ID!, $body: String!) {
-  updatePullRequestReviewComment(input: {pullRequestReviewCommentId: $id, body: $body}) {
-    pullRequestReviewComment { id }
-  }
-}
+# `{name}` is the mutation, `{key}` its input field of the ID, and `{field}` `body` or `title`.
+UPDATE = """
+mutation($id: ID!, $text: String!) {{
+  {name}(input: {{{key}: $id, {field}: $text}}) {{ clientMutationId }}
+}}
 """
+
+UPDATES = {
+    "PullRequest": ("updatePullRequest", "pullRequestId"),
+    "IssueComment": ("updateIssueComment", "id"),
+    "PullRequestReview": ("updatePullRequestReview", "pullRequestReviewId"),
+    "PullRequestReviewComment": ("updatePullRequestReviewComment", "pullRequestReviewCommentId"),
+}
+"""The mutation and its ID field for each kind of node with a text, for `UPDATE`."""
 
 DELETE = """
 mutation($id: ID!) { deletePullRequestReviewComment(input: {id: $id}) { pullRequestReview { id } } }
@@ -218,8 +226,9 @@ def check_shown(shown: dict | None, pending: dict | None) -> None:
 def check_node(client: Client, pr_id: str, node_id: str, *kinds: str) -> dict:
     """Refuse unless `node_id` is one of `kinds` in the PR. Return the node."""
     found = run(client, NODE, id=node_id)["node"] or {}
-    pr = found.get("pullRequest") or found.get("issuePr") or {}
-    if found.get("__typename") not in kinds or pr.get("id") != pr_id:
+    kind = found.get("__typename")
+    pr = found if kind == "PullRequest" else found.get("pullRequest") or found.get("issuePr") or {}
+    if kind not in kinds or pr.get("id") != pr_id:
         raise ReviewError("That item is not in this PR. Reload the discussion.")
     return found
 
@@ -279,10 +288,36 @@ def reply(client: Client, pr_id: str, thread_id: str, body: str) -> None:
     write(client, REPLY, review=pending_review(client, pr_id), thread=thread_id, body=body)
 
 
-def edit(client: Client, pr_id: str, comment_id: str, body: str) -> None:
-    """Change the text of a pending comment of the user."""
-    check_comment(client, pr_id, comment_id)
-    write(client, EDIT, id=comment_id, body=body)
+def check_text(now: str, base: str) -> None:
+    """Refuse if `now`, the text on GitHub, is not `base`, the text that the edit started from."""
+    if now.replace("\r\n", "\n") != base.replace("\r\n", "\n"):
+        raise ReviewError(
+            "The text on GitHub changed after the edit started. Reload the discussion, then edit"
+            " again."
+        )
+
+
+def update(client: Client, kind: str, node: str, field: str, text: str) -> None:
+    """Set the text `field` of the node of `kind` to `text`."""
+    name, key = UPDATES[kind]
+    write(client, UPDATE.format(name=name, key=key, field=field), id=node, text=text)
+
+
+def edit(client: Client, pr_id: str, node: str, base: str, body: str) -> None:
+    """Change the markdown of the PR description, or of a comment, a review or an inline comment.
+
+    Refuse if the text on GitHub is not `base`. GitHub decides if the user can change the text.
+    """
+    found = check_node(client, pr_id, node, *UPDATES)
+    check_text(found["body"], base)
+    update(client, found["__typename"], node, "body", body)
+
+
+def retitle(client: Client, pr_id: str, base: str, title: str) -> None:
+    """Change the title of the PR, if GitHub has the title `base`."""
+    found = check_node(client, pr_id, pr_id, "PullRequest")
+    check_text(found["title"], base)
+    update(client, "PullRequest", pr_id, "title", title)
 
 
 def delete(client: Client, pr_id: str, comment_id: str) -> None:
@@ -367,6 +402,15 @@ def store_verdict(
             "UPDATE prs SET facts = json_set(facts, '$.approvals', json(?),"
             " '$.changes_requested', json(?)) WHERE repo = ? AND number = ?",
             (json.dumps(approvals), json.dumps(changes), repo.slug, number),
+        )
+
+
+def store_title(conn: sqlite3.Connection, repo: str, number: int, title: str) -> None:
+    """Put the new title into the stored row."""
+    with conn:
+        conn.execute(
+            "UPDATE prs SET facts = json_set(facts, '$.title', ?) WHERE repo = ? AND number = ?",
+            (title, repo, number),
         )
 
 

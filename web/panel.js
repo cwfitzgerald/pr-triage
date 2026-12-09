@@ -4,7 +4,7 @@ import { h, extLink } from './dom.js';
 import { rowKey } from './model.js';
 import { assigneesButton } from './cells.js';
 import { renderDiff } from './diff.js';
-import { renderDiscussion, readerState, restoreScroll } from './discussion.js';
+import { renderDiscussion, readerState, restoreScroll, editButton } from './discussion.js';
 import { makeReview, reviewButtons, closeReviewBox } from './review.js';
 
 const TABS = [{ id: 'discussion', label: 'Discussion' }, { id: 'diff', label: 'Diff' }];
@@ -15,8 +15,9 @@ const TABLE_MIN = 200;
 
 const panel = document.getElementById('panel');
 /**
- * The open PR as `{row, bodies, buttons, load, rv}`. `bodies` holds the element of each tab, `load`
- * names the newest read of the diff, and `rv` is the review state.
+ * The open PR as `{row, bodies, buttons, load, rv, title, titleEdit}`. `bodies` holds the element of
+ * each tab, `load` names the newest read of the diff, `rv` is the review state, and `title` and
+ * `titleEdit` are the title in the header and its Edit button.
  */
 let current = null;
 /** The tab that shows. */
@@ -66,7 +67,14 @@ export function openPanel(row, ctx, id) {
   const buttons = new Map(TABS.map((t) => [t.id, h('button', { role: 'tab', onclick: () => select(t.id) }, t.label)]));
   // A write that ends after the panel shows another PR changes nothing in the panel.
   const rv = makeReview(row, ctx, (data) => current?.rv === rv && showDiscussion(data));
-  const mine = current = { row, bodies, buttons, rv };
+  const title = h('div', { class: 'panel-title' });
+  showTitle(title, row);
+  // The discussion tells if the user can edit the PR.
+  const titleEdit = editButton(rv, 'title', () => rv.row.title, title,
+    (text, base) => rv.post('title', { base, title: text.replaceAll('\n', ' ').trim() }), { rows: 1, line: true, placeholder: 'Title' });
+  titleEdit.title = 'Edit the title';
+  titleEdit.hidden = true;
+  const mine = current = { row, bodies, buttons, rv, title, titleEdit };
   rv.reread = () => readDiscussion(mine, true);
   rv.onDrafts = () => current === mine && rv.data && showDiscussion(rv.data);
   rv.openDraft = (key, target) => {
@@ -80,7 +88,7 @@ export function openPanel(row, ctx, id) {
     grip(),
     h('header', { class: 'panel-head' },
       h('div', { class: 'panel-top' },
-        h('div', { class: 'panel-title', title: `#${row.number} ${row.title}` }, extLink(row.url, h('span', { class: 'muted' }, `#${row.number} `), row.title)),
+        title, titleEdit,
         extLink(row.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
         h('button', { title: 'Read the diff and the discussion again', onclick: () => load(true) }, '↻'),
         h('button', { title: 'Close (Esc)', onclick: closePanel }, '✕')),
@@ -93,7 +101,14 @@ export function openPanel(row, ctx, id) {
   panel.style.width = localStorage.getItem(WIDTH_KEY) ?? '';
   panel.hidden = false;
   select(id);
+  titleEdit.restore();
   load(false);
+}
+
+/** Shows the number and the title of the row in the header element `el`. */
+function showTitle(el, row) {
+  el.title = `#${row.number} ${row.title}`;
+  el.replaceChildren(extLink(row.url, h('span', { class: 'muted' }, `#${row.number} `), row.title));
 }
 
 const assignees = (row, ctx) => assigneesButton(row, ctx, 'nobody', 'Assigned');
@@ -102,6 +117,7 @@ const assignees = (row, ctx) => assigneesButton(row, ctx, 'nobody', 'Assigned');
 export function updatePanel(row, ctx) {
   if (panelKey() !== rowKey(row)) return;
   current.row = current.rv.row = row;
+  showTitle(current.title, row);
   panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
   current.rv.refresh();
 }
@@ -117,6 +133,7 @@ function showDiscussion(data) {
   const { rv, bodies } = current;
   rv.data = data;
   rv.refresh();
+  current.titleEdit.hidden = data.body == null;
   const old = bodies.get('discussion');
   const state = old.inert ? null : readerState(old);
   const body = tabBody('discussion', renderDiscussion(data, rv, state));
