@@ -1,7 +1,7 @@
 // The diff tab: filters by file class, the tree of changed files, and the diff of each file.
 
 import { h, avatar, placeBox, age } from './dom.js';
-import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText, plural, suggestion, threadDraft, targetLines, prLines, prPlace, commitLines, commitTarget } from './model.js';
+import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText, plural, suggestion, threadDraft, targetLines, prLines, prPlace, commitLines, commitTarget, rangeHeld } from './model.js';
 import { threadCard } from './discussion.js';
 import { editor } from './review.js';
 
@@ -51,8 +51,8 @@ function rowKeys(row) {
 /**
  * One file of the diff as `{file, el, add, del, rows, line, target, native, find, show, rebuild,
  * setThreads, setDrafts, chunk}`. `env` holds the view options, the chunk observer, the PR, the
- * line picker of review comments, `canComment`, and for the diff of one commit the PR diff lines
- * in `pr`. A file of a commit has a line map (`file.map`): its review comments go on the PR diff.
+ * line picker of review comments, `canComment`, `flash`, and for the diff of one commit the PR
+ * diff lines in `pr`. A file of a commit has a line map (`file.map`): its review comments go on the PR diff.
  */
 function fileSection(file, env) {
   // `drafted` maps the key of each line of a draft (`RIGHT12`) to the draft as `[key, target]`.
@@ -70,10 +70,20 @@ function fileSection(file, env) {
     if (!place) return null;
     return { i, col, item, place, pr: back ? prPlace(env.pr, file.map, place.side, place.line) : { path: file.path, i, place } };
   };
-  /** The PR diff target of a comment from line `a` to line `b` as `[path, target]`, or null if GitHub takes no such comment. */
+  /**
+   * The PR diff target of a comment from line `a` to line `b` as `[path, target]`, or null if GitHub
+   * takes no such comment. In a commit, the selected lines must hold each line of the PR diff range.
+   */
   s.target = (a, b) => {
     const t = a.pr.place && b.pr.place && a.pr.path === b.pr.path && commentTarget(a.pr, b.pr);
-    return t ? [a.pr.path, t] : null;
+    if (!t) return null;
+    const images = [];
+    for (let i = Math.min(a.i, b.i); back && i <= Math.max(a.i, b.i); i++) images.push(s.line(i, a.col)?.pr);
+    if (back && !rangeHeld(env.pr, a.pr, b.pr, t, images.filter((p) => p?.place))) {
+      env.flash('A later commit adds or changes lines in this range, so the range on the PR diff holds lines that are not selected. Select fewer lines, or comment in the diff of all commits.');
+      return null;
+    }
+    return [a.pr.path, t];
   };
   /** The PR diff target `t` on the lines of this file, or null if it is not on them. */
   s.native = (t) => (back ? commitTarget(back, t) : t.path === file.path ? t : null);
@@ -150,7 +160,7 @@ function fileSection(file, env) {
     const threads = side === 'both' ? [...(kind === '+' ? [] : markOf('LEFT', old)), ...(kind === '-' ? [] : markOf('RIGHT', neu))]
       : side === 'old' ? markOf('LEFT', old) : markOf('RIGHT', neu);
     const cls = side === 'both' || kind === (side === 'old' ? '-' : '+') ? KIND[kind] : '';
-    const line = env.canComment && s.line(i, side);
+    const line = env.canComment ? s.line(i, side) : null;
     const at = line?.pr.place && line;
     // A line of a commit that has no place in the PR diff tells why it takes no comment.
     const why = line?.pr.why && { class: `ln ${cls} nomap`, title: `${line.pr.why} Review comments go on the PR diff, so this line takes none here.` };
@@ -482,7 +492,7 @@ function renderDiff(data, row, rv, view = null) {
   });
 
   // `head` is the commit of the new side, whose file gives the hidden lines.
-  const env = { options, observer, open, row, head: data.commit ?? data.head, pr: view?.pr, pick: picker, canComment: row.state === 'open' };
+  const env = { options, observer, open, row, head: data.commit ?? data.head, pr: view?.pr, pick: picker, canComment: row.state === 'open', flash: rv.ctx.flash };
   const sections = data.files.map((f) => fileSection(f, env));
   const byEl = new Map(sections.map((s) => [s.el, s]));
   const [subject, ...body] = view?.commit.message.split('\n') ?? [];
@@ -617,7 +627,12 @@ export function diffTab(data, row, rv, state) {
   const picker = h('select', { 'aria-label': 'Commit', onchange: () => show(picker.value || null) },
     h('option', { value: '' }, `All commits (${commits.length})`),
     commits.map((c, k) => h('option', { value: c.sha }, label(c, k))));
-  const step = (d) => show(commits[commits.findIndex((c) => c.sha === state.commit) + d]?.sha ?? null);
+  const step = (d) => {
+    const b = d < 0 ? prev : next;
+    show(commits[commits.findIndex((c) => c.sha === state.commit) + d]?.sha ?? null);
+    // The focus stays on the button, or goes to the select if the button is disabled at the end.
+    (b.disabled ? picker : b).focus();
+  };
   const prev = h('button', { title: 'Previous commit', 'aria-label': 'Previous commit', onclick: () => step(-1) }, '←');
   const next = h('button', { title: 'Next commit', 'aria-label': 'Next commit', onclick: () => step(1) }, '→');
   const bar = h('div', { class: 'dbar dcommits' }, prev, picker, next);

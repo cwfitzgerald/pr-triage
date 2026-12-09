@@ -7,7 +7,7 @@ import {
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
   hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, targetLines, liveDrafts, myApproval, nestThreads,
-  skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget,
+  skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget, rangeHeld,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -426,8 +426,20 @@ test('commit lines map to the PR diff: kept, later changed, moved, renamed, not 
   assert.match(prPlace(pr, map, 'RIGHT', 7).why, /later commit/);
   assert.match(prPlace(pr, map, 'LEFT', 4).why, /merge base/);
   assert.match(prPlace(pr, map, 'RIGHT', 9).why, /does not show/);
+  assert.match(prPlace(pr, { RIGHT: null, LEFT: null }, 'RIGHT', 2).why, /deletes this file/);
   // A range takes the rule of the PR diff.
-  assert.deepEqual(commentTarget(prPlace(pr, map, 'RIGHT', 2), prPlace(pr, map, 'RIGHT', 3)), { line: 4, side: 'RIGHT', start_line: 2, start_side: 'RIGHT' });
+  const [from, to] = [prPlace(pr, map, 'RIGHT', 2), prPlace(pr, map, 'RIGHT', 3)];
+  const range = commentTarget(from, to);
+  assert.deepEqual(range, { line: 4, side: 'RIGHT', start_line: 2, start_side: 'RIGHT' });
+  // The commit lines 2 and 3 do not hold line 3 of the head, which a later commit added, so the range is refused.
+  assert.equal(rangeHeld(pr, from, to, range, [from, to]), false);
+  assert.equal(rangeHeld(pr, from, to, range, [from, pr.RIGHT.get('a.txt').get(3), to]), true);
+  // A range on one side does not need the lines of the other side between its ends.
+  const [c1, c4] = [pr.RIGHT.get('a.txt').get(1), pr.RIGHT.get('a.txt').get(4)];
+  const spans = commentTarget(c1, c4);
+  assert.equal(rangeHeld(pr, c1, c4, spans, [c1, from, pr.RIGHT.get('a.txt').get(3), c4]), true);
+  const mixed = [pr.LEFT.get('a.txt').get(2), from];
+  assert.equal(rangeHeld(pr, ...mixed, commentTarget(...mixed), mixed), true);
   // The old side of a renamed file has the old path; the target has the path at the head.
   const renamed = { RIGHT: null, LEFT: ['old.txt', { 1: 10 }] };
   assert.equal(prPlace(pr, renamed, 'LEFT', 1).path, 'new.txt');

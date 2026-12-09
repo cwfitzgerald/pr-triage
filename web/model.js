@@ -783,8 +783,10 @@ export function prLines(files) {
  * line map `map` (see `/api/commit`), as `{path, i, place}`, or as `{why}` if it has none.
  */
 export function prPlace(pr, map, side, n) {
-  const to = map[side]?.[1][n];
-  if (to == null) return { why: side === 'RIGHT' ? 'A later commit of the PR changes this line.' : 'The merge base does not have this line.' };
+  const right = side === 'RIGHT';
+  if (!map[side]) return { why: right ? 'A later commit of the PR deletes this file or changes its file type.' : 'The merge base does not have this file with this file type.' };
+  const to = map[side][1][n];
+  if (to == null) return { why: right ? 'A later commit of the PR changes this line.' : 'The merge base does not have this line.' };
   return pr[side].get(map[side][0])?.get(to) ?? { why: 'The PR diff at the head does not show this line.' };
 }
 
@@ -806,6 +808,20 @@ export function commitTarget(lines, t) {
   const line = at(t.side, t.line);
   const start = t.start_line == null ? null : at(t.start_side, t.start_line);
   return line == null || start === undefined ? null : { ...t, line, start_line: start };
+}
+
+/**
+ * True if the selected lines of a commit hold each line of the PR diff range `t` (from
+ * `commentTarget`) from `a` to `b`. `images` are the places in the PR diff of the selected lines,
+ * and `a`, `b` and each image are from `prPlace`. A range with its two ends on one side holds only
+ * the lines of that side. `pr` is from `prLines`.
+ */
+export function rangeHeld(pr, a, b, t, images) {
+  const [lo, hi] = [Math.min(a.i, b.i), Math.max(a.i, b.i)];
+  const held = new Set(images.filter((p) => p.path === a.path).map((p) => p.i));
+  const sides = t.start_side === t.side ? [t.side] : ['LEFT', 'RIGHT'];
+  return sides.every((side) => [...pr[side].values()].every((lines) => [...lines.values()]
+    .every((p) => p.path !== a.path || p.i < lo || p.i > hi || held.has(p.i))));
 }
 
 /** The days that a draft stays. */
