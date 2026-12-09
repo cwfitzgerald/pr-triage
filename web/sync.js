@@ -1,7 +1,7 @@
 // The sync button and its hover card: the progress of a sync and of the panel fill, the last syncs and the rate limits.
 
-import { h, age, stamp } from './dom.js';
-import { syncButton, span, limitText } from './model.js';
+import { h, age, stamp, placeBox } from './dom.js';
+import { syncButton, duration, limitText } from './model.js';
 
 const $ = (id) => document.getElementById(id);
 const WIDTH = 360;
@@ -40,12 +40,14 @@ function drawCard() {
   const now = Date.now();
   const ago = (iso) => `${stamp(iso)} (${age(iso, now)} ago)`;
   const p = meta.sync;
+  // The result of the last run is one fact, and the time of the last good sync is another.
+  const took = (run) => `${duration(run.seconds)}, GraphQL cost ${run.cost}`;
   const repos = (meta.repos ?? []).map((r) => h('dl', { class: 'facts' },
     h('dt', { class: 'sync-repo' }, r.slug),
-    fact('Last sync', r.last_sync_at ? ago(r.last_sync_at) : 'never'),
-    r.last_run && fact('Took', `${span(r.last_run.seconds)}, GraphQL cost ${r.last_run.cost}`),
-    r.syncing && fact('Now', p?.repo !== r.slug ? 'waiting' : p.total == null ? p.step : `${p.step}: ${p.done} / ${p.total}`),
-    r.last_error && fact('Error', h('span', { class: 'bad sync-error' }, r.last_error))));
+    fact(r.last_error ? 'Last good sync' : 'Last sync', r.last_sync_at ? ago(r.last_sync_at) : 'never'),
+    r.last_error ? fact('Last run', h('span', { class: 'bad sync-error' }, `Failed${r.last_run ? ` (${took(r.last_run)})` : ''}: ${r.last_error}`))
+      : r.last_run && fact('Took', took(r.last_run)),
+    r.syncing && fact('Now', p?.repo !== r.slug ? 'waiting' : p.total == null ? p.step : `${p.step}: ${p.done} / ${p.total}`)));
   const l = meta.rate_limits;
   const limits = !l ? fact('Rate limits', 'reading') : l.error ? fact('Rate limits', h('span', { class: 'bad sync-error' }, l.error))
     : [fact('REST', limitText(l.core, now)), fact('GraphQL', limitText(l.graphql, now))];
@@ -60,17 +62,7 @@ function drawCard() {
 }
 
 /** Puts the card below the button, inside the window. */
-function place() {
-  const a = $('sync').getBoundingClientRect();
-  const vw = document.documentElement.clientWidth;
-  const w = Math.min(WIDTH, vw - 16);
-  Object.assign(card.style, {
-    width: `${w}px`,
-    left: `${Math.max(8, Math.min(a.right - w, vw - w - 8))}px`,
-    top: `${a.bottom + 4}px`,
-    maxHeight: `${window.innerHeight - a.bottom - 12}px`,
-  });
-}
+const place = () => placeBox(card, $('sync'), { width: WIDTH, align: 'right', need: 0 });
 
 /**
  * Opens the card on hover over the sync controls or the card, and on keyboard focus of the button.
@@ -81,6 +73,7 @@ export function wireSync(onOpen) {
   const hovered = () => $('sync-box').matches(':hover') || card.matches(':hover');
   function show() {
     clearTimeout(hideTimer);
+    if (!meta) return;
     if (!syncCardOpen()) {
       card.showPopover();
       onOpen();
@@ -99,6 +92,11 @@ export function wireSync(onOpen) {
   }
   btn.addEventListener('focus', () => btn.matches(':focus-visible') && show());
   btn.addEventListener('blur', () => !hovered() && hide(0));
-  document.addEventListener('keydown', (e) => e.key === 'Escape' && syncCardOpen() && hide(0));
+  // Escape hides the card. It ends there only if the card opened at keyboard focus.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !syncCardOpen()) return;
+    if (document.activeElement === btn) e.preventDefault();
+    hide(0);
+  });
   window.addEventListener('resize', () => syncCardOpen() && place());
 }

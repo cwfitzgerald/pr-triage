@@ -4,17 +4,10 @@ import { h, extLink } from './dom.js';
 import { rowKey } from './model.js';
 import { assigneesButton } from './cells.js';
 import { renderDiff } from './diff.js';
-import { renderDiscussion } from './discussion.js';
-import { makeReview, reviewButtons } from './review.js';
+import { renderDiscussion, readerState, restoreScroll } from './discussion.js';
+import { makeReview, reviewButtons, closeReviewBox } from './review.js';
 
-/**
- * Each tab reads `/api/<id>/<repo>/<number>`. `render(data, row, loads, rv)` gives the nodes of
- * the tab; `loads` holds the promise of the response of each tab, and `rv` is the review state.
- */
-const TABS = [
-  { id: 'discussion', label: 'Discussion', render: (data, row, loads, rv) => renderDiscussion(data, rv) },
-  { id: 'diff', label: 'Diff', render: (data, row, loads, rv) => renderDiff(data, row, loads.discussion, rv) },
-];
+const TABS = [{ id: 'discussion', label: 'Discussion' }, { id: 'diff', label: 'Diff' }];
 const WIDTH_KEY = 'pr-triage.panel-width';
 const MIN_WIDTH = 360;
 /** Width that the table keeps when the panel grows. */
@@ -23,7 +16,7 @@ const TABLE_MIN = 200;
 const panel = document.getElementById('panel');
 /**
  * The open PR as `{row, bodies, buttons, load, rv}`. `bodies` holds the element of each tab, `load`
- * names the newest read, and `rv` is the review state.
+ * names the newest read of the diff, and `rv` is the review state.
  */
 let current = null;
 /** The tab that shows. */
@@ -36,12 +29,24 @@ function mark(on) {
   document.querySelector(`tr.row[data-key="${CSS.escape(panelKey())}"]`)?.classList.toggle('paneled', on);
 }
 
+/** Closes the boxes over the panel: the composer, the thread box and the Review or Approve box. */
+function closeBoxes() {
+  closeReviewBox();
+  return current?.rv.closeBoxes?.() ?? false;
+}
+
 export function closePanel() {
   if (!current) return;
+  closeBoxes();
   mark(false);
   current = null;
   panel.hidden = true;
   panel.replaceChildren();
+}
+
+/** Closes the top layer of the panel at Escape: an open composer, else the panel. */
+export function escapePanel() {
+  if (!current?.rv.closeBoxes?.()) closePanel();
 }
 
 /** Opens the panel of the row at a tab. A second call for the same row and tab closes it. */
@@ -51,13 +56,23 @@ export function openPanel(row, ctx, id) {
     else select(id);
     return;
   }
-  // The bodies of the PR before stay in view until the new ones are ready.
+  // The bodies of the PR before stay in view, inert, until the new ones are ready.
+  if (current) {
+    closeBoxes();
+    mark(false);
+    for (const body of current.bodies.values()) body.inert = true;
+  }
   const bodies = new Map(TABS.map((t) => [t.id, current?.bodies.get(t.id) ?? h('div', { class: `panel-body tab-${t.id}` }, h('p', { class: 'muted pad' }, 'Loading.'))]));
-  if (current) mark(false);
   const buttons = new Map(TABS.map((t) => [t.id, h('button', { role: 'tab', onclick: () => select(t.id) }, t.label)]));
   // A write that ends after the panel shows another PR changes nothing in the panel.
   const rv = makeReview(row, ctx, (data) => current?.rv === rv && showDiscussion(data));
-  current = { row, bodies, buttons, rv };
+  const mine = current = { row, bodies, buttons, rv };
+  rv.reread = () => readDiscussion(mine, true);
+  rv.onDrafts = () => current === mine && rv.data && showDiscussion(rv.data);
+  rv.openDraft = (target) => {
+    select('diff');
+    if (!rv.compose?.(target)) ctx.flash('The diff does not show the lines of this draft.');
+  };
   mark(true);
   panel.replaceChildren(
     grip(),
@@ -67,7 +82,7 @@ export function openPanel(row, ctx, id) {
         h('span', { class: 'tabs', role: 'tablist' }, [...buttons.values()]),
         assignees(row, ctx),
         h('span', { class: 'spacer' }),
-        reviewButtons(current.rv),
+        reviewButtons(rv),
         extLink(row.url, h('span', { class: 'icon icon-github', title: 'Open on GitHub', role: 'img', 'aria-label': 'Open on GitHub' })),
         h('button', { title: 'Read the diff and the discussion again', onclick: () => load(true) }, '↻'),
         h('button', { title: 'Close (Esc)', onclick: closePanel }, '✕'))),
@@ -85,58 +100,88 @@ export function updatePanel(row, ctx) {
   if (panelKey() !== rowKey(row)) return;
   current.row = current.rv.row = row;
   panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
-  panel.querySelector('.panel-review').replaceWith(reviewButtons(current.rv));
+  current.rv.refresh();
 }
 
-/** Shows a new discussion response in the discussion tab, the diff threads and the header. */
+/** A body of the tab `id` with the nodes. */
+const tabBody = (id, nodes) => h('div', { class: `panel-body tab-${id}`, hidden: tab !== id }, nodes);
+
+/**
+ * Shows a discussion response in the discussion tab, the diff threads and the header. The reader
+ * keeps the open cards and the place in the list.
+ */
 function showDiscussion(data) {
   const { rv, bodies } = current;
   rv.data = data;
-  panel.querySelector('.panel-review').replaceWith(reviewButtons(rv));
+  rv.refresh();
   const old = bodies.get('discussion');
-  const top = old.querySelector('.disc')?.scrollTop ?? 0;
-  const body = h('div', { class: 'panel-body tab-discussion', hidden: tab !== 'discussion' }, renderDiscussion(data, rv));
+  const state = old.inert ? null : readerState(old);
+  const body = tabBody('discussion', renderDiscussion(data, rv, state));
   old.replaceWith(body);
   bodies.set('discussion', body);
-  const list = body.querySelector('.disc');
-  if (list) list.scrollTop = top;
+  body.reader = state;
+  restoreScroll(body, state);
   rv.onThreads?.(data);
 }
 
+/** Reads the JSON response of a GET; throws the error text of the server. */
+async function getJson(path) {
+  const res = await fetch(path);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ?? res.statusText);
+  return data;
+}
+
+/** The nodes of a failed read, with a button that reads both tabs again. */
+const failed = (e) => [h('p', { class: 'bad pad' }, `${e.message} `, h('button', { onclick: () => load(false) }, 'Try again'))];
+
+/**
+ * Reads the discussion of the open PR `mine`. `fresh` makes the server read it from GitHub. The tab
+ * shows a failure if it has no discussion; else the toolbar shows it.
+ */
+function readDiscussion(mine, fresh) {
+  const { row, rv, bodies } = mine;
+  const apply = rv.begin();
+  getJson(`api/discussion/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then(apply, (e) => {
+    if (current !== mine) return;
+    const old = bodies.get('discussion');
+    if (rv.data) {
+      old.classList.remove('loading');
+      return rv.ctx.flash(e.message);
+    }
+    const body = tabBody('discussion', failed(e));
+    old.replaceWith(body);
+    bodies.set('discussion', body);
+  });
+}
+
 function select(id) {
+  const was = current.bodies.get(tab);
+  if (tab !== id && !was.hidden) {
+    // A hidden tab has no layout, so the reader state is kept when it hides.
+    was.reader = readerState(was);
+    current.rv.closeBoxes?.();
+  }
   tab = id;
   for (const [k, b] of current.buttons) b.setAttribute('aria-selected', String(k === id));
   for (const [k, body] of current.bodies) body.hidden = k !== id;
+  restoreScroll(current.bodies.get(id), current.bodies.get(id).reader);
 }
 
-/** Reads each tab and then replaces its body. `fresh` makes the server build the responses again. */
+/** Reads both tabs and then replaces their bodies. `fresh` makes the server build the responses again. */
 function load(fresh) {
   const mine = current;
   const token = mine.load = {};
-  const { row, bodies } = mine;
-  const loads = Object.fromEntries(TABS.map((t) => [t.id, fetch(`/api/${t.id}/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then(async (res) => {
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error ?? res.statusText);
-    return data;
-  })]));
-  loads.discussion.then((data) => {
+  const { row, bodies, rv } = mine;
+  for (const body of bodies.values()) if (body.querySelector('.dbar')) body.classList.add('loading');
+  readDiscussion(mine, fresh);
+  const done = (nodes) => {
     if (current !== mine || mine.load !== token) return;
-    mine.rv.data = data;
-    panel.querySelector('.panel-review').replaceWith(reviewButtons(mine.rv));
-  }, () => {});
-  for (const t of TABS) {
-    const old = bodies.get(t.id);
-    if (old.querySelector('.dbar')) old.classList.add('loading');
-    const done = (...nodes) => {
-      if (current !== mine || mine.load !== token) return;
-      const body = h('div', { class: `panel-body tab-${t.id}`, hidden: tab !== t.id }, nodes);
-      bodies.get(t.id).replaceWith(body);
-      bodies.set(t.id, body);
-    };
-    loads[t.id].then(
-      (data) => done(...t.render(data, row, loads, mine.rv)),
-      (e) => done(h('p', { class: 'bad pad' }, `${e.message} `, h('button', { onclick: () => load(false) }, 'Try again'))));
-  }
+    const body = tabBody('diff', nodes);
+    bodies.get('diff').replaceWith(body);
+    bodies.set('diff', body);
+  };
+  getJson(`api/diff/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then((data) => done(renderDiff(data, row, rv)), (e) => done(failed(e)));
 }
 
 /** The handle at the left edge that changes the panel width. */

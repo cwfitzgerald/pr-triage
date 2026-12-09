@@ -1,7 +1,7 @@
 // The diff tab: filters by file class, the tree of changed files, and the diff of each file.
 
-import { h, avatar } from './dom.js';
-import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText } from './model.js';
+import { h, avatar, placeBox } from './dom.js';
+import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText, plural, suggestion } from './model.js';
 import { threadCard } from './discussion.js';
 import { editor } from './review.js';
 
@@ -15,8 +15,6 @@ const STEP = 20;
 /** Storage key and default of each view option. */
 const OPTIONS = { split: ['pr-triage.diff-split', '0'], wrap: ['pr-triage.diff-wrap', '1'] };
 const KIND = { '+': 'add', '-': 'del', ' ': '' };
-
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** Added and removed line counts in two columns. */
 const counts = (add, del) => h('span', { class: 'pm' }, h('span', { class: 'add' }, add > 0 && `+${add}`), h('span', { class: 'del' }, del > 0 && `−${del}`));
@@ -43,12 +41,20 @@ function mark(threads, open) {
   }, avatar(first.author, first.avatar), n > 1 && String(n));
 }
 
+/** The keys (`LEFT10`, `RIGHT12`) of the lines of a row: its threads and drafts are on them. */
+function rowKeys(row) {
+  if (isGap(row) && 'l' in row) return [row.l && `LEFT${row.l[1]}`, row.r && `RIGHT${row.r[2]}`].filter(Boolean);
+  if (isGap(row) || row[0] === '\\') return [];
+  return [row[0] !== '+' && `LEFT${row[1]}`, row[0] !== '-' && `RIGHT${row[2]}`].filter(Boolean);
+}
+
 /**
- * One file of the diff as `{file, el, add, del, rows, line, show, rebuild, setThreads}`. `env`
- * holds the view options, the chunk observer, the PR and the line picker of review comments.
+ * One file of the diff as `{file, el, add, del, rows, line, find, show, rebuild, setThreads,
+ * setDrafts, chunk}`. `env` holds the view options, the chunk observer, the PR, the line picker of
+ * review comments, and `canComment`.
  */
 function fileSection(file, env) {
-  const s = { file, items: fileItems(file), threads: [], rows: [] };
+  const s = { file, items: fileItems(file), threads: [], rows: [], drafted: new Set() };
   const hunks = hunkIndex(file);
   /** The line at row `i` in column `col` as `{i, col, item, place}`, or null if it takes no comment. */
   s.line = (i, col) => {
@@ -56,6 +62,14 @@ function fileSection(file, env) {
     const item = col === 'both' ? row : row?.[col === 'old' ? 'l' : 'r'];
     const place = Array.isArray(item) && commentPlace(hunks, item, col);
     return place ? { i, col, item, place } : null;
+  };
+  /** The line of column `col` on `side` at `line`. In the unified view a context line is also on `LEFT` with its old number. */
+  s.find = (side, line, col) => {
+    for (let i = 0; i < s.rows.length; i++) {
+      const p = s.line(i, col)?.place;
+      if (p && ((p.side === side && p.line === line) || (col === 'both' && side === 'LEFT' && p.old === line))) return s.line(i, col);
+    }
+    return null;
   };
   const lines = s.items.filter((i) => !isGap(i));
   s.add = lines.filter((l) => l[0] === '+').length;
@@ -80,7 +94,7 @@ function fileSection(file, env) {
   let fileLines;
   /** Shows hidden lines of the gap. The first use reads the new file from the server. */
   async function expand(gap, dir, count, status) {
-    fileLines ??= fetch(`/api/file/${env.row.repo}/${env.row.number}?commit=${env.head}&path=${encodeURIComponent(file.path)}`)
+    fileLines ??= fetch(`api/file/${env.row.repo}/${env.row.number}?commit=${env.head}&path=${encodeURIComponent(file.path)}`)
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? res.statusText);
@@ -114,7 +128,7 @@ function fileSection(file, env) {
 
   /**
    * The line numbers, the code and the thread button of one side of the line at row `i`. The last
-   * line number holds the button that adds a review comment.
+   * line number holds the button that adds a review comment; it is marked if the line has a draft.
    */
   function half(item, side, i) {
     if (!item) return [h('span', { class: 'ln none' }), h('span', { class: 'code none' })];
@@ -122,11 +136,11 @@ function fileSection(file, env) {
     const threads = side === 'both' ? [...(kind === '+' ? [] : markOf('LEFT', old)), ...(kind === '-' ? [] : markOf('RIGHT', neu))]
       : side === 'old' ? markOf('LEFT', old) : markOf('RIGHT', neu);
     const cls = side === 'both' || kind === (side === 'old' ? '-' : '+') ? KIND[kind] : '';
-    const at = s.line(i, side);
+    const at = env.canComment && s.line(i, side);
+    const drafted = at && s.drafted.has(`${at.place.side}${at.place.line}`);
     const add = at && h('button', {
-      class: 'cadd', 'aria-label': `Comment on line ${at.place.side[0]}${at.place.line}`,
-      title: 'Add a review comment. Drag, or shift-click another line, for more lines.',
-      onpointerdown: (e) => env.pick.down(e, s, at), onclick: (e) => env.pick.click(e, s, at),
+      class: drafted ? 'cadd drafted' : 'cadd', 'aria-label': `Comment on ${at.place.side === 'LEFT' ? 'old' : 'new'} line ${at.place.line}`,
+      title: drafted ? 'You have an unsent comment here. Click to open it.' : 'Add a review comment. Drag, or shift-click another line, for more lines.',
     }, '+');
     return [
       side !== 'new' && h('span', { class: `ln ${cls}` }, old ?? '', side === 'old' && add),
@@ -148,27 +162,42 @@ function fileSection(file, env) {
     return h('div', { class: sel('both') ? 'dl sel' : 'dl', 'data-i': i, 'data-col': 'both' }, half(row, 'both', i));
   }
 
-  /** Makes the chunks again, after a change of the items, the threads or the view options. */
-  s.rebuild = () => {
-    if (note) return;
-    for (const c of inner.children) env.observer.unobserve(c);
+  /** Puts the threads on their lines, and a thread on a line that the diff does not show in the head of the file. */
+  function placeThreads() {
     marks.LEFT.clear();
     marks.RIGHT.clear();
     const shown = { LEFT: new Set(), RIGHT: new Set() };
-    let widest = 1;
     for (const i of s.items) {
       if (isGap(i)) continue;
       if (i[0] !== '+') shown.LEFT.add(i[1]);
       if (i[0] !== '-') shown.RIGHT.add(i[2]);
-      widest = Math.max(widest, i[1] ?? 0, i[2] ?? 0);
     }
-    // A thread on a line that the diff does not show goes to the head of the file.
     const rest = [];
     for (const t of s.threads) {
       if (t.outdated || !shown[t.side]?.has(t.line)) rest.push(t);
       else marks[t.side].set(t.line, [...markOf(t.side, t.line), t]);
     }
     loose.replaceChildren(...(rest.length ? [mark(rest, env.open)] : []));
+  }
+
+  /** Makes the rows with elements again if they hold a line with one of the keys. The heights stay. */
+  function update(keys) {
+    if (!keys.size) return;
+    for (const el of inner.querySelectorAll('.dl[data-i]')) {
+      const i = Number(el.dataset.i);
+      if (!rowKeys(s.rows[i]).some((k) => keys.has(k))) continue;
+      const next = rowEl(s.rows[i], i);
+      if (el.contains(env.open.anchor)) env.open.anchor = next.querySelector('.tmark');
+      el.replaceWith(next);
+    }
+  }
+
+  /** Makes the chunks again, after a change of the items or the view options. */
+  s.rebuild = () => {
+    if (note) return;
+    for (const c of inner.children) env.observer.unobserve(c);
+    placeThreads();
+    const widest = s.items.reduce((w, i) => (isGap(i) ? w : Math.max(w, i[1] ?? 0, i[2] ?? 0)), 1);
     inner.style.setProperty('--lnw', `${String(widest).length + 2}ch`);
     const rows = s.rows = env.options.split ? splitRows(s.items) : s.items;
     inner.replaceChildren();
@@ -179,9 +208,23 @@ function fileSection(file, env) {
       env.observer.observe(chunk);
     }
   };
+  /** The chunk element that holds row `i`. */
+  s.chunk = (i) => inner.children[Math.floor(i / CHUNK)];
+  /** Shows a new list of threads. Only the rows whose threads changed are made again. */
   s.setThreads = (threads) => {
+    const sig = (side, n) => JSON.stringify(markOf(side, n));
+    const before = new Map([...Object.entries(marks)].flatMap(([side, m]) => [...m.keys()].map((n) => [`${side}${n}`, sig(side, n)])));
     s.threads = threads;
-    s.rebuild();
+    if (note) return;
+    placeThreads();
+    const after = new Map([...Object.entries(marks)].flatMap(([side, m]) => [...m.keys()].map((n) => [`${side}${n}`, sig(side, n)])));
+    update(new Set([...before.keys(), ...after.keys()].filter((k) => before.get(k) !== after.get(k))));
+  };
+  /** Marks the lines with a draft: a set of keys such as `RIGHT12`. */
+  s.setDrafts = (keys) => {
+    const changed = new Set([...keys, ...s.drafted].filter((k) => keys.has(k) !== s.drafted.has(k)));
+    s.drafted = keys;
+    if (!note) update(changed);
   };
   return s;
 }
@@ -194,21 +237,35 @@ function treeList(node, onPick) {
 }
 
 /**
- * The nodes of the diff tab for the response of `/api/diff`. `discussion` is the promise of the
- * response of `/api/discussion`; its inline threads show as buttons on their lines. `rv` is the
- * review state: the tab makes new review comments with it, and takes later discussions from it.
+ * The nodes of the diff tab for the response of `/api/diff`. `rv` is the review state: the tab
+ * makes new review comments with it, and shows the inline threads of its discussion as buttons on
+ * their lines.
  */
-export function renderDiff(data, row, discussion, rv) {
+export function renderDiff(data, row, rv) {
   const options = Object.fromEntries(Object.entries(OPTIONS).map(([k, [key, def]]) => [k, (localStorage.getItem(key) ?? def) === '1']));
   const scroller = h('div', { class: 'dscroll' });
-  // A chunk gets its rows near the view and loses them away from it. It keeps its height.
+  // One frame places the editor after a scroll, a fill or a change of size.
+  let queued = false;
+  const queue = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      place();
+    });
+  };
+  const fill = (chunk) => {
+    chunk.append(...chunk.fill());
+    chunk.style.height = '';
+  };
+  // A chunk gets its rows near the view and loses them away from it. It keeps its height, and it
+  // keeps its rows while they hold the focus or the start of a drag.
   const observer = new IntersectionObserver((entries) => {
     for (const { target: chunk, isIntersecting } of entries) {
       if (isIntersecting && !chunk.firstChild) {
-        chunk.append(...chunk.fill());
-        chunk.style.height = '';
-        place();
-      } else if (!isIntersecting && chunk.firstChild && chunk.offsetHeight) {
+        fill(chunk);
+        queue();
+      } else if (!isIntersecting && chunk.firstChild && chunk.offsetHeight && !chunk.contains(document.activeElement) && !chunk.contains(picker.anchor)) {
         chunk.style.height = `${chunk.offsetHeight}px`;
         chunk.replaceChildren();
       }
@@ -222,55 +279,50 @@ export function renderDiff(data, row, discussion, rv) {
     pop.showPopover();
     open.anchor = anchor;
     open.ids = threads.map((t) => t.id);
-    const a = anchor.getBoundingClientRect();
-    const area = scroller.getBoundingClientRect();
-    const width = Math.min(600, area.width - 16);
-    const below = window.innerHeight - a.bottom;
-    const up = below < 240 && a.top > below;
-    Object.assign(pop.style, {
-      width: `${width}px`,
-      left: `${Math.max(area.left + 8, Math.min(a.right, area.right - 8) - width)}px`,
-      top: up ? 'auto' : `${a.bottom + 2}px`,
-      bottom: up ? `${window.innerHeight - a.top + 2}px` : 'auto',
-      maxHeight: `${(up ? a.top : below) - 12}px`,
-    });
+    placeBox(pop, anchor, { width: 600, align: 'right', within: scroller.getBoundingClientRect() });
   };
   pop.addEventListener('toggle', (e) => { if (e.newState === 'closed') open.anchor = null; });
   scroller.addEventListener('scroll', () => {
     if (pop.matches(':popover-open')) pop.hidePopover();
-    requestAnimationFrame(place);
+    queue();
   });
+  new ResizeObserver(queue).observe(scroller);
 
   // The lines of the new review comment: `{s, a, b}`, two lines of one column of one file.
   let sel = null;
   /** The draft key of the open editor of a new comment, or null. */
   let composing = null;
+  /** The line `{s, i, col}` of the add button that opened the editor. The focus goes back to it. */
+  let opener = null;
   /** True after a drag from the add button moved to another line. */
   let dragged = false;
   const cbox = h('div', { class: 'tpop cbox', hidden: true });
   const span = () => [Math.min(sel.a.i, sel.b.i), Math.max(sel.a.i, sel.b.i)];
   const rowAt = (i) => sel.s.el.querySelector(`[data-i="${i}"]`);
+  const addButton = (at) => at?.s.el.querySelector(`[data-i="${at.i}"]`)?.querySelector(`[data-col="${at.col}"] .cadd`);
 
   /** Marks the selected lines that have elements. */
   const paint = () => {
     for (const el of scroller.querySelectorAll('.sel')) el.classList.remove('sel');
     if (!sel) return;
     const [lo, hi] = span();
-    for (let i = lo; i <= hi; i++) {
-      const el = rowAt(i);
-      (sel.a.col === 'both' ? el : el?.querySelector(`[data-col="${sel.a.col}"]`))?.classList.add('sel');
+    for (const el of sel.s.el.querySelectorAll('.dl[data-i]')) {
+      const i = Number(el.dataset.i);
+      if (i >= lo && i <= hi) (sel.a.col === 'both' ? el : el.children[sel.a.col === 'old' ? 0 : 1]).classList.add('sel');
     }
   };
-  /** Moves the end of the selection to `at`, if it is in the same column and hunk. */
+  /** Moves the end of the selection to `at`, if it is in the same column and GitHub takes the range. */
   const extend = (s, at) => {
     if (sel?.s !== s || sel.a.col !== at.col || !commentTarget(sel.a, at)) return false;
     sel.b = at;
     return true;
   };
   const select = (s, at, shift) => {
-    if (shift && extend(s, at)) return;
-    close();
-    sel = { s, a: at, b: at };
+    if (!(shift && extend(s, at))) {
+      close();
+      sel = { s, a: at, b: at };
+    }
+    opener = { s, i: at.i, col: at.col };
   };
   /** Closes the editor of a new comment. Its text stays in the drafts. */
   function close() {
@@ -280,7 +332,11 @@ export function renderDiff(data, row, discussion, rv) {
     paint();
   }
 
-  /** Places the editor below the last selected line, or above the first. It hides while they are out of view. */
+  /**
+   * Places the editor below the last selected line, or above the first, inside the view. It leaves
+   * room for the thread buttons at the right if the view is wide enough. It hides while its lines
+   * are out of view.
+   */
   function place() {
     if (cbox.hidden || !sel) return;
     const [lo, hi] = span();
@@ -291,56 +347,53 @@ export function renderDiff(data, row, discussion, rv) {
     cbox.style.visibility = shown ? '' : 'hidden';
     if (!shown) return;
     const box = cbox.offsetParent.getBoundingClientRect();
-    const width = Math.min(600, area.width - 16);
-    const below = area.bottom - last.bottom;
-    const up = below < cbox.offsetHeight + 8 && first.top - area.top > below;
+    const room = area.width - 48 - 64;
     Object.assign(cbox.style, {
-      width: `${width}px`,
-      left: `${Math.max(area.left + 8, Math.min(area.left + 48, area.right - 8 - width)) - box.left}px`,
-      top: up ? 'auto' : `${last.bottom + 2 - box.top}px`,
-      bottom: up ? `${box.bottom - first.top + 2}px` : 'auto',
+      width: `${room >= 320 ? Math.min(600, room) : area.width - 16}px`,
+      left: `${area.left + (room >= 320 ? 48 : 8) - box.left}px`,
+      maxHeight: `${area.height - 8}px`,
     });
+    const height = cbox.offsetHeight;
+    const below = area.bottom - last.bottom;
+    const above = first.top - area.top;
+    const top = below >= height + 4 ? last.bottom + 2 : above >= height + 4 ? first.top - 2 - height
+      : below >= above ? area.bottom - 4 - height : area.top + 4;
+    cbox.style.top = `${top - box.top}px`;
   }
 
-  /** The text of the new lines of the selection, as a GitHub suggestion. */
-  const suggestion = () => {
+  /** Opens the editor of a new comment on the selected lines. */
+  function compose() {
+    const target = commentTarget(sel.a, sel.b);
+    const one = !target.start_line;
+    const path = sel.s.file.path;
+    const key = `new:${path}:${one ? '' : `${target.start_side}${target.start_line}-`}${target.side}${target.line}`;
+    const info = { target: { path, line: target.line, side: target.side, ...(!one && { start_line: target.start_line, start_side: target.start_side }) } };
+    // A change of the lines keeps the text.
+    if (composing && composing !== key) rv.moveDraft(composing, key, info);
+    composing = key;
+    const where = one ? `line ${target.side[0]}${target.line}` : `lines ${target.start_side[0]}${target.start_line} to ${target.side[0]}${target.line}`;
     const [lo, hi] = span();
     const lines = [];
     for (let i = lo; i <= hi; i++) {
       const at = sel.s.line(i, sel.a.col);
       if (at?.place.side === 'RIGHT') lines.push(lineText(at.item));
     }
-    return `\`\`\`suggestion\n${lines.join('\n')}\n\`\`\`\n`;
-  };
-
-  /** Opens the editor of a new comment on the selected lines. */
-  function compose() {
-    const target = commentTarget(sel.a, sel.b);
-    const one = !target.start_line;
-    const key = `new:${sel.s.file.path}:${one ? '' : `${target.start_side}${target.start_line}-`}${target.side}${target.line}`;
-    // A change of the lines keeps the text.
-    if (composing && composing !== key) rv.moveDraft(composing, key);
-    composing = key;
-    const where = one ? `line ${target.side[0]}${target.line}` : `lines ${target.start_side[0]}${target.start_line} to ${target.side[0]}${target.line}`;
-    const body = { head: data.head, path: sel.s.file.path, line: target.line, side: target.side, ...(!one && { start_line: target.start_line, start_side: target.start_side }) };
     const suggest = h('button', {
       title: 'Insert a suggestion with the selected lines',
       onclick: () => {
-        ed.area.setRangeText(suggestion(), ed.area.selectionStart, ed.area.selectionEnd, 'end');
+        ed.area.setRangeText(suggestion(lines), ed.area.selectionStart, ed.area.selectionEnd, 'end');
         ed.area.dispatchEvent(new Event('input'));
         ed.area.focus();
       },
     }, 'Suggest');
+    const from = opener;
     const ed = editor(rv, key, {
-      label: 'Add review comment', placeholder: 'Leave a comment', cancel: close,
-      send: async (text) => {
-        const out = await rv.post('thread', { ...body, body: text });
-        if (!out.error) close();
-        return out;
-      },
+      label: 'Add review comment', placeholder: 'Leave a comment', info: () => info,
+      close: () => composing === key && close(), back: () => addButton(from)?.focus(),
+      send: (text) => rv.post('thread', { head: data.head, ...info.target, body: text }),
       extra: [target.side === 'RIGHT' && (one || target.start_side === 'RIGHT') && suggest],
     });
-    cbox.replaceChildren(h('div', { class: 'apop-title' }, `Comment on ${where} of `, h('code', null, sel.s.file.path)), ed);
+    cbox.replaceChildren(h('div', { class: 'apop-title' }, `Comment on ${where} of `, h('code', null, path)), ed);
     cbox.hidden = false;
     place();
     ed.area.focus();
@@ -348,61 +401,110 @@ export function renderDiff(data, row, discussion, rv) {
 
   /** The line picker of new review comments: a press on an add button, a drag, a click or a shift-click. */
   const picker = {
+    /** The add button where a drag started, while it runs. */
+    anchor: null,
     marked: (s, i, col) => sel?.s === s && sel.a.col === col && i >= span()[0] && i <= span()[1],
-    down(e, s, at) {
-      if (e.button !== 0) return;
-      // No text selection while the pointer drags over lines.
-      e.preventDefault();
-      select(s, at, e.shiftKey);
-      dragged = false;
-      paint();
-      const button = e.currentTarget;
-      button.setPointerCapture(e.pointerId);
-      const move = (m) => {
-        const el = document.elementFromPoint(m.clientX, m.clientY)?.closest('[data-i]');
-        const to = el && s.el.contains(el) && s.line(Number(el.dataset.i), sel.a.col);
-        if (to && to.i !== sel.b.i && extend(s, to)) {
-          dragged = true;
-          paint();
-        }
-      };
-      button.addEventListener('pointermove', move);
-      // The capture ends at the pointer release, and also if the button leaves the page.
-      button.addEventListener('lostpointercapture', () => {
-        button.removeEventListener('pointermove', move);
-        if (dragged) compose();
-      }, { once: true });
-    },
-    click(e, s, at) {
-      // A click after a drag only ends the drag. A key press has no pointer press before it.
-      if (e.detail && dragged) return void (dragged = false);
-      if (!e.detail) {
-        select(s, at, e.shiftKey);
-        paint();
-      }
-      compose();
-    },
     /** Closes the editor if its lines are in `s`, or if `s` is not given. */
     drop: (s) => (!s || sel?.s === s) && close(),
   };
+  /** The file and the line of an add button. */
+  const lineOf = (button) => {
+    const s = byEl.get(button.closest('.dfile'));
+    return [s, s.line(Number(button.closest('[data-i]').dataset.i), button.closest('[data-col]').dataset.col)];
+  };
+  scroller.addEventListener('pointerdown', (e) => {
+    const button = e.target.closest('.cadd');
+    if (!button || e.button !== 0) return;
+    const [s, at] = lineOf(button);
+    // No text selection while the pointer drags over lines.
+    e.preventDefault();
+    select(s, at, e.shiftKey);
+    dragged = false;
+    paint();
+    button.setPointerCapture(e.pointerId);
+    picker.anchor = button;
+    const move = (m) => {
+      const el = document.elementFromPoint(m.clientX, m.clientY)?.closest('[data-i]');
+      const to = el && s.el.contains(el) && s.line(Number(el.dataset.i), sel.a.col);
+      if (to && to.i !== sel.b.i && extend(s, to)) {
+        dragged = true;
+        paint();
+      }
+    };
+    button.addEventListener('pointermove', move);
+    // The capture ends at the pointer release, and also if the button leaves the page.
+    button.addEventListener('lostpointercapture', () => {
+      picker.anchor = null;
+      button.removeEventListener('pointermove', move);
+      if (dragged) compose();
+    }, { once: true });
+  });
+  scroller.addEventListener('click', (e) => {
+    const button = e.target.closest('.cadd');
+    if (!button) return;
+    // A click after a drag only ends the drag. A key press has no pointer press before it.
+    if (e.detail && dragged) return void (dragged = false);
+    if (!e.detail) {
+      select(...lineOf(button), e.shiftKey);
+      paint();
+    }
+    compose();
+  });
 
-  const env = { options, observer, open, row, head: data.head, pick: picker };
+  const env = { options, observer, open, row, head: data.head, pick: picker, canComment: row.state === 'open' };
   const sections = data.files.map((f) => fileSection(f, env));
+  const byEl = new Map(sections.map((s) => [s.el, s]));
   scroller.append(...sections.map((s) => s.el));
-  /** Gives the inline threads of a discussion response to the files and to an open thread box. */
+  /** Gives the inline threads of a discussion response and the drafts to the files and to an open thread box. */
   const showThreads = (d) => {
     const threads = d.items.filter((i) => i.kind === 'thread');
     const byPath = Map.groupBy(threads, (t) => t.path);
-    for (const s of sections) if (byPath.has(s.file.path) || s.threads.length) s.setThreads(byPath.get(s.file.path) ?? []);
+    const drafts = Map.groupBy(rv.drafts('new:').map(([, x]) => x.target).filter(Boolean), (t) => t.path);
+    for (const s of sections) {
+      s.setThreads(byPath.get(s.file.path) ?? []);
+      s.setDrafts(new Set((drafts.get(s.file.path) ?? []).map((t) => `${t.side}${t.line}`)));
+    }
     if (!pop.matches(':popover-open')) return;
     const byId = new Map(threads.map((t) => [t.id, t]));
     const shown = open.ids.map((id) => byId.get(id)).filter(Boolean);
     if (shown.length) pop.replaceChildren(...shown.map((t) => threadCard(t, Date.now(), true, rv)));
     else pop.hidePopover();
   };
-  discussion.then(showThreads, () => {});
   rv.onThreads = showThreads;
   rv.head = data.head;
+  /** Closes the thread box and the editor; the focus goes back to the add button. True if the editor was open. */
+  rv.closeBoxes = () => {
+    if (pop.matches(':popover-open')) pop.hidePopover();
+    if (cbox.hidden) return false;
+    const from = opener;
+    close();
+    addButton(from)?.focus();
+    return true;
+  };
+  /** Opens the editor of a draft at its lines. False if the diff does not show them. */
+  rv.compose = (t) => {
+    const s = sections.find((x) => x.file.path === t.path);
+    if (!s || !env.canComment) return false;
+    const col = options.split ? (t.side === 'LEFT' ? 'old' : 'new') : 'both';
+    const b = s.find(t.side, t.line, col);
+    const a = t.start_line ? s.find(t.start_side, t.start_line, col) : b;
+    if (!a || !b || !commentTarget(a, b)) return false;
+    if (s.el.hidden) {
+      selected.clear();
+      for (const c of chips) c.setAttribute('aria-pressed', 'false');
+      apply();
+    }
+    s.show(true);
+    const chunk = s.chunk(b.i);
+    if (!chunk.firstChild) fill(chunk);
+    close();
+    sel = { s, a, b };
+    opener = { s, i: b.i, col };
+    paint();
+    rowAt(b.i).scrollIntoView({ block: 'center' });
+    compose();
+    return true;
+  };
 
   const selected = new Set();
   const tree = h('nav', { class: 'dtree' });
@@ -419,6 +521,7 @@ export function renderDiff(data, row, discussion, rv) {
     tree.replaceChildren(treeList(fileTree(shown.map((s) => ({ path: s.file.path, ...s }))), pick));
     const sum = (k) => shown.reduce((n, s) => n + s[k], 0);
     total.replaceChildren(`${shown.length} of ${sections.length} files `, counts(sum('add'), sum('del')));
+    place();
   };
   const chips = CLASSES.map(([cls, label]) => {
     const n = sections.filter((s) => s.file.class === cls).length;
@@ -453,6 +556,7 @@ export function renderDiff(data, row, discussion, rv) {
     } }, label);
   }
   layout();
+  if (rv.data) showThreads(rv.data);
 
   const bar = h('div', { class: 'dbar' }, chips, total, h('span', { class: 'spacer' }), buttons.split, buttons.wrap,
     h('code', { class: 'muted', title: `Merge base ${data.merge_base}\nHead ${data.head}` }, data.head.slice(0, 7)));

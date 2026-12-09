@@ -220,7 +220,7 @@ export function rowKey(row) {
 // Sync status, from `/api/meta`.
 
 /** The done part of `{done, total}`, from 0 to 1, or null if the total is not known. */
-export function fraction(p) {
+function fraction(p) {
   return p?.total ? Math.min(1, p.done / p.total) : null;
 }
 
@@ -234,19 +234,22 @@ export function syncButton(meta) {
   return { busy, label: 'Sync', fill: null, warm: meta?.warm ? (fraction(meta.warm) ?? 0) : null };
 }
 
-/** A time span such as `42 s`, `23 min` or `2 h 5 min`. */
-export function span(seconds) {
+/** A duration such as `42s`, `23m` or `2h 5m`, in the style of the ages. */
+export function duration(seconds) {
   const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s} s`;
+  if (s < 60) return `${s}s`;
   const min = Math.round(s / 60);
-  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+  return min < 60 ? `${min}m` : `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ''}`;
 }
 
-/** A rate limit as `remaining / limit, resets in 23 min`. `reset` is in epoch seconds, `now` in milliseconds. */
+/** A rate limit as `remaining / limit, resets in 23m`. `reset` is in epoch seconds, `now` in milliseconds. */
 export function limitText(l, now) {
   const left = l.reset - now / 1000;
-  return `${l.remaining} / ${l.limit}, ${left > 0 ? `resets in ${span(left)}` : 'resets now'}`;
+  return `${l.remaining} / ${l.limit}, ${left > 0 ? `resets in ${duration(left)}` : 'resets now'}`;
 }
+
+/** A count and a noun, such as `1 comment` or `3 comments`. */
+export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // Columns.
 //
@@ -628,27 +631,39 @@ export function fileItems(file) {
 export const hunkIndex = (file) => new Map(file.hunks.flatMap((hunk, k) => hunk.lines.map((line) => [line, k])));
 
 /**
- * The place of a review comment on one diff line as `{side, line, hunk}`, or null if GitHub takes
- * no comment there. `col` is `both` in the unified view, else `old` or `new`.
+ * The place of a review comment on one diff line as `{side, line, old, hunk}`, or null if GitHub
+ * takes no comment there. `col` is `both` in the unified view, else `old` or `new`. `old` is the old
+ * line number, or null for an added line.
  */
 export function commentPlace(hunks, item, col) {
   if (!hunks.has(item) || item[0] === '\\') return null;
   const side = col === 'old' || (col === 'both' && item[0] === '-') ? 'LEFT' : 'RIGHT';
-  return { side, line: side === 'LEFT' ? item[1] : item[2], hunk: hunks.get(item) };
+  return { side, line: side === 'LEFT' ? item[1] : item[2], old: item[1], hunk: hunks.get(item) };
 }
 
 /**
  * The target of a review comment from line `a` to line `b` (each `{i, place}`, `i` the row index;
- * in any order) as `{line, side, start_line, start_side}`, or null if the lines are in two hunks.
+ * in any order) as `{line, side, start_line, start_side}`, or null if GitHub takes no such range:
+ * the lines are in two hunks, or the range goes from an added line down to a removed line. A range
+ * that ends on side `LEFT` starts on `LEFT`, so a context line at its start takes its old number.
  */
 export function commentTarget(a, b) {
   const [first, last] = a.i <= b.i ? [a, b] : [b, a];
   if (first.place.hunk !== last.place.hunk) return null;
-  const one = first.i === last.i;
+  if (first.i === last.i) return { line: last.place.line, side: last.place.side, start_line: null, start_side: null };
+  const left = last.place.side === 'LEFT';
+  if (left && first.place.old == null) return null;
   return {
     line: last.place.line, side: last.place.side,
-    start_line: one ? null : first.place.line, start_side: one ? null : first.place.side,
+    start_line: left ? first.place.old : first.place.line, start_side: left ? 'LEFT' : first.place.side,
   };
+}
+
+/** The text of a GitHub suggestion with the lines, in a fence longer than each backtick run in them. */
+export function suggestion(lines) {
+  const run = Math.max(0, ...lines.map((l) => Math.max(0, ...(l.match(/`+/g) ?? []).map((m) => m.length))));
+  const fence = '`'.repeat(Math.max(3, run + 1));
+  return `${fence}suggestion\n${lines.join('\n')}\n${fence}\n`;
 }
 
 /** The text of a diff line. */

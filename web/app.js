@@ -6,8 +6,8 @@ import {
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
-import { h } from './dom.js';
-import { openPanel, closePanel, panelKey, updatePanel } from './panel.js';
+import { h, postJson } from './dom.js';
+import { openPanel, escapePanel, panelKey, updatePanel } from './panel.js';
 import { openAssign } from './assign.js';
 import { renderSync, wireSync, syncCardOpen } from './sync.js';
 
@@ -50,7 +50,7 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
   openPanel: (row, tab) => openPanel(row, ctx(), tab),
-  assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees, replaceRow,
+  assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees, replaceRow, flash,
   queueCommand: (slug) => app.meta?.repos.find((r) => r.slug === slug)?.queue_command,
 });
 
@@ -96,22 +96,6 @@ function replaceRow(next) {
   updatePanel(next, ctx());
 }
 
-/** Assigns a login to the PR on GitHub, or removes it. Returns the new row; throws the error text of the server. */
-async function postAssignee(row, login, assigned) {
-  const res = await fetch(`api/assignee/${rowPath(row)}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, assigned }),
-  });
-  const text = await res.text();
-  let data = null;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    // An error from outside the route is plain text.
-  }
-  if (!res.ok || !data) throw new Error(data?.error ?? (text.slice(0, 200) || res.statusText));
-  return data;
-}
-
 /**
  * Makes each `[login, assigned]` change on GitHub. The row shows the result at once. If a change
  * fails, the row goes back to the assignees that the server has, and the toolbar shows the error.
@@ -122,7 +106,7 @@ async function setAssignees(row, changes) {
   let known = row.assignees ?? [];
   show(changes.reduce((list, [login, on]) => (on ? [...list, login] : list.filter((l) => l !== login)), known));
   try {
-    for (const [login, on] of changes) known = (await postAssignee(row, login, on)).assignees;
+    for (const [login, on] of changes) known = (await postJson(`api/assignee/${rowPath(row)}`, { login, assigned: on })).assignees;
   } catch (e) {
     console.error(e);
     flash(`A change of the assignees of #${row.number} failed: ${e.message}`);
@@ -474,26 +458,34 @@ function setLayout(layout) {
 
 const syncing = () => (app.meta?.repos ?? []).some((r) => r.syncing);
 let pollTimer = null;
-/** Increments at each read of `/api/meta` and at each sync start. A read that is not the last one is dropped. */
+/** True while a read of `/api/meta` runs. A tick skips while it runs. */
+let polling = false;
+/** Increments at each read of `/api/meta` and at each sync start. */
 let pollSeq = 0;
+/** The `pollSeq` of the shown meta. A read that started before it is dropped. */
+let pollShown = 0;
 
-/** Reads `/api/meta` and shows it. Loads the rows when a sync ends. */
+/** Reads `/api/meta` and shows it. Loads the rows when a sync ends. Stops the poll when nothing runs. */
 async function pollTick() {
+  if (polling) return;
+  polling = true;
   const seq = ++pollSeq;
   const was = syncing();
-  let meta;
   try {
-    meta = await api('GET', 'api/meta');
+    const meta = await api('GET', 'api/meta');
+    if (seq > pollShown) {
+      pollShown = seq;
+      app.meta = meta;
+      renderSync(app.meta);
+      if (was && !syncing()) {
+        await loadRows().catch((e) => flash(e.message));
+        render();
+      }
+    }
   } catch (e) {
     flash(e.message);
-    return;
-  }
-  if (seq !== pollSeq) return;
-  app.meta = meta;
-  renderSync(app.meta);
-  if (was && !syncing()) {
-    await loadRows().catch((e) => flash(e.message));
-    render();
+  } finally {
+    polling = false;
   }
   if (!syncing() && !app.meta.warm && !syncCardOpen()) {
     clearInterval(pollTimer);
@@ -514,7 +506,7 @@ async function startSync() {
     flash(e.message);
     return;
   }
-  pollSeq++;
+  pollShown = ++pollSeq;
   for (const r of app.meta.repos) r.syncing = true;
   renderSync(app.meta);
   pollMeta();
@@ -753,17 +745,17 @@ function wireToolbar() {
     if (e.key === '/' && !text) {
       e.preventDefault();
       $('search').focus();
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && !e.defaultPrevented) {
+      // A box that closes at Escape cancels the event. The browser closes an open `auto` popover itself.
       const menus = document.querySelectorAll('details.menu[open]');
-      // The browser closes an open popover itself.
-      if (document.querySelector(':popover-open')) return;
+      if (document.querySelector('[popover=auto]:popover-open')) return;
       if (menus.length) for (const d of menus) d.open = false;
       else if (e.target === $('search')) {
         clearTimeout(searchTimer);
         setState({ search: '' });
         e.target.blur();
       } else if (typing) e.target.blur();
-      else closePanel();
+      else escapePanel();
     }
   });
 }

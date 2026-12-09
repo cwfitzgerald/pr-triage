@@ -108,10 +108,12 @@ div.bar + div.bar { margin-top: 4px; }
   .sync-fill { transition: none; }
   #sync.indeterminate .sync-fill { width: 100%; animation: none; opacity: 0.5; }
 }
-.sync-card {
-  position: fixed; inset: auto; margin: 0; padding: 6px 9px; overflow: auto;
+/* A box over the page: the sync card, the boxes of the side panel and the assignee picker. */
+.sync-card, .tpop, .apop {
+  position: fixed; inset: auto; margin: 0; overflow: auto;
   color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-ctl); box-shadow: var(--shadow);
 }
+.sync-card { padding: 6px 9px; }
 .sync-card .facts + .facts { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .facts .sync-repo { grid-column: 1 / -1; color: var(--fg); font-weight: 600; }
 .sync-error { white-space: pre-wrap; }
@@ -560,11 +562,10 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 /* The body of the PR before, while the new one loads. */
 .panel-body.loading { opacity: 0.45; pointer-events: none; }
 .pad { padding: 12px; margin: 0; }
-.dbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.dbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
 .fbtn { border-radius: var(--r-pill); padding: 0 10px; }
 .fbtn[aria-pressed="true"], button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 button.danger { color: var(--red); }
-button:disabled { opacity: 0.6; cursor: default; }
 .pm { display: inline-flex; gap: 4px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
 .pm .add { color: var(--green); }
 .pm .del { color: var(--red); }
@@ -645,7 +646,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .cadd {
   position: absolute;
   top: 1px;
-  right: -11px;
+  right: -6px;
   z-index: 1;
   width: 18px;
   height: 18px;
@@ -656,8 +657,14 @@ button:disabled { opacity: 0.6; cursor: default; }
   color: var(--bg);
   background: var(--accent);
   opacity: 0;
+  /* It takes a press only when the pointer came from the line number, so that a text selection can start in the code. */
+  pointer-events: none;
 }
-.dl:hover > .ln > .cadd, .half:hover > .ln > .cadd, .cadd:focus-visible { opacity: 1; }
+.ln:hover > .cadd { pointer-events: auto; }
+.dl:hover > .ln > .cadd, .half:hover > .ln > .cadd, .cadd:focus-visible, .cadd.drafted { opacity: 1; }
+.cadd:focus-visible { outline-color: var(--fg); }
+/* A line with an unsent comment. */
+.cadd.drafted { background: var(--orange); }
 /* The selected lines of a new review comment. */
 .sel > :is(.ln, .code) { background: var(--flash); }
 .sel > .ln { box-shadow: inset 2px 0 0 var(--orange); }
@@ -695,19 +702,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .tmark.closed { color: var(--muted); box-shadow: 0 0 0 1px var(--border); }
 .tmark.closed .av { filter: grayscale(1); opacity: 0.6; }
 .tmark.pending { color: var(--orange); box-shadow: 0 0 0 1px var(--orange); outline: 1px dashed var(--orange); outline-offset: 2px; }
-.tpop, .cbox {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  color: var(--fg);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 8px 28px rgb(0 0 0 / 0.3);
-  font-size: 13.5px;
-}
+.tpop { padding: 0; font-size: 13.5px; }
 
 /*
  * Discussion tab: one reading column of cards. A card has a head band with the author and a
@@ -726,6 +721,8 @@ summary.dc-head::-webkit-details-marker { display: none; }
 summary.dc-head::before { content: "▸"; color: var(--muted); }
 details[open] > summary.dc-head::before { content: "▾"; }
 .dc-head code { overflow-wrap: anywhere; }
+/* The place of a thread is cut at the end of the line; the hover text has it in full. */
+.dc-head code.dc-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dc.description { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .dc.description > .dc-head { background: color-mix(in srgb, var(--accent) 10%, var(--bar)); }
 .dc.rv-approved { border-left: 3px solid var(--green); }
@@ -744,23 +741,31 @@ details[open] > summary.dc-head::before { content: "▾"; }
 .dc-hunk .del { background: light-dark(#ffebe9, #2d1418); }
 .dc-reply { margin: 0; padding: 6px 12px 8px; }
 .dc-reply + .dc-reply { border-top: 1px solid var(--grid); }
-.dc-reply > .dc-head { padding: 0 0 2px; background: none; }
+.dc-reply > .dc-head { flex-wrap: wrap; padding: 0 0 2px; background: none; }
+.dc-error:empty { display: none; }
 .rv { font-weight: 600; }
 .rv-approved > .dc-head .rv { color: var(--green); }
 .rv-changes_requested > .dc-head .rv { color: var(--red); }
 .dc-event { display: none; margin: 6px 0 -6px 14px; padding-left: 12px; border-left: 2px solid var(--border); font-size: 12px; color: var(--muted); }
 .with-events > .dc-event { display: block; }
 /* The editor of a new review comment stands over the code of the diff tab and moves with its lines. */
-.cbox { position: absolute; z-index: 5; padding: 8px; overflow: visible; }
+.cbox { position: absolute; z-index: 5; padding: 8px; }
 .cbox[hidden] { display: none; }
 .cbox .apop-title { overflow-wrap: anywhere; }
+/* A fieldset holds the controls of an editor or a box, so that a write disables them all. */
+fieldset:is(.editor, .box) { min-width: 0; margin: 0; padding: 0; border: none; }
 .editor textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; }
-.editor p:empty { display: none; }
-.editor p { margin: 4px 0 0; }
+.editor-error { margin: 4px 0 0; }
+.editor-error:empty { display: none; }
 .editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .dc-answer { border-top: 1px solid var(--grid); }
 .reply-btn { width: 100%; text-align: left; color: var(--muted); }
 .chip.pending { --c: var(--orange); }
+/* A draft is text of the user that only this browser has. */
+.chip.draft { --c: var(--accent); }
+.dc.thread.draft { border-style: dashed; border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.draft-text { padding: 8px 12px; white-space: pre-wrap; }
+.draft-note { margin-bottom: 4px; color: var(--muted); }
 .dc.thread.pending { border-color: color-mix(in srgb, var(--orange) 50%, var(--border)); }
 .no-threads > .thread { display: none; }
 .tpop > .dc { margin: 0; border: none; border-radius: 0; overflow: visible; }
@@ -777,18 +782,7 @@ tr.row .assign-btn::after { content: ""; position: absolute; inset: 0; }
 tr.row > td.col-assignees:hover > .cell:not(:empty) { display: inline; position: static; padding: 0; }
 tr.row .assign-btn > .muted { opacity: 0; padding: 0 6px; }
 tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity: 1; }
-.apop {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  padding: 8px;
-  overflow: auto;
-  color: var(--fg);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 8px 28px rgb(0 0 0 / 0.3);
-}
+.apop { padding: 8px; }
 .apop-title { margin-bottom: 6px; font-weight: 600; }
 .apop input { width: 100%; }
 .apop p { margin: 6px 2px 0; }
@@ -804,7 +798,12 @@ tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity:
 /* The review buttons of the panel header and their boxes. */
 .panel-review { display: inline-flex; gap: 6px; margin-bottom: 4px; white-space: nowrap; }
 .rcount { margin-left: 5px; padding: 0 5px; border-radius: var(--r-pill); font-size: 11px; color: var(--bg); background: var(--orange); }
+/* The pending review is of an older commit: an approval needs a step first. */
+.rcount.stale { background: var(--red); }
 button.approved { color: var(--green); border-color: color-mix(in srgb, var(--green) 50%, var(--border)); }
-.rpop p { margin: 0 0 6px; }
-.rchoice { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 6px; }
+button.approved:disabled { opacity: 1; }
+.rpop .notice { margin: 0 0 6px; padding: 6px 8px; border-radius: var(--r-ctl); background: var(--flash); }
+.rpop .notice p { margin: 0 0 6px; }
+.rchoice { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0; padding: 0; border: none; }
+.rchoice legend { float: left; margin-right: 4px; padding: 0; color: var(--muted); }
 .rchoice input { width: auto; margin: 0; }

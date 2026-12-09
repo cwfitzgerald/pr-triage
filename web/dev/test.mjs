@@ -5,8 +5,8 @@ import {
   makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
-  syncButton, span, limitText,
-  hunkIndex, commentPlace, commentTarget, lineText,
+  syncButton, duration, limitText,
+  hunkIndex, commentPlace, commentTarget, lineText, suggestion,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -387,9 +387,9 @@ test('review comments: only hunk lines, the side of each view, one hunk for a ra
   const hunks = hunkIndex(file);
   const items = fileItems(file);
   const [ctx0, del, add, mark] = file.hunks[0].lines;
-  assert.deepEqual(commentPlace(hunks, del, 'both'), { side: 'LEFT', line: 11, hunk: 0 });
-  assert.deepEqual(commentPlace(hunks, ctx0, 'both'), { side: 'RIGHT', line: 10, hunk: 0 });
-  assert.deepEqual(commentPlace(hunks, ctx0, 'old'), { side: 'LEFT', line: 10, hunk: 0 });
+  assert.deepEqual(commentPlace(hunks, del, 'both'), { side: 'LEFT', line: 11, old: 11, hunk: 0 });
+  assert.deepEqual(commentPlace(hunks, ctx0, 'both'), { side: 'RIGHT', line: 10, old: 10, hunk: 0 });
+  assert.deepEqual(commentPlace(hunks, ctx0, 'old'), { side: 'LEFT', line: 10, old: 10, hunk: 0 });
   assert.equal(commentPlace(hunks, mark, 'both'), null);
   // A line that the user expanded between hunks takes no comment.
   const expanded = expandGap(items, items.find(isGap), 'down', 1, Array(40).fill('z'));
@@ -399,6 +399,14 @@ test('review comments: only hunk lines, the side of each view, one hunk for a ra
   assert.deepEqual(commentTarget(at(3, del), at(4, add)), { line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' });
   assert.deepEqual(commentTarget(at(3, del), at(3, del)), { line: 11, side: 'LEFT', start_line: null, start_side: null });
   assert.equal(commentTarget(at(2, ctx0), at(9, file.hunks[1].lines[0])), null);
+  // A range that ends on a removed line is on side LEFT: a context start takes its old number, an added start is refused.
+  assert.deepEqual(commentTarget(at(2, ctx0), at(3, del)), { line: 11, side: 'LEFT', start_line: 10, start_side: 'LEFT' });
+  assert.equal(commentTarget(at(3, add), at(4, del)), null);
+  // In the split view the column gives the side, also for a context row.
+  assert.deepEqual(commentTarget(at(1, ctx0, 'old'), at(2, del, 'old')), { line: 11, side: 'LEFT', start_line: 10, start_side: 'LEFT' });
+  assert.deepEqual(commentTarget(at(1, ctx0, 'new'), at(2, add, 'new')), { line: 11, side: 'RIGHT', start_line: 10, start_side: 'RIGHT' });
+  assert.equal(suggestion(['a', 'b']), '```suggestion\na\nb\n```\n');
+  assert.equal(suggestion(['x ```` y', '`']), '`````suggestion\nx ```` y\n`\n`````\n');
   assert.equal(lineText(add), 'fn B');
 });
 
@@ -426,9 +434,9 @@ test('sync button: step and fill while a sync runs, a thin line while the panel 
 });
 
 test('time spans and rate limits', () => {
-  assert.deepEqual([0.4, 42, 89, 1380, 3600, 7500].map(span), ['0 s', '42 s', '1 min', '23 min', '1 h', '2 h 5 min']);
+  assert.deepEqual([0.4, 42, 89, 1380, 3600, 7500].map(duration), ['0s', '42s', '1m', '23m', '1h', '2h 5m']);
   const l = { limit: 5000, remaining: 4987, used: 13, reset: NOW / 1000 + 23 * 60 };
-  assert.equal(limitText(l, NOW), '4987 / 5000, resets in 23 min');
+  assert.equal(limitText(l, NOW), '4987 / 5000, resets in 23m');
   assert.equal(limitText({ ...l, reset: NOW / 1000 - 5 }, NOW), '4987 / 5000, resets now');
 });
 

@@ -1,6 +1,6 @@
 // The assignee picker: a box with a text search over the people of the repository.
 
-import { h, avatar } from './dom.js';
+import { h, avatar, placeBox } from './dom.js';
 import { assignOptions, rowKey } from './model.js';
 
 const WIDTH = 280;
@@ -15,7 +15,11 @@ function close() {
 }
 
 // Escape, or a press outside the box and the assignee buttons, closes the picker without a change.
-document.addEventListener('keydown', (e) => open && e.key === 'Escape' && close());
+document.addEventListener('keydown', (e) => {
+  if (!open || e.key !== 'Escape') return;
+  e.preventDefault();
+  close();
+});
 document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) && !e.target.closest('.assign-btn') && close());
 
 /**
@@ -68,15 +72,6 @@ export function openAssign(anchor, row, ctx) {
   pop.replaceChildren(h('div', { class: 'apop-title' }, `Assignees of #${row.number}`), search, list);
   if (!pop.matches(':popover-open')) pop.showPopover();
   open = { key: rowKey(row), apply };
-  const a = anchor.getBoundingClientRect();
-  const below = window.innerHeight - a.bottom;
-  const up = below < 260 && a.top > below;
-  Object.assign(pop.style, {
-    width: `${WIDTH}px`,
-    left: `${Math.max(8, Math.min(a.left, window.innerWidth - WIDTH - 8))}px`,
-    top: up ? 'auto' : `${a.bottom + 2}px`,
-    bottom: up ? `${window.innerHeight - a.top + 2}px` : 'auto',
-    maxHeight: `${Math.max(120, (up ? a.top : below) - 12)}px`,
-  });
+  placeBox(pop, anchor, { width: WIDTH, need: 260 });
   search.focus();
 }

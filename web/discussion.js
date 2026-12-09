@@ -1,12 +1,18 @@
-// The discussion tab: the description, comments, reviews and inline threads of a PR, oldest first.
+// The discussion tab: the description, comments, reviews and inline threads of a PR, oldest first,
+// and the drafts of new threads of the user.
 
 import { h, extLink, githubHtml, avatar, age, stamp } from './dom.js';
+import { plural } from './model.js';
 import { editor } from './review.js';
 
 const REVIEW = { approved: 'approved', changes_requested: 'requested changes', commented: 'reviewed', dismissed: 'review dismissed', pending: 'started a review' };
-/** Storage key of the option that shows the inline threads. */
+/** Storage keys of the options that show the inline threads and the timeline events. */
 const THREADS_KEY = 'pr-triage.disc-threads';
+const EVENTS_KEY = 'pr-triage.disc-events';
 const OLDER = { comments: 'comments', reviews: 'reviews', reviewThreads: 'code threads', timelineItems: 'timeline events' };
+
+/** Focuses the first element for the selector that shows. */
+const focusShown = (selector) => [...document.querySelectorAll(selector)].find((el) => el.checkVisibility())?.focus();
 
 /** The line of an item: who, what and when. */
 function head(item, now, what, tag = 'div') {
@@ -23,30 +29,44 @@ function hunk(text) {
 }
 
 const pendingChip = () => h('span', { class: 'chip pending', title: 'Only you see it until you submit your review' }, 'pending');
+const draftChip = () => h('span', { class: 'chip draft', title: 'Not sent to GitHub. Only this browser has it.' }, 'draft');
 
 /** One comment of a thread. A pending comment of the user can change or go. */
-function threadComment(c, now, rv) {
+function threadComment(c, t, now, rv) {
   const own = rv && c.pending && c.mine;
-  const error = h('span', { class: 'bad' });
+  const error = h('div', { class: 'bad dc-error', role: 'alert' });
   const text = githubHtml(c.html);
-  const edit = () => {
-    const ed = editor(rv, `edit:${c.id}`, {
+  const key = `edit:${c.id}`;
+  const back = () => focusShown(`[data-comment="${c.id}"] .edit-btn`);
+  const edit = (focus) => {
+    const ed = editor(rv, key, {
       label: 'Save', initial: c.body, send: (body) => rv.post('edit', { comment: c.id, body }),
-      cancel: () => ed.replaceWith(text),
+      close: () => ed.replaceWith(text), back,
     });
     text.replaceWith(ed);
-    ed.area.focus();
+    if (focus) ed.area.focus();
   };
+  const buttons = own && [
+    h('button', { class: 'link edit-btn', onclick: () => edit(true) }, 'Edit'),
+    h('button', { class: 'link', onclick: () => remove() }, 'Delete'),
+  ];
   const remove = async () => {
     if (!confirm('Delete this pending comment?')) return;
+    error.textContent = '';
+    for (const b of buttons) b.disabled = true;
     try {
-      error.textContent = (await rv.post('delete', { comment: c.id })).error ?? '';
+      const out = await rv.post('delete', { comment: c.id });
+      if (out.error) rv.ctx.flash(out.error);
+      focusShown(`[data-key="${t.id}"] > summary`);
     } catch (e) {
       error.textContent = e.message;
     }
+    for (const b of buttons) b.disabled = false;
   };
-  const what = [c.pending && pendingChip(), own && [h('button', { class: 'link', onclick: edit }, 'Edit'), h('button', { class: 'link', onclick: remove }, 'Delete'), error]];
-  return h('div', { class: 'dc-reply' }, head(c, now, what), text);
+  const el = h('div', { class: 'dc-reply', 'data-comment': c.id }, head(c, now, [c.pending && pendingChip(), buttons]), text, error);
+  // An edit that did not send opens again with its text.
+  if (own && rv.draft(key)) edit(false);
+  return el;
 }
 
 /** The reply field of a thread: a button that opens an editor. A reply goes into the pending review. */
@@ -57,16 +77,26 @@ function replyField(t, rv) {
   const open = (focus) => {
     const ed = editor(rv, key, {
       label: 'Add reply', placeholder: 'Reply', rows: 3,
-      send: (body) => rv.post('reply', { thread: t.id, body }), cancel: () => slot.replaceChildren(button),
+      send: (body) => rv.post('reply', { thread: t.id, body }),
+      close: () => slot.replaceChildren(button), back: () => focusShown(`[data-key="${t.id}"] .reply-btn`),
     });
-    slot.replaceChildren(ed);
+    // A reply that did not send is a draft: it can go.
+    const note = !focus && h('div', { class: 'draft-note' }, draftChip(), ' Not sent. ',
+      h('button', { class: 'link', onclick: () => {
+        rv.setDraft(key, '');
+        slot.replaceChildren(button);
+        button.focus();
+      } }, 'Delete draft'));
+    slot.replaceChildren(...[note, ed].filter(Boolean));
     if (focus) ed.area.focus();
   };
-  // A reply that did not send opens again with its text.
-  if (rv.hasDraft(key)) open(false);
+  if (rv.draft(key)) open(false);
   else slot.append(button);
   return slot;
 }
+
+/** The place of a thread or of a draft in the code, as `path:line` or `path:start–end`. */
+const where = (t) => `${t.path}${t.line ? `:${t.start_line ? `${t.start_line}–${t.line}` : t.line}` : ''}`;
 
 /**
  * An inline thread: the place in the code, the hunk and the comments. `open` shows the comments.
@@ -74,50 +104,93 @@ function replyField(t, rv) {
  */
 export function threadCard(t, now, open = true, rv = null) {
   const n = t.comments.length + t.more_comments;
-  const lines = t.start_line ? `${t.start_line}–${t.line}` : t.line;
-  return h('details', { class: `dc thread${t.pending ? ' pending' : ''}`, open },
-    h('summary', { class: 'dc-head' }, h('code', null, `${t.path}${t.line ? `:${lines}` : ''}`),
+  return h('details', { class: `dc thread${t.pending ? ' pending' : ''}`, open, 'data-key': t.id },
+    h('summary', { class: 'dc-head' }, h('code', { class: 'dc-where', title: where(t) }, where(t)),
       t.pending && pendingChip(), t.resolved && h('span', { class: 'chip' }, 'resolved'), t.outdated && h('span', { class: 'chip' }, 'outdated'),
-      h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${t.comments[0].author}, ${n} comment${n === 1 ? '' : 's'}`)),
+      h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${t.comments[0].author}, ${plural(n, 'comment')}`)),
     hunk(t.hunk),
-    t.comments.map((c) => threadComment(c, now, rv)),
+    t.comments.map((c) => threadComment(c, t, now, rv)),
     t.more_comments > 0 && h('p', { class: 'dc-reply muted' }, `${t.more_comments} more comments on GitHub.`),
     rv && t.can_reply && replyField(t, rv));
 }
 
+/** A draft of a new thread: its place and text, a button that opens it in the diff, and a button that deletes it. */
+function draftCard(key, d, rv) {
+  const t = d.target;
+  return h('article', { class: 'dc thread draft', 'data-key': `draft:${key}` },
+    h('div', { class: 'dc-head' }, h('code', { class: 'dc-where', title: where(t) }, where(t)), draftChip(),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'link', title: 'Open the draft in the diff', onclick: () => rv.openDraft(t) }, 'Continue'),
+      h('button', { class: 'link', onclick: () => confirm('Delete this draft? This cannot be undone.') && rv.setDraft(key, '') }, 'Delete')),
+    h('div', { class: 'md draft-text' }, d.text));
+}
+
 function entry(item, now, rv) {
   if (item.kind === 'thread') return threadCard(item, now, !(item.resolved || item.outdated), rv);
+  const key = item.url ?? `${item.kind}:${item.at}`;
   if (item.kind === 'event') {
-    return h('div', { class: 'dc-event' }, h('b', null, item.author), ' ', item.url ? extLink(item.url, item.text) : item.text,
+    return h('div', { class: 'dc-event', 'data-key': `${key}:${item.text}` }, h('b', null, item.author), ' ', item.url ? extLink(item.url, item.text) : item.text,
       ' ', h('span', { title: stamp(item.at) }, age(item.at, now)));
   }
   const what = item.kind === 'review' ? [h('span', { class: `rv rv-${item.state}` }, REVIEW[item.state] ?? item.state),
     item.state === 'pending' && pendingChip(),
-    item.comments > 0 && h('span', { class: 'muted' }, `${item.comments} inline comment${item.comments === 1 ? '' : 's'}`)]
+    item.comments > 0 && h('span', { class: 'muted' }, plural(item.comments, 'inline comment'))]
     : item.kind === 'description' && h('span', { class: 'muted' }, 'opened the PR');
   const body = item.html?.trim() && githubHtml(item.html);
   const cls = `dc ${item.kind}${item.kind === 'review' ? ` rv-${item.state}` : ''}`;
   // A bot comment starts closed.
-  if (item.role === 'bot' && body) return h('details', { class: cls }, head(item, now, what, 'summary'), body);
-  return h('article', { class: cls }, head(item, now, what), body);
+  if (item.role === 'bot' && body) return h('details', { class: cls, 'data-key': key }, head(item, now, what, 'summary'), body);
+  return h('article', { class: cls, 'data-key': key }, head(item, now, what), body);
 }
 
-/** The nodes of the discussion tab for the response of `/api/discussion`, with the review state `rv`. */
-export function renderDiscussion(data, rv) {
+/**
+ * The state of the reader in a discussion tab body: the open state of each card that can close, and
+ * the first card in view with its distance from the top of the list.
+ */
+export function readerState(body) {
+  const list = body.querySelector('.disc');
+  if (!list || !list.checkVisibility()) return body.reader ?? null;
+  const top = list.getBoundingClientRect().top;
+  const first = [...list.children].find((c) => c.dataset.key && c.checkVisibility() && c.getBoundingClientRect().bottom > top);
+  return {
+    open: new Map([...list.querySelectorAll('details[data-key]')].map((d) => [d.dataset.key, d.open])),
+    key: first?.dataset.key, offset: first ? first.getBoundingClientRect().top - top : 0, scroll: list.scrollTop,
+  };
+}
+
+/** Scrolls the list of a new body so that the first card of `state` is where it was. */
+export function restoreScroll(body, state) {
+  const list = body.querySelector('.disc');
+  if (!list || !state) return;
+  const first = state.key && [...list.children].find((c) => c.dataset.key === state.key);
+  list.scrollTop = first ? list.scrollTop + first.getBoundingClientRect().top - list.getBoundingClientRect().top - state.offset : state.scroll;
+}
+
+/**
+ * The nodes of the discussion tab for the response of `/api/discussion`, with the review state `rv`.
+ * `state` (from `readerState`) gives the open state of the cards.
+ */
+export function renderDiscussion(data, rv, state = null) {
   const now = Date.now();
   const older = Object.entries(data.older).map(([k, n]) => `${n} ${OLDER[k]}`).join(', ');
+  const drafts = rv.drafts('new:').filter(([, d]) => d.target);
   const list = h('div', { class: 'disc' },
     entry({ ...data, kind: 'description', at: data.created_at }, now),
     older && h('p', { class: 'muted' }, `GitHub has more, older items: ${older}.`),
-    data.items.map((i) => entry(i, now, rv)));
-  const events = h('input', { type: 'checkbox', onchange: () => list.classList.toggle('with-events', events.checked) });
-  const threads = h('input', { type: 'checkbox', checked: localStorage.getItem(THREADS_KEY) !== '0', onchange: () => {
-    localStorage.setItem(THREADS_KEY, threads.checked ? '1' : '0');
-    list.classList.toggle('no-threads', !threads.checked);
-  } });
-  list.classList.toggle('no-threads', !threads.checked);
+    data.items.map((i) => entry(i, now, rv)),
+    drafts.map(([key, d]) => draftCard(key, d, rv)));
+  for (const d of list.querySelectorAll('details[data-key]')) if (state?.open.has(d.dataset.key)) d.open = state.open.get(d.dataset.key);
+  /** A checkbox that the browser keeps. `apply(checked)` shows its effect on the list. */
+  const option = (storage, def, apply) => {
+    const box = h('input', { type: 'checkbox', checked: (localStorage.getItem(storage) ?? (def ? '1' : '0')) === '1', onchange: () => {
+      localStorage.setItem(storage, box.checked ? '1' : '0');
+      apply(box.checked);
+    } });
+    apply(box.checked);
+    return box;
+  };
   const count = (kind) => data.items.filter((i) => i.kind === kind).length;
-  return [h('div', { class: 'dbar' }, h('label', null, threads, ` Inline comments (${count('thread')})`),
-    h('label', null, events, ` Timeline events (${count('event')})`), h('span', { class: 'spacer' }),
+  return [h('div', { class: 'dbar' }, h('label', null, option(THREADS_KEY, true, (on) => list.classList.toggle('no-threads', !on)), ` Inline comments (${count('thread') + drafts.length})`),
+    h('label', null, option(EVENTS_KEY, false, (on) => list.classList.toggle('with-events', on)), ` Timeline events (${count('event')})`), h('span', { class: 'spacer' }),
     h('span', { class: 'muted', title: stamp(data.read_at) }, `Read from GitHub ${age(data.read_at, now)} ago`)), list];
 }

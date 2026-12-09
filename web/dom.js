@@ -1,4 +1,5 @@
-// DOM helpers: element creation that never parses strings as HTML, sanitized markdown and time formats.
+// DOM helpers: element creation that never parses strings as HTML, sanitized markdown, time formats,
+// the place of a popover box, and JSON writes.
 
 import { marked } from './vendor/marked.esm.js';
 import DOMPurify from './vendor/purify.es.mjs';
@@ -22,6 +23,44 @@ export function h(tag, attrs, ...children) {
   }
   for (const c of children.flat(Infinity)) if (c != null && c !== false && c !== '') el.append(c);
   return el;
+}
+
+/**
+ * Places the fixed box `pop` below the anchor, or above it if the room below is under `need` pixels
+ * and the room above is larger. `align` puts the left or the right edge of the box at that edge of
+ * the anchor. The box stays inside `within` (a rect, by default the window) sideways.
+ */
+export function placeBox(pop, anchor, { width, align = 'left', need = 240, within = null }) {
+  const a = anchor.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const { left: lo, right: hi } = within ?? { left: 0, right: vw };
+  const w = Math.min(width, hi - lo - 16);
+  const below = window.innerHeight - a.bottom;
+  const up = below < need && a.top > below;
+  Object.assign(pop.style, {
+    width: `${w}px`,
+    left: `${Math.max(lo + 8, Math.min(align === 'left' ? a.left : a.right - w, hi - 8 - w))}px`,
+    top: up ? 'auto' : `${a.bottom + 2}px`,
+    bottom: up ? `${window.innerHeight - a.top + 2}px` : 'auto',
+    maxHeight: `${Math.max(120, (up ? a.top : below) - 12)}px`,
+  });
+}
+
+/**
+ * Sends `body` as JSON in a POST and returns the JSON response. A failure throws an error with the
+ * text of the server and the HTTP `status`.
+ */
+export async function postJson(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // An error from outside the route is plain text.
+  }
+  if (!res.ok || !data) throw Object.assign(new Error(data?.error ?? (text.slice(0, 200) || res.statusText)), { status: res.status });
+  return data;
 }
 
 /** Returns the URL if it is http(s), else null. */
