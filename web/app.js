@@ -273,8 +273,14 @@ function render() {
   const c = ctx();
   const rows = filterSort(app.rows, app.state, c);
   app.shown = new Set(rows.map(rowKey));
+  // A focused row, or a focused control of a row, keeps the focus in the new row.
+  const tr = document.activeElement?.closest?.('tbody tr.row');
+  const controls = (row) => [row, ...row.querySelectorAll('a, button, input')];
+  const at = tr && controls(tr).indexOf(document.activeElement);
   renderHead();
   renderBody(rows, c);
+  const next = tr && tbody.querySelector(`tr.row[data-key="${CSS.escape(tr.dataset.key)}"]`);
+  if (next) controls(next)[at]?.focus({ preventScroll: true });
   renderToolbar(rows.length);
   const visible = new Set(app.visible);
   setSelection(new Set([...app.selected].filter((k) => visible.has(k))));
@@ -547,8 +553,8 @@ async function pollTick() {
       app.meta = meta;
       renderSync(app.meta);
       if (meta.rows_version !== app.rowsVersion) {
-        app.rowsVersion = meta.rows_version;
-        await loadRows().catch((e) => flash(e.message));
+        // After a failed read, the next tick reads the rows again.
+        await loadRows().then(() => { app.rowsVersion = meta.rows_version; }, (e) => flash(e.message));
         render();
         const open = app.byKey.get(panelKey());
         if (open) updatePanel(open, ctx());

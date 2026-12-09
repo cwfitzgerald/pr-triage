@@ -71,7 +71,9 @@ const place = () => placeBox(card, $('sync'), { width: WIDTH, align: 'right', ne
  * `onOpen` runs each time the card opens.
  */
 export function wireSync(onOpen) {
-  const btn = $('sync');
+  // Keyboard focus on either button shows the card.
+  const btns = [$('sync'), $('sync-full')];
+  const keyed = () => btns.some((b) => b.matches(':focus-visible'));
   const hovered = () => $('sync-box').matches(':hover') || card.matches(':hover');
   function show() {
     clearTimeout(hideTimer);
@@ -90,14 +92,17 @@ export function wireSync(onOpen) {
   for (const el of [$('sync-box'), card]) {
     el.addEventListener('mouseenter', show);
     // A short delay lets the pointer move from the button to the card.
-    el.addEventListener('mouseleave', () => !btn.matches(':focus-visible') && hide(150));
+    el.addEventListener('mouseleave', () => !keyed() && hide(150));
   }
-  btn.addEventListener('focus', () => btn.matches(':focus-visible') && show());
-  btn.addEventListener('blur', () => !hovered() && hide(0));
+  for (const btn of btns) {
+    btn.addEventListener('focus', () => btn.matches(':focus-visible') && show());
+    // The focus can go from one button to the other.
+    btn.addEventListener('blur', (e) => !btns.includes(e.relatedTarget) && !hovered() && hide(0));
+  }
   // Escape hides the card. It ends there only if the card opened at keyboard focus.
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !syncCardOpen()) return;
-    if (document.activeElement === btn) e.preventDefault();
+    if (btns.includes(document.activeElement)) e.preventDefault();
     hide(0);
   });
   window.addEventListener('resize', () => syncCardOpen() && place());
