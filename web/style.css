@@ -261,6 +261,8 @@ tr.row > td.col-next:hover > .cell:not(:empty) {
 tr.row > td.col-next.flip:hover > .cell { left: auto; right: -1px; }
 .col-number, .col-loc, .col-tloc, .col-gloc, .col-wait, .col-opened, .col-updated, .col-closed { font-variant-numeric: tabular-nums; }
 td.col-number, td.col-loc, td.col-tloc, td.col-gloc, td.col-wait, td.col-opened, td.col-updated, td.col-closed { text-align: right; }
+/* The padding of the hover state must not move text that is aligned right. */
+tr.row > td:is(.col-number, .col-loc, .col-tloc, .col-gloc, .col-wait, .col-opened, .col-updated, .col-closed):hover > .cell:not(:empty) { margin-right: -9px; }
 .col-number a { color: var(--muted); }
 
 tr.row { cursor: pointer; }
