@@ -9,6 +9,12 @@ def page(*nodes, total=None):
     return {"totalCount": len(nodes) if total is None else total, "nodes": list(nodes)}
 
 
+def group(content, count, logins, mine=False):
+    """A reaction group as GitHub gives it."""
+    reactors = {"totalCount": count, "nodes": [{"login": name} for name in logins]}
+    return {"content": content, "viewerHasReacted": mine, "reactors": reactors}
+
+
 def test_build_orders_items_and_drops_noise(repo):
     def comment(at, minimized=False):
         return {
@@ -18,6 +24,11 @@ def test_build_orders_items_and_drops_noise(repo):
             "createdAt": at,
             "isMinimized": minimized,
             "url": "u",
+            "id": f"IC{at}",
+            "reactionGroups": [
+                group("THUMBS_UP", 2, ["mergify", "x"], mine=True),
+                group("EYES", 0, []),
+            ],
         }
 
     def review(at, state, body, rid="R1", mine=False):
@@ -34,6 +45,7 @@ def test_build_orders_items_and_drops_noise(repo):
             "commit": {"oid": "c" * 40},
             # All inline comments of the review, also those that the threads do not hold.
             "comments": {"totalCount": 3},
+            "reactionGroups": [],
         }
 
     def inline(at, rid, state="SUBMITTED", mine=False):
@@ -73,6 +85,8 @@ def test_build_orders_items_and_drops_noise(repo):
         "label": {"name": "bug"},
     }
     pr = {
+        "id": "PR_1",
+        "reactionGroups": [],
         "bodyHTML": "<p>body</p>",
         "createdAt": "2026-01-01T00:00:00Z",
         "author": user("a"),
@@ -102,7 +116,12 @@ def test_build_orders_items_and_drops_noise(repo):
         ("comment", "04"),
         ("review", "09"),
     ]
-    event, approval, starter, thread_item, _, pending = out["items"]
+    event, approval, starter, thread_item, shown, pending = out["items"]
+    # Empty groups do not show.
+    assert shown["reactions"] == [
+        {"content": "thumbs_up", "count": 2, "mine": True, "who": ["mergify", "x"]}
+    ]
+    assert (out["id"], shown["id"], approval["id"]) == ("PR_1", "IC2026-01-04T00:00:00Z", "R1")
     assert (event["author"], event["text"]) == ("ghost", "added the label bug")
     assert (approval["state"], approval["role"]) == ("approved", "maintainer")
     assert (starter["state"], starter["comments"]) == ("commented", 1)
@@ -122,6 +141,7 @@ def test_build_orders_items_and_drops_noise(repo):
 
 def test_thread_on_one_line_has_no_start(repo):
     c = {
+        "reactionGroups": [],
         "id": "C",
         "author": user("a"),
         "authorAssociation": "NONE",

@@ -128,6 +128,13 @@ REVIEW_SCHEMAS = {
         queue={"type": "boolean"},
     ),
     "queue": _object(["head"], head=_HEAD),
+    "comment": _object(["body"], body=_BODY),
+    "react": _object(
+        ["subject", "content", "on"],
+        subject=_ID,
+        content={"enum": review.CONTENTS},
+        on={"type": "boolean"},
+    ),
 }
 
 
@@ -392,6 +399,10 @@ def app(config: Config, warm: bool = False) -> Starlette:
             review.discard(c, pr_id, body["pending"])
         elif action == "queue":
             review.queue(c, pr_id, body["head"], repo.queue_command)
+        elif action == "comment":
+            review.comment(c, pr_id, body["body"])
+        elif action == "react":
+            review.react(c, pr_id, body["subject"], body["content"], body["on"])
         else:
             text = body["body"] or None
             event, head = body["event"], body["head"]

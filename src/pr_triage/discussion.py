@@ -14,6 +14,12 @@ from .github import Client
 
 ACTOR = "login __typename avatarUrl"
 ASSIGNEE = "... on Actor { login }"
+# The reactors of each comment of each thread would cost about 50 points for one PR.
+REACTIONS = (
+    "reactionGroups { content viewerHasReacted"
+    " reactors(first: 10) { totalCount nodes { ... on Actor { login } } } }"
+)
+THREAD_REACTIONS = "reactionGroups { content viewerHasReacted reactors { totalCount } }"
 
 EVENT_TYPES = (
     "[PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT, UNLABELED_EVENT, "
@@ -25,20 +31,20 @@ EVENT_TYPES = (
 QUERY = f"""
 query($owner: String!, $name: String!, $number: Int!) {{
 repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
-  bodyHTML createdAt author {{ {ACTOR} }} authorAssociation
+  id bodyHTML createdAt author {{ {ACTOR} }} authorAssociation {REACTIONS}
   comments(last: 100) {{ totalCount nodes {{
-    author {{ {ACTOR} }} authorAssociation bodyHTML createdAt isMinimized url
+    id author {{ {ACTOR} }} authorAssociation bodyHTML createdAt isMinimized url {REACTIONS}
   }} }}
   reviews(last: 100) {{ totalCount nodes {{
     id author {{ {ACTOR} }} authorAssociation state bodyHTML createdAt submittedAt url
-    viewerDidAuthor commit {{ oid }} comments {{ totalCount }}
+    viewerDidAuthor commit {{ oid }} comments {{ totalCount }} {REACTIONS}
   }} }}
   reviewThreads(last: 100) {{ totalCount nodes {{
     id isResolved isOutdated path line originalLine diffSide startLine originalStartLine
     startDiffSide viewerCanReply
     comments(first: 50) {{ totalCount nodes {{
       id author {{ {ACTOR} }} authorAssociation body bodyHTML createdAt url diffHunk state
-      viewerDidAuthor pullRequestReview {{ id }}
+      viewerDidAuthor pullRequestReview {{ id }} {THREAD_REACTIONS}
     }} }}
   }} }}
   timelineItems(last: 100, itemTypes: {EVENT_TYPES}) {{ totalCount nodes {{
@@ -128,6 +134,24 @@ def event(repo: Repo, node: dict) -> dict:
     return out
 
 
+def reactions(node: dict) -> list[dict]:
+    """Return the reactions of a node as `{content, count, mine, who}`, without the empty groups.
+
+    `mine` tells if the user reacted. `who` holds the first logins, and is empty for a comment
+    of a thread.
+    """
+    return [
+        {
+            "content": g["content"].lower(),
+            "count": g["reactors"]["totalCount"],
+            "mine": g["viewerHasReacted"],
+            "who": [n.get("login", "ghost") for n in g["reactors"].get("nodes") or []],
+        }
+        for g in node["reactionGroups"] or []
+        if g["reactors"]["totalCount"]
+    ]
+
+
 def review_of(comment: dict) -> str | None:
     """Return the node ID of the review that holds an inline comment."""
     return (comment["pullRequestReview"] or {}).get("id")
@@ -155,6 +179,7 @@ def thread(repo: Repo, t: dict) -> dict | None:
                 **person(repo, c["author"], c["authorAssociation"]),
                 "html": c["bodyHTML"],
                 "url": c["url"],
+                "reactions": reactions(c),
                 "pending": pending,
                 "mine": c["viewerDidAuthor"],
                 **({"body": c["body"]} if pending and c["viewerDidAuthor"] else {}),
@@ -188,10 +213,12 @@ def build(repo: Repo, pr: dict) -> dict:
             items.append(
                 {
                     "kind": "comment",
+                    "id": c["id"],
                     "at": c["createdAt"],
                     **who_,
                     "html": c["bodyHTML"],
                     "url": c["url"],
+                    "reactions": reactions(c),
                 }
             )
     threads = pr["reviewThreads"]["nodes"]
@@ -213,11 +240,13 @@ def build(repo: Repo, pr: dict) -> dict:
         items.append(
             {
                 "kind": "review",
+                "id": r["id"],
                 "at": r["submittedAt"] or r["createdAt"],
                 **person(repo, r["author"], r["authorAssociation"]),
                 "state": r["state"].lower(),
                 "html": r["bodyHTML"],
                 "url": r["url"],
+                "reactions": reactions(r),
                 "comments": counts[r["id"]],
             }
         )
@@ -232,7 +261,9 @@ def build(repo: Repo, pr: dict) -> dict:
         "read_at": db.now(),
         "created_at": pr["createdAt"],
         **person(repo, pr["author"], pr["authorAssociation"]),
+        "id": pr["id"],
         "html": pr["bodyHTML"],
+        "reactions": reactions(pr),
         "items": items,
         "pending": pending,
         "older": {k: v for k, v in older.items() if v},

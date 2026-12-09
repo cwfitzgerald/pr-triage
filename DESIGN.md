@@ -10,8 +10,9 @@ long, and give the maintainer a head start on each review.
 
 - The tool writes to GitHub only when the user starts the write in the UI: the change of the
   assignees of a PR (`assign.py`), and the review of the user (`review.py`): pending inline comments
-  and replies, their edit and delete, the submit or the discard of the review, and the queue
-  command comment after an approval. All other GitHub access is read only.
+  and replies, their edit and delete, the submit or the discard of the review, the queue command
+  comment after an approval, a comment on the PR, and the reactions of the user. All other GitHub
+  access is read only.
 - In the local checkout of a repository, the tool writes only refs under `refs/triage/*` and git
   objects. It does not change other refs, the index or the working tree.
 - The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
@@ -349,18 +350,22 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   string, `n` number or constant, `f` function, `t` type, or empty. A repository without a checkout
   gets 409.
 - `GET /api/discussion/{slug}/{number}` →
-  `{read_at, author, role, avatar, created_at, html, items, pending, older}`, read from GitHub.
-  `html` is the description as GitHub renders it. `items` are in time order, each with `kind`,
-  `at`, `author`, `role` and `avatar`:
-  - A `comment` has `html` and `url`.
-  - A `review` has `state` (`approved`, `changes_requested`, `commented`, `dismissed`, `pending`),
+  `{id, read_at, author, role, avatar, created_at, html, reactions, items, pending, older}`, read
+  from GitHub. `id` is the node ID of the PR and `html` is the description as GitHub renders it.
+  `reactions` are the reactions to a text, each `{content, count, mine, who}`: `content` is the
+  GitHub name in lower case (`thumbs_up`, `eyes`, and so on), `mine` tells if the user reacted, and
+  `who` holds up to 10 logins. For a comment of a thread `who` is empty, because the logins of each
+  comment of each thread cost about 50 GraphQL points for one PR. `items` are in time order, each
+  with `kind`, `at`, `author`, `role` and `avatar`:
+  - A `comment` has `id`, `html`, `url` and `reactions`.
+  - A `review` has `id`, `reactions`, `state` (`approved`, `changes_requested`, `commented`, `dismissed`, `pending`),
     `html`, `url` and `comments`, the count of its inline comments. A `commented` review with no
     body that starts no thread holds only replies, which the threads show, so it is not an item.
     A `pending` review is the pending review of the user; GitHub gives it only to its author.
   - A `thread` (inline review comments) has `id`, `path`, `line`, `side` (`LEFT` or `RIGHT`),
     `start_line` and `start_side` (null for one line), `resolved`, `outdated`, `can_reply`,
     `pending` (it has a pending comment), `hunk` and `comments`. A comment has `id`, `at`, the
-    person, `html`, `url`, `pending` and `mine`; a pending comment of the user also has `body`, the
+    person, `html`, `url`, `reactions`, `pending` and `mine`; a pending comment of the user also has `body`, the
     markdown for an edit.
   - An `event` (a commit, a force push, a label, and so on) has `text`.
 
@@ -373,7 +378,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   gets the stored response if its stamp agrees with the row of the PR; `?fresh=1` builds it again.
   So the discussion is as old as the last sync, like the table, until the user reads it again.
   `triage serve` fills the store for the open PRs in the background at its start and after each
-  sync. The first fill reads one discussion for each open PR, at a GraphQL cost of 1 each.
+  sync. The first fill reads one discussion for each open PR, at a GraphQL cost of about 3 each.
 - `POST /api/assignee/{slug}/{number}` with `{login, assigned}` → the new row. It assigns the user to
   the PR on GitHub, or removes the user, and stores the assignees that GitHub returns. It gives 422
   if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
@@ -410,6 +415,10 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
     review is the one that sync takes for `approvals`: a review with a verdict wins over a later
     comment. A repository with no `queue_command` gets 400.
   - `discard` `{pending}`: deletes the pending review with its comments.
+  - `comment` `{body}`: adds a comment to the PR. GitHub publishes it at once.
+  - `react` `{subject, content, on}`: adds the reaction `content` (the GitHub name in upper case)
+    of the user to `subject`, or removes it. `subject` is the node ID of the PR, or of a comment, a
+    review or an inline comment of this PR; the server refuses another node.
 
   A write that is not done gives 422 with its text: a refusal by a check of the server, a GraphQL
   error, an HTTP 4xx answer, or a failed connection. A write with no answer from GitHub (a
@@ -484,7 +493,10 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   read or a write that started before the one that shows is dropped. A new discussion keeps the open
   cards, an open editor and the place of the reader in the discussion tab.
   - **Discussion.** The description, comments, reviews and inline threads as cards, oldest first.
-    A review shows its verdict and the count of its inline comments. Resolved and outdated threads
+    A review shows its verdict and the count of its inline comments. The head of each text shows
+    its reactions at the left of the time, with the logins on hover; a click on one adds the
+    reaction of the user or removes it, and a button opens a box with all reactions. The list ends
+    with a field for a comment on the PR, which GitHub publishes at once. Resolved and outdated threads
     and bot comments start closed. Minimized comments do not show. A checkbox shows the inline
     threads (on by default), and a checkbox adds the other timeline events; the browser keeps
     both. A thread has a reply field. A pending comment, and the pending review, have a `pending`

@@ -1,4 +1,4 @@
-"""The review of the user on a PR: pending inline comments, the submit, and the queue command.
+"""The writes of the user on a PR: the review, comments, reactions and the queue command.
 
 The user starts each write in the UI. Nothing else calls this module. Each new comment goes into
 the pending review of the user, which this module makes first if there is none, so nothing is
@@ -24,11 +24,13 @@ query($pr: ID!) { node(id: $pr) { ... on PullRequest {
 } } }
 """
 
-# The PR of a review comment or a thread, for the checks before a write.
+# The PR of a comment, a review or a thread, for the checks before a write.
 NODE = """
 query($id: ID!) { node(id: $id) { __typename
   ... on PullRequestReviewComment { state viewerDidAuthor pullRequest { id } }
   ... on PullRequestReviewThread { pullRequest { id } }
+  ... on PullRequestReview { pullRequest { id } }
+  ... on IssueComment { issuePr: pullRequest { id } }
 } }
 """
 
@@ -92,6 +94,16 @@ mutation($pr: ID!, $body: String!) {
   addComment(input: {subjectId: $pr, body: $body}) { commentEdge { node { id } } }
 }
 """
+
+# `{field}` is `addReaction` or `removeReaction`.
+REACTION = """
+mutation($id: ID!, $content: ReactionContent!) {{
+  {field}(input: {{subjectId: $id, content: $content}}) {{ reaction {{ content }} }}
+}}
+"""
+
+CONTENTS = ["THUMBS_UP", "THUMBS_DOWN", "LAUGH", "HOORAY", "CONFUSED", "HEART", "ROCKET", "EYES"]
+"""The reactions of GitHub."""
 
 OLD_PENDING = (
     "The pending review is of an older commit. Submit it as a comment or discard it, then approve."
@@ -203,10 +215,11 @@ def check_shown(shown: dict | None, pending: dict | None) -> None:
         )
 
 
-def check_node(client: Client, pr_id: str, node_id: str, kind: str) -> dict:
-    """Refuse unless `node_id` is a `kind` in the PR. Return the node."""
-    found = run(client, NODE, id=node_id)["node"]
-    if not found or found["__typename"] != kind or found["pullRequest"]["id"] != pr_id:
+def check_node(client: Client, pr_id: str, node_id: str, *kinds: str) -> dict:
+    """Refuse unless `node_id` is one of `kinds` in the PR. Return the node."""
+    found = run(client, NODE, id=node_id)["node"] or {}
+    pr = found.get("pullRequest") or found.get("issuePr") or {}
+    if found.get("__typename") not in kinds or pr.get("id") != pr_id:
         raise ReviewError("That item is not in this PR. Reload the discussion.")
     return found
 
@@ -276,6 +289,20 @@ def delete(client: Client, pr_id: str, comment_id: str) -> None:
     """Delete a pending comment of the user."""
     check_comment(client, pr_id, comment_id)
     write(client, DELETE, id=comment_id)
+
+
+def comment(client: Client, pr_id: str, body: str) -> None:
+    """Add a comment to the PR. GitHub publishes it at once."""
+    write(client, COMMENT, pr=pr_id, body=body)
+
+
+def react(client: Client, pr_id: str, subject: str, content: str, on: bool) -> None:
+    """Add the reaction of the user to the PR or to a comment or review of it, or remove it."""
+    if subject != pr_id:
+        kinds = ("IssueComment", "PullRequestReview", "PullRequestReviewComment")
+        check_node(client, pr_id, subject, *kinds)
+    field = "addReaction" if on else "removeReaction"
+    write(client, REACTION.format(field=field), id=subject, content=content)
 
 
 def discard(client: Client, pr_id: str, shown: dict | None) -> None:

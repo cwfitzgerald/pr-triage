@@ -308,3 +308,21 @@ def test_queue_needs_an_approval_of_the_head(approved):
     with pytest.raises(review.ReviewError, match="not of this commit"):
         review.queue(c, "PR_1", HEAD, "@mergifyio queue")
     assert c.calls == []
+
+
+def test_comment_and_reaction():
+    comment = {"__typename": "IssueComment", "issuePr": {"id": "PR_1"}}
+    c = FakeClient(nodes={"IC_1": comment, "IC_2": comment | {"issuePr": {"id": "PR_2"}}})
+    review.comment(c, "PR_1", "hello")
+    review.react(c, "PR_1", "IC_1", "THUMBS_UP", True)
+    # The PR itself needs no node read.
+    review.react(c, "PR_1", "PR_1", "EYES", False)
+    assert c.calls == [
+        ("addComment", {"pr": "PR_1", "body": "hello"}),
+        ("addReaction", {"id": "IC_1", "content": "THUMBS_UP"}),
+        ("removeReaction", {"id": "PR_1", "content": "EYES"}),
+    ]
+    for subject in ("IC_2", "T_none"):
+        with pytest.raises(review.ReviewError, match="not in this PR"):
+            review.react(c, "PR_1", subject, "HEART", True)
+    assert len(c.calls) == 3

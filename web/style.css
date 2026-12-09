@@ -752,6 +752,16 @@ details[open] > summary.dc-head::before { content: "▾"; }
 .dc-reply + .dc-reply { border-top: 1px solid var(--grid); }
 .dc-reply > .dc-head { flex-wrap: wrap; padding: 0 0 2px; background: none; }
 .dc-error:empty { display: none; }
+.reacts { display: inline-flex; flex: none; gap: 3px; }
+button.react { padding: 0 5px; border-radius: 10px; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+button.react.mine { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+button.react-add { color: var(--muted); }
+.dc-head:not(:hover, :focus-within) .react-add { opacity: 0; }
+.react-pop { padding: 5px; }
+.react-pop:popover-open { display: flex; gap: 3px; }
+.react-pop button.react { font-size: 15px; line-height: 24px; }
+.dc-comment { padding: 6px; }
+.dc-comment .reply-btn { border: none; }
 .rv { font-weight: 600; }
 .rv-approved > .dc-head .rv { color: var(--green); }
 .rv-changes_requested > .dc-head .rv { color: var(--red); }

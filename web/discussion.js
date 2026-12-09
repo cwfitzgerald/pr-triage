@@ -1,7 +1,7 @@
 // The discussion tab: the description, comments, reviews and inline threads of a PR, oldest first,
 // and the drafts of new threads of the user.
 
-import { h, extLink, githubHtml, avatar, age, stamp } from './dom.js';
+import { h, extLink, githubHtml, avatar, age, stamp, placeBox } from './dom.js';
 import { plural } from './model.js';
 import { editor } from './review.js';
 
@@ -11,14 +11,65 @@ const THREADS_KEY = 'pr-triage.disc-threads';
 const EVENTS_KEY = 'pr-triage.disc-events';
 const OLDER = { comments: 'comments', reviews: 'reviews', reviewThreads: 'code threads', timelineItems: 'timeline events' };
 
+const REACTIONS = { thumbs_up: '👍', thumbs_down: '👎', laugh: '😄', hooray: '🎉', confused: '😕', heart: '❤️', rocket: '🚀', eyes: '👀' };
+const reactionName = (content) => content.replace('_', ' ');
+
+/** The box with the reactions that the user can add. */
+const picker = h('div', { class: 'apop react-pop', popover: 'auto' });
+document.body.append(picker);
+
+/**
+ * The reactions of an item as buttons, and a button that opens the picker. A click on a reaction
+ * adds that of the user or removes it. A pending comment takes no reaction.
+ */
+function reactions(item, rv) {
+  if (!rv || !item.id || item.pending) return null;
+  const el = h('span', { class: 'reacts' });
+  const send = async (content, on) => {
+    picker.hidePopover();
+    for (const b of el.children) b.disabled = true;
+    try {
+      const out = await rv.post('react', { subject: item.id, content: content.toUpperCase(), on });
+      if (out.error) rv.ctx.flash(out.error);
+    } catch (e) {
+      rv.ctx.flash(e.message);
+      for (const b of el.children) b.disabled = false;
+    }
+  };
+  // A click in the summary of a card must not open or close the card.
+  const button = (attrs, fn, ...kids) => h('button', { ...attrs, onclick: (e) => {
+    e.preventDefault();
+    fn();
+  } }, kids);
+  const mine = new Set();
+  for (const r of item.reactions ?? []) {
+    if (r.mine) mine.add(r.content);
+    const more = r.count - r.who.length;
+    const who = r.who.length ? `: ${r.who.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : '';
+    el.append(button({ class: `react${r.mine ? ' mine' : ''}`, 'aria-pressed': String(r.mine), title: `${reactionName(r.content)}${who}` },
+      () => send(r.content, !r.mine), `${REACTIONS[r.content] ?? r.content} ${r.count}`));
+  }
+  const add = button({ class: 'react react-add', title: 'Add a reaction', 'aria-label': 'Add a reaction', 'aria-haspopup': 'true' }, () => {
+    picker.replaceChildren(...Object.entries(REACTIONS).map(([content, emoji]) => h('button', {
+      class: `react${mine.has(content) ? ' mine' : ''}`, title: reactionName(content), 'aria-pressed': String(mine.has(content)),
+      onclick: () => send(content, !mine.has(content)),
+    }, emoji)));
+    placeBox(picker, add, { width: 252, align: 'right', need: 48 });
+    picker.showPopover();
+    picker.firstChild.focus();
+  }, '☺');
+  el.append(add);
+  return el;
+}
+
 /** Focuses the first element for the selector that shows. */
 const focusShown = (selector) => [...document.querySelectorAll(selector)].find((el) => el.checkVisibility())?.focus();
 
 /** The line of an item: who, what and when. */
-function head(item, now, what, tag = 'div') {
+function head(item, now, what, tag = 'div', rv = null) {
   return h(tag, { class: 'dc-head' }, avatar(item.author, item.avatar), h('b', null, item.author),
     item.role !== 'other' && h('span', { class: 'chip' }, item.role), what,
-    h('span', { class: 'spacer' }),
+    h('span', { class: 'spacer' }), reactions(item, rv),
     h('span', { class: 'muted', title: stamp(item.at) }, age(item.at, now)),
     item.url && extLink(item.url, '↗'));
 }
@@ -64,7 +115,7 @@ function threadComment(c, t, now, rv) {
     }
     for (const b of buttons) b.disabled = false;
   };
-  const el = h('div', { class: 'dc-reply', 'data-comment': c.id }, head(c, now, [c.pending && pendingChip(), buttons]), text, error);
+  const el = h('div', { class: 'dc-reply', 'data-comment': c.id }, head(c, now, [c.pending && pendingChip(), buttons], 'div', rv), text, error);
   // An edit that did not send opens again with its text.
   if (own && rv.draft(key)) edit(false);
   return el;
@@ -90,6 +141,25 @@ function replyField(t, rv) {
         button.focus();
       } }, 'Delete draft'));
     slot.replaceChildren(...[note, ed].filter(Boolean));
+    if (focus) ed.area.focus();
+  };
+  if (rv.draft(key)) open(false);
+  else slot.append(button);
+  return slot;
+}
+
+/** The field for a comment on the PR: a button that opens an editor. GitHub publishes the comment at once. */
+function commentField(rv) {
+  const key = 'comment';
+  const slot = h('div', { class: 'dc dc-comment' });
+  const button = h('button', { class: 'reply-btn', onclick: () => open(true) }, 'Comment…');
+  const open = (focus) => {
+    const ed = editor(rv, key, {
+      label: 'Comment', placeholder: 'Comment on the PR. GitHub publishes it at once.',
+      send: (body) => rv.post('comment', { body }),
+      close: () => slot.replaceChildren(button), back: () => focusShown('.dc-comment .reply-btn'),
+    });
+    slot.replaceChildren(ed);
     if (focus) ed.area.focus();
   };
   if (rv.draft(key)) open(false);
@@ -141,8 +211,8 @@ function entry(item, now, rv) {
   const body = item.html?.trim() && githubHtml(item.html);
   const cls = `dc ${item.kind}${item.kind === 'review' ? ` rv-${item.state}` : ''}`;
   // A bot comment starts closed.
-  if (item.role === 'bot' && body) return h('details', { class: cls, 'data-key': key }, head(item, now, what, 'summary'), body);
-  return h('article', { class: cls, 'data-key': key }, head(item, now, what), body);
+  if (item.role === 'bot' && body) return h('details', { class: cls, 'data-key': key }, head(item, now, what, 'summary', rv), body);
+  return h('article', { class: cls, 'data-key': key }, head(item, now, what, 'div', rv), body);
 }
 
 /**
@@ -177,10 +247,11 @@ export function renderDiscussion(data, rv, state = null) {
   const older = Object.entries(data.older).map(([k, n]) => `${n} ${OLDER[k]}`).join(', ');
   const drafts = rv.drafts('new:').filter(([, d]) => d.target);
   const list = h('div', { class: 'disc' },
-    entry({ ...data, kind: 'description', at: data.created_at }, now),
+    entry({ ...data, kind: 'description', at: data.created_at }, now, rv),
     older && h('p', { class: 'muted' }, `GitHub has more, older items: ${older}.`),
     data.items.map((i) => entry(i, now, rv)),
-    drafts.map(([key, d]) => draftCard(key, d, rv)));
+    drafts.map(([key, d]) => draftCard(key, d, rv)),
+    commentField(rv));
   for (const d of list.querySelectorAll('details[data-key]')) if (state?.open.has(d.dataset.key)) d.open = state.open.get(d.dataset.key);
   /** A checkbox that the browser keeps. `apply(checked)` shows its effect on the list. */
   const option = (storage, def, apply) => {

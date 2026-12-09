@@ -62,6 +62,8 @@ def documents(conn) -> dict[str, str]:
         for name in ("STATE", "NODE", "START", "THREAD", "REPLY", "EDIT", "DELETE", "SUBMIT")
         + ("CREATE", "DISCARD", "COMMENT")
     }
+    for field in ("addReaction", "removeReaction"):
+        docs[f"review.{field}"] = review.REACTION.format(field=field)
     docs["assign.USER"] = assign.USER
     for field in ("addAssigneesToAssignable", "removeAssigneesFromAssignable"):
         docs[f"assign.{field}"] = assign.MUTATION.format(field=field)
