@@ -211,17 +211,31 @@ def delete_old(conn: sqlite3.Connection, repo: Repo, retention_days: int) -> int
             f"DELETE FROM {table} WHERE repo = ? AND number = ?",
             [(repo.slug, o["number"]) for o in old],
         )
+    # Delete the diff ids of heads that no PR and no assessment names.
+    conn.execute(
+        """DELETE FROM diff_ids WHERE repo = ?1
+        AND head_sha NOT IN (
+            SELECT facts ->> 'head_sha' FROM prs WHERE repo = ?1 AND facts ->> 'head_sha' NOT NULL
+            UNION SELECT head_sha FROM assessments WHERE repo = ?1 AND head_sha NOT NULL
+        )""",
+        (repo.slug,),
+    )
     return len(old)
 
 
 def find_conflicts(
-    conn: sqlite3.Connection, repo: Repo, nodes: list[dict], step: Progress = no_progress
+    conn: sqlite3.Connection,
+    repo: Repo,
+    nodes: list[dict],
+    also_fetch: dict[int, str],
+    step: Progress = no_progress,
 ) -> tuple[dict[int, list[str] | None], list[tuple], str | None]:
     """Compute the conflicted files of the conflicting PRs in the local checkout.
 
     Return the files of each PR (None if unknown), the new rows for the `conflicts` table, and
     the error of the git fetch, if any. A PR whose head and base did not change since the last
-    computation reuses the stored result and needs no fetch.
+    computation reuses the stored result and needs no fetch. The fetch also gets the PRs in
+    `also_fetch`, a map of PR number to base branch.
     """
     if repo.checkout is None:
         return {}, [], None
@@ -238,15 +252,15 @@ def find_conflicts(
             files[n["number"]] = json.loads(s["files"])
         else:
             todo.append((n, base))
-    if not todo:
+    if not todo and not also_fetch:
         return files, [], None
     step("Git fetch")
     try:
-        checkout.fetch(repo, {n["number"]: n["baseRefName"] for n, _ in todo})
+        checkout.fetch(repo, also_fetch | {n["number"]: n["baseRefName"] for n, _ in todo})
     except (OSError, subprocess.CalledProcessError) as e:
         detail = getattr(e, "stderr", None) or str(e)
         files |= {n["number"]: None for n, _ in todo}
-        return files, [], f"git fetch for the conflict check failed: {detail.strip()}"
+        return files, [], f"git fetch failed: {detail.strip()}"
     new = []
     for i, (n, base) in enumerate(todo):
         step("Conflicts", i, len(todo))
@@ -255,6 +269,47 @@ def find_conflicts(
         if found is not None:
             new.append((repo.slug, n["number"], n["headRefOid"], base, json.dumps(found)))
     return files, new, None
+
+
+def diff_id_todo(
+    conn: sqlite3.Connection, repo: Repo, nodes: list[dict]
+) -> tuple[list[tuple[str, str]], dict[int, str]]:
+    """Return the `(base, head)` pairs that need a diff id, and the PRs to fetch for them.
+
+    The heads are the head of each open PR and the head of its current assessment. A PR is
+    fetched if the checkout lacks its base commit or its head. GitHub has only the current head
+    of a PR, so an assessment head that the checkout lacks gets no id.
+    """
+    if repo.checkout is None:
+        return [], {}
+    stored = db.diff_ids(conn, repo.slug)
+    assessed = {r["number"]: r["assessment"] for r in db.rows(conn, repo.slug)}
+    todo = []
+    for n in nodes:
+        a = assessed.get(n["number"])
+        heads = {n["headRefOid"], a and a["head_sha"]} - {None, *stored}
+        if n["baseRef"]:
+            todo += [(n, n["baseRef"]["target"]["oid"], head) for head in sorted(heads)]
+    oids = sorted({o for _, base, head in todo for o in (base, head)})
+    try:
+        absent = checkout.missing(repo.checkout, oids)
+    except (OSError, subprocess.CalledProcessError):
+        absent = set(oids)
+    fetch = {
+        n["number"]: n["baseRefName"]
+        for n, base, head in todo
+        if base in absent or (head == n["headRefOid"] and head in absent)
+    }
+    return [(base, head) for _, base, head in todo], fetch
+
+
+def find_diff_ids(repo: Repo, todo: list[tuple[str, str]]) -> list[tuple]:
+    """Compute the diff id of each `(base, head)` pair. Return the new rows for `diff_ids`."""
+    new = []
+    for base, head in todo:
+        if found := checkout.diff_id(repo.checkout, base, head):
+            new.append((repo.slug, head, found))
+    return new
 
 
 COLLABORATORS = """
@@ -313,8 +368,13 @@ def sync_repo(
     step("Closed PRs")
     gone = read_gone(client, conn, repo, {n["id"] for n in nodes})
     git_start = time.monotonic()
-    conflicts, new_conflicts, git_error = find_conflicts(conn, repo, nodes, step)
+    id_todo, id_fetch = diff_id_todo(conn, repo, nodes)
+    conflicts, new_conflicts, git_error = find_conflicts(conn, repo, nodes, id_fetch, step)
     git_seconds = time.monotonic() - git_start
+    step("Diff ids")
+    ids_start = time.monotonic()
+    new_ids = find_diff_ids(repo, id_todo)
+    ids_seconds = time.monotonic() - ids_start
     step("Writing")
     # All reads are done. Write in one short transaction.
     with conn:
@@ -338,6 +398,7 @@ def sync_repo(
                 [(repo.slug, login, level) for login, level in permissions.items()],
             )
         conn.executemany("INSERT OR REPLACE INTO conflicts VALUES (?, ?, ?, ?, ?)", new_conflicts)
+        conn.executemany("INSERT OR REPLACE INTO diff_ids VALUES (?, ?, ?)", new_ids)
         deleted = delete_old(conn, repo, config.closed_retention_days)
         # The UI compares snooze dates with the local date.
         unsnoozed = db.clear_snoozes(conn, repo.slug, date.today().isoformat())
@@ -358,5 +419,7 @@ def sync_repo(
         "conflicts_unknown": sum(v is None for v in conflicts.values()),
         "git_seconds": round(git_seconds, 1),
         "git_error": git_error,
+        "diff_ids": len(new_ids),
+        "diff_id_seconds": round(ids_seconds, 1),
         "permissions": len(permissions) if permissions is not None else None,
     }

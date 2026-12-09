@@ -188,6 +188,20 @@ def test_last_human_activity_skips_bots(repo):
     assert facts.last_human_activity(facts.events(repo, n)) == "2026-01-03T00:00:00Z"
 
 
+def test_last_conversation_skips_pushes_bots_and_commands(repo):
+    n = node(
+        [
+            comment("2026-01-02T00:00:00Z", "carol"),
+            commit("2026-01-04T00:00:00Z", "alice"),
+            force_push("2026-01-05T00:00:00Z", "alice"),
+            comment("2026-01-06T00:00:00Z", "mergify", bot=True),
+            comment("2026-01-07T00:00:00Z", "bob", body="@mergifyio rebase"),
+        ],
+        [review("2026-01-03T00:00:00Z", "bob")],
+    )
+    assert facts.last_conversation(facts.events(repo, n)) == "2026-01-03T00:00:00Z"
+
+
 BOXES = """## Checklist
 - [x] I self-reviewed.
 - [{a}] This PR was automatically created by an Agent.

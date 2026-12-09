@@ -1,4 +1,4 @@
-"""Tests of the conflict check: merge-tree parsing, the trivial/code rule, and reuse of results."""
+"""Tests of the checkout: the conflict check and its reuse of results, and the diff id."""
 
 import json
 import subprocess
@@ -79,10 +79,12 @@ def test_find_conflicts_reuses_results(conn, monkeypatch, tmp_path):
     monkeypatch.setattr(checkout, "conflicted_files", merge)
     nodes = [conflicting(1, "h1"), conflicting(2, "h2"), conflicting(3, "bad"), node(number=4)]
     steps = []
-    files, new, error = sync.find_conflicts(conn, repo, nodes, lambda *a: steps.append(a))
+    files, new, error = sync.find_conflicts(
+        conn, repo, nodes, {9: "trunk"}, lambda *a: steps.append(a)
+    )
     assert files == {1: ["CHANGELOG.md"], 2: ["src/a.rs"], 3: None}
     assert steps == [("Git fetch",), ("Conflicts", 0, 2), ("Conflicts", 1, 2)]
-    assert fetched == [{2: "trunk", 3: "trunk"}]
+    assert fetched == [{2: "trunk", 3: "trunk", 9: "trunk"}]
     assert merged == ["h2", "bad"]
     # Only successful results are stored, so a failed check runs again at the next sync.
     assert [row[1] for row in new] == [2]
@@ -95,8 +97,69 @@ def test_find_conflicts_fetch_failure(conn, monkeypatch, tmp_path):
 
     monkeypatch.setattr(checkout, "fetch", fail)
     files, new, error = sync.find_conflicts(
-        conn, Repo(slug="o/r", checkout=tmp_path), [conflicting(1, "h1")]
+        conn, Repo(slug="o/r", checkout=tmp_path), [conflicting(1, "h1")], {}
     )
     assert files == {1: None} and new == []
     assert "no network" in error
-    assert sync.find_conflicts(conn, Repo(slug="o/r"), [conflicting(1, "h1")]) == ({}, [], None)
+    no_checkout = sync.find_conflicts(conn, Repo(slug="o/r"), [conflicting(1, "h1")], {})
+    assert no_checkout == ({}, [], None)
+
+
+def rev(cwd, ref):
+    out = subprocess.run(["git", "-C", str(cwd), "rev-parse", ref], capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def test_diff_id(tmp_path):
+    git(tmp_path, "init", "-q", "-b", "trunk")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    f = tmp_path / "a.rs"
+    f.write_text("fn a() {\n1\n2\n3\n4\n5\n}\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "switch", "-qc", "pr")
+    f.write_text(f.read_text().replace("4\n", "four\n"))
+    git(tmp_path, "commit", "-qam", "pr")
+    pr = checkout.diff_id(tmp_path, "trunk", "pr")
+    assert pr is not None
+    # The base changes a context line next to the hunk and moves the lines of the hunk.
+    git(tmp_path, "switch", "-q", "trunk")
+    f.write_text("fn z() {\n}\n" + f.read_text().replace("2\n", "two\n"))
+    git(tmp_path, "commit", "-qam", "trunk")
+    git(tmp_path, "switch", "-qc", "rebased", "pr")
+    git(tmp_path, "rebase", "-q", "trunk")
+    git(tmp_path, "switch", "-qc", "merged", "pr")
+    git(tmp_path, "merge", "-q", "--no-edit", "trunk")
+    assert checkout.diff_id(tmp_path, "trunk", "rebased") == pr
+    assert checkout.diff_id(tmp_path, "trunk", "merged") == pr
+    # The id of a head does not depend on how far the base moved.
+    assert checkout.diff_id(tmp_path, "trunk~1", "pr") == pr
+    f.write_text(f.read_text().replace("four\n", "FOUR\n"))
+    git(tmp_path, "commit", "-qam", "change")
+    assert checkout.diff_id(tmp_path, "trunk", "merged") != pr
+    assert checkout.diff_id(tmp_path, "trunk", "trunk") is None
+    assert checkout.diff_id(tmp_path, "trunk", "nosuchref") is None
+    assert checkout.missing(tmp_path, [rev(tmp_path, "pr"), "b" * 40]) == {"b" * 40}
+
+
+def test_diff_id_todo(conn, monkeypatch, tmp_path):
+    repo = Repo(slug="o/r", checkout=tmp_path)
+    nodes = [conflicting(1, "h1"), conflicting(2, "h2"), conflicting(3, "h3")]
+    for i, n in enumerate(nodes):
+        n["number"] = i + 1
+        conn.execute(
+            "INSERT INTO prs VALUES ('o/r', ?, 'id', 'open', NULL, ?)",
+            (i + 1, json.dumps({"head_sha": n["headRefOid"], "last_human_activity_at": None})),
+        )
+    conn.execute("INSERT INTO diff_ids VALUES ('o/r', 'h1', 'x')")
+    conn.execute(
+        "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
+        "VALUES ('o/r', 2, '2026-01-01T00:00:00Z', 'old2', '{}')"
+    )
+    monkeypatch.setattr(checkout, "missing", lambda path, oids: {"h3", "old2"})
+    todo, fetch = sync.diff_id_todo(conn, repo, nodes)
+    # PR 1 has its id. The checkout lacks the head of PR 3, and GitHub has only current heads.
+    assert todo == [("b1", "h2"), ("b1", "old2"), ("b1", "h3")]
+    assert fetch == {3: "trunk"}
+    assert sync.diff_id_todo(conn, Repo(slug="o/r"), nodes) == ([], {})

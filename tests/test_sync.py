@@ -88,6 +88,7 @@ def test_sync_repo(repo, conn, tmp_path):
         ("Mergeable",),
         ("Authors",),
         ("Closed PRs",),
+        ("Diff ids",),
         ("Writing",),
     ]
     rows = stored(conn)
@@ -129,3 +130,17 @@ def test_delete_old(repo, conn):
         ("x/y", 1),
     ]
     assert [r[0] for r in conn.execute("SELECT number FROM user_state ORDER BY number")] == [2, 3]
+
+
+def test_delete_old_prunes_diff_ids(repo, conn):
+    conn.execute("""INSERT INTO prs VALUES ('o/r', 1, 'x', 'open', NULL, '{"head_sha": "h1"}')""")
+    conn.execute("INSERT INTO prs VALUES ('o/r', 2, 'x', 'open', NULL, '{}')")
+    conn.execute(
+        "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
+        "VALUES ('o/r', 1, '2026-01-01T00:00:00Z', 'h0', '{}')"
+    )
+    for repo_slug, head in [("o/r", "h0"), ("o/r", "h1"), ("o/r", "gone"), ("x/y", "gone")]:
+        conn.execute("INSERT INTO diff_ids VALUES (?, ?, 'id')", (repo_slug, head))
+    sync.delete_old(conn, repo, 30)
+    rows = conn.execute("SELECT repo, head_sha FROM diff_ids ORDER BY repo, head_sha")
+    assert [tuple(r) for r in rows] == [("o/r", "h0"), ("o/r", "h1"), ("x/y", "gone")]

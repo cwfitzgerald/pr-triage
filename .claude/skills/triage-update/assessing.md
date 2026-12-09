@@ -49,7 +49,7 @@ not from the working tree.
 - **`deep`**: a code review. Read the full diff and the code around it. Read the conversation. Report findings with file and line.
 - **`light`**: read the conversation, and read the diff well enough to say what the PR does, how much work is left and who must act. No line findings. If you see a serious problem, report it as a finding and say in the discussion that the pass was light.
 - **`status`**: for drafts and bot PRs. Read the facts and the conversation. Do not read the code. The class is `status_only`, unless the PR must be closed (for example, its author says that it is not for merge) or the repository guidance gives a different class for bot PRs. `impact` can come from the description. `serious_fix` stays false, unless a linked issue confirms the problem. Write about the PR, not about the assessment fields.
-- **`conversation_only`**: the code did not change after the current assessment. Copy `depth`, `summary`, `findings`, `impact`, `serious_fix`, `review_effort` and `related` from the current assessment; the copied `depth` applies, not the tier in your brief. Remove a finding only if the conversation shows that it was answered. Fill `impact` or `review_effort` if the current assessment has none. Add to `related` what the conversation shows. Write the other fields again. The copied fields stand for the code; do not write that this pass read no code.
+- **`conversation_only`**: the PR adds and removes the same lines as at the current assessment; a rebase can have moved them. Copy `depth`, `summary`, `findings`, `impact`, `serious_fix`, `review_effort` and `related` from the current assessment; the copied `depth` applies, not the tier in your brief. Remove a finding only if the conversation shows that it was answered. Fill `impact` or `review_effort` if the current assessment has none. Add to `related` what the conversation shows. Write the other fields again. The copied fields stand for the code; do not write that this pass read no code.
 
 ## Fields
 
@@ -169,7 +169,7 @@ Other PRs that the maintainer must know about when he handles this one: `duplica
 ## Output
 
 Write one JSON file that holds an array with one object for each PR. `uv run triage schema` prints
-the schema. `head_sha` is the `head_sha` in the facts of the context that you read, also when the current assessment has none. `read_at` is the `read_at` of that context; activity on the PR after it makes the assessment stale. `model` is `opus`, `sonnet` or `haiku`; use `other` for a different model.
+the schema. `head_sha` is the `head_sha` in the facts of the context that you read, also when the current assessment has none. `read_at` is the `read_at` of that context; a review or comment on the PR after it makes the assessment stale. `model` is `opus`, `sonnet` or `haiku`; use `other` for a different model.
 
 Store it with `uv run triage submit FILE`. If submit rejects the file, correct it and submit again.
 

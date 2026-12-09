@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS conflicts (
     files TEXT NOT NULL,
     PRIMARY KEY (repo, number)
 );
+-- The diff id of a PR head: a hash of the lines that the PR adds and removes (see DESIGN.md).
+CREATE TABLE IF NOT EXISTS diff_ids (
+    repo TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    diff_id TEXT NOT NULL,
+    PRIMARY KEY (repo, head_sha)
+);
 -- The global column layout of the UI. One row at most.
 CREATE TABLE IF NOT EXISTS layout (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -131,17 +138,31 @@ def assessment(row: sqlite3.Row) -> dict:
     }
 
 
-def stale(facts: dict, current: dict | None) -> str:
-    """Return `new`, `code`, `conversation` or `fresh` (see DESIGN.md, Staleness)."""
+def diff_ids(conn: sqlite3.Connection, repo: str) -> dict[str, str]:
+    """Return the stored diff id of each head of a repository."""
+    cur = conn.execute("SELECT head_sha, diff_id FROM diff_ids WHERE repo = ?", (repo,))
+    return dict(cur.fetchall())
+
+
+def same_code(ids: dict[str, str], a: str, b: str) -> bool:
+    """True if heads `a` and `b` are equal or have the same known diff id."""
+    return a == b or (ids.get(a) is not None and ids.get(a) == ids.get(b))
+
+
+def stale(facts: dict, current: dict | None, ids: dict[str, str]) -> str:
+    """Return `new`, `code`, `conversation` or `fresh` (see DESIGN.md, Staleness).
+
+    `ids` holds the diff ids of the heads of the repository.
+    """
     if current is None:
         return "new"
     at = current["assessed_at"]
     if current["head_sha"] is None:
         if (facts.get("last_push_at") or "") > at:
             return "code"
-    elif current["head_sha"] != facts["head_sha"]:
+    elif not same_code(ids, current["head_sha"], facts["head_sha"]):
         return "code"
-    if (facts["last_human_activity_at"] or "") > at:
+    if (facts.get("last_conversation_at") or "") > at:
         return "conversation"
     return "fresh"
 
@@ -210,8 +231,10 @@ def rows(
             args,
         )
     }
+    prs = conn.execute(f"SELECT * FROM prs {where} ORDER BY repo, number", args).fetchall()
+    ids = {slug: diff_ids(conn, slug) for slug in {r["repo"] for r in prs}}
     out = []
-    for r in conn.execute(f"SELECT * FROM prs {where} ORDER BY repo, number", args):
+    for r in prs:
         key = (r["repo"], r["number"])
         facts = json.loads(r["facts"])
         a = current.get(key)
@@ -220,7 +243,7 @@ def rows(
                 "repo": r["repo"],
                 "number": r["number"],
                 **facts,
-                "stale": stale(facts, a),
+                "stale": stale(facts, a, ids[r["repo"]]),
                 "assessment": a,
                 "user": user_state(users.get(key)),
             }

@@ -1,4 +1,4 @@
-"""Use of the local checkout: fetches into `refs/triage/*` and conflict checks.
+"""Use of the local checkout: fetches into `refs/triage/*`, conflict checks and diff ids.
 
 Nothing here writes a ref outside `refs/triage/*`, the index or the working tree.
 `git merge-tree --write-tree` adds loose objects to the object store and nothing else.
@@ -53,6 +53,43 @@ def conflicted_files(checkout: Path, base_sha: str, head_sha: str) -> list[str] 
         text=True,
     )
     return parse_merge_tree(out.returncode, out.stdout)
+
+
+def missing(checkout: Path, oids: list[str]) -> set[str]:
+    """Return the objects of `oids` that the checkout does not have."""
+    out = subprocess.run(
+        ["git", "-C", str(checkout), "cat-file", "--batch-check"],
+        input="".join(f"{o}\n" for o in oids),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return {line.split()[0] for line in out.splitlines() if line.endswith(" missing")}
+
+
+# No context lines, so that a change of the lines next to a hunk does not change the id. The
+# full index gives binary files a stable id. The other flags undo user settings.
+DIFF_ID_ARGS = ["-U0", "--inter-hunk-context=0", "--diff-algorithm=myers", "-M", "--full-index"]
+DIFF_ID_ARGS += ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short"]
+DIFF_ID_ARGS += ["--src-prefix=a/", "--dst-prefix=b/"]
+
+
+def diff_id(checkout: Path, base: str, head: str) -> str | None:
+    """Return the diff id of the PR at `head` with the base branch at `base` (see DESIGN.md).
+
+    None if git fails or the diff is empty.
+    """
+    cmd = ["git", "-C", str(checkout)]
+    try:
+        patch = subprocess.run(
+            [*cmd, "diff", *DIFF_ID_ARGS, f"{base}...{head}"], check=True, capture_output=True
+        ).stdout
+        out = subprocess.run(
+            [*cmd, "patch-id", "--verbatim"], input=patch, check=True, capture_output=True
+        ).stdout.split()
+    except subprocess.CalledProcessError:
+        return None
+    return out[0].decode() if out else None
 
 
 def conflict_kind(files: list[str] | None, trivial_paths: list[str]) -> str | None:

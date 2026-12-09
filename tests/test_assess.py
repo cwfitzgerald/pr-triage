@@ -79,6 +79,13 @@ def test_submit_warns_on_old_head(conn):
     assert db.row(conn, "o/r", 1)["stale"] == "code"
 
 
+def test_submit_accepts_old_head_with_same_diff_id(conn):
+    put_pr(conn)
+    conn.execute("INSERT INTO diff_ids VALUES ('o/r', ?, 'x'), ('o/r', ?, 'x')", (HEAD, "b" * 40))
+    assert assess.submit(conn, [valid(head_sha="b" * 40)]) == []
+    assert db.row(conn, "o/r", 1)["stale"] == "fresh"
+
+
 def test_submit_stores_read_time(conn):
     put_pr(conn)
     assess.submit(conn, [valid(read_at="2020-01-01T00:00:00Z")])

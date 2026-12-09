@@ -160,15 +160,19 @@ def store(conn: sqlite3.Connection, item: dict, assessed_at: str) -> None:
 
 
 def submit(conn: sqlite3.Connection, items: list[dict]) -> list[str]:
-    """Store valid assessments. Return warnings: assessments of a head that is not current."""
+    """Store valid assessments.
+
+    Return a warning for each assessment that is not of the code of the stored head.
+    """
     warnings = []
     at = db.now()
     for item in items:
         head = db.row(conn, item["repo"], item["number"])["head_sha"]
-        if head != item["head_sha"]:
+        if not db.same_code(db.diff_ids(conn, item["repo"]), item["head_sha"], head):
             warnings.append(
                 f"#{item['number']}: head_sha {item['head_sha'][:10]} is not the stored head "
-                f"{head[:10]}; the assessment is stale at once"
+                f"{head[:10]}, and no stored diff id shows the same change; the assessment is "
+                "stale at once"
             )
         # Activity after the read must make the assessment stale, so the read time counts.
         store(conn, item, min(item.get("read_at", at), at))

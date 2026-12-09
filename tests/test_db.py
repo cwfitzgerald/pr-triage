@@ -13,6 +13,7 @@ def facts(**over) -> dict:
     return {
         "head_sha": HEAD,
         "last_human_activity_at": "2026-01-05T00:00:00Z",
+        "last_conversation_at": "2026-01-05T00:00:00Z",
         "last_push_at": "2026-01-04T00:00:00Z",
         "is_draft": False,
         "author_is_bot": False,
@@ -30,19 +31,35 @@ def put_pr(conn, number=1, **over):
 
 
 def test_stale():
-    assert db.stale(facts(), None) == "new"
+    assert db.stale(facts(), None, {}) == "new"
     at = "2026-01-06T00:00:00Z"
-    assert db.stale(facts(), {"head_sha": HEAD, "assessed_at": at}) == "fresh"
-    assert db.stale(facts(), {"head_sha": "b" * 40, "assessed_at": at}) == "code"
+    assert db.stale(facts(), {"head_sha": HEAD, "assessed_at": at}, {}) == "fresh"
+    assert db.stale(facts(), {"head_sha": "b" * 40, "assessed_at": at}, {}) == "code"
     early = "2026-01-04T12:00:00Z"
-    assert db.stale(facts(), {"head_sha": HEAD, "assessed_at": early}) == "conversation"
+    assert db.stale(facts(), {"head_sha": HEAD, "assessed_at": early}, {}) == "conversation"
+
+
+def test_stale_by_diff_id():
+    old = {"head_sha": "b" * 40, "assessed_at": "2026-01-06T00:00:00Z"}
+    assert db.stale(facts(), old, {HEAD: "x", "b" * 40: "x"}) == "fresh"
+    assert db.stale(facts(), old, {HEAD: "x", "b" * 40: "y"}) == "code"
+    # An unknown id is a change of the code.
+    assert db.stale(facts(), old, {HEAD: "x"}) == "code"
+    assert db.stale(facts(), old, {}) == "code"
+
+
+def test_stale_conversation_skips_pushes():
+    # A push or a base merge moves the activity time but not the conversation time.
+    f = facts(last_human_activity_at="2026-01-07T00:00:00Z")
+    assert db.stale(f, {"head_sha": HEAD, "assessed_at": "2026-01-06T00:00:00Z"}, {}) == "fresh"
 
 
 def test_stale_imported_uses_push_time():
     f = facts()
-    assert db.stale(f, {"head_sha": None, "assessed_at": "2026-01-06T00:00:00Z"}) == "fresh"
-    assert db.stale(f, {"head_sha": None, "assessed_at": "2026-01-04T12:00:00Z"}) == "conversation"
-    assert db.stale(f, {"head_sha": None, "assessed_at": "2026-01-03T00:00:00Z"}) == "code"
+    imported = {"head_sha": None}
+    assert db.stale(f, imported | {"assessed_at": "2026-01-06T00:00:00Z"}, {}) == "fresh"
+    assert db.stale(f, imported | {"assessed_at": "2026-01-04T12:00:00Z"}, {}) == "conversation"
+    assert db.stale(f, imported | {"assessed_at": "2026-01-03T00:00:00Z"}, {}) == "code"
 
 
 def test_tier():

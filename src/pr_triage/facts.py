@@ -224,6 +224,16 @@ def last_human_activity(evs: list[Event]) -> str | None:
     return times[-1] if times else None
 
 
+def last_conversation(evs: list[Event]) -> str | None:
+    """Return the time of the last review or comment that is not from a bot or a Mergify command."""
+    times = [
+        e.at
+        for e in evs
+        if e.kind in ("review", "comment") and not e.is_bot and not MERGIFY_COMMAND.match(e.body)
+    ]
+    return times[-1] if times else None
+
+
 AGENT_CREATED = re.compile(r"-\s*\[([ xX])\]\s*This PR was automatically created by an Agent")
 AGENT_DESCRIBED = re.compile(
     r"-\s*\[([ xX])\]\s*The description was automatically written by an Agent"
@@ -300,6 +310,7 @@ def build(repo: Repo, node: dict) -> dict:
         "updated_at": node["updatedAt"],
         "closed_at": node["closedAt"],
         "last_human_activity_at": last_human_activity(evs),
+        "last_conversation_at": last_conversation(evs),
         "last_push_at": last_push(evs),
         "head_sha": node["headRefOid"],
         "base_ref": node["baseRefName"],

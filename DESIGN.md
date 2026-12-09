@@ -29,7 +29,7 @@ long, and give the maintainer a head start on each review.
 
 Three sources write to the database, and each owns its tables:
 
-- **Sync** owns `prs`. It replaces the facts of a PR at each sync.
+- **Sync** owns `prs`, `conflicts` and `diff_ids`. It replaces the facts of a PR at each sync.
 - **The skill** owns `assessments`, through `triage submit` only. Each submit adds a row; history is kept.
 - **The user** owns `user_state` and `views`, through the UI.
 
@@ -124,6 +124,8 @@ needs the queue command.
   "LLM Use?" section decides, without the italic `_..._` placeholder of the template: no text gives
   `unknown`, an answer such as "no" or "none" gives `none`, other text gives `assisted`.
 - `last_human_activity_at`: the last commit, force push, review or comment that is not from a bot.
+- `last_conversation_at`: the last review or comment that is not from a bot. `@mergifyio`
+  commands do not count.
 - `last_push_at`: the last force push or commit that is not a merge.
 - `conflict_kind` and `conflict_files`: see "Conflicts".
 - `approvals`: the latest approval of each user. `counts` is true for a maintainer.
@@ -154,6 +156,25 @@ head and base commits of each result, and computes again only when one of them c
 
 A failure of the git step does not fail the sync. Sync prints the count of PRs whose files are not
 known. A failed fetch is also the `last_error` of the repository.
+
+### Diff ids
+
+A **diff id** identifies the change of a PR at one head, so that a rebase or a merge of the base
+branch does not make an assessment stale. It is `git patch-id --verbatim` of
+`git diff -U0 -M --full-index BASE...HEAD`: the diff from the merge base to the head, with no
+context lines. The patch id ignores line numbers and hunk headers,
+and keeps the file paths, the added and removed lines, whitespace, and mode changes. A rename
+counts by its old and new paths. A binary file counts by its old and new blob ids.
+An empty diff has no id. Two heads with the same id add and remove the same lines in the same
+files. The id does not show where in a file a line is, so an added line that moves in its file
+keeps the id.
+
+After the conflict step, sync computes the id of the head of each open PR and of the head of its
+current assessment, if the table `diff_ids` does not have it. The one `git fetch` of the conflict
+step also fetches each PR whose head or base commit the checkout lacks. GitHub has only the
+current head of a PR, so an assessment head that the checkout lacks gets no id. Sync deletes the ids
+of heads that no PR and no assessment names. A failure of git gives no id, and the next sync tries
+again. A repository with no checkout has no ids.
 
 ## Assessments
 
@@ -202,8 +223,8 @@ Required: `repo`, `number`, `head_sha`, `depth`, `classification`, `waiting_on`,
 `read_at` is optional: the `read_at` of the context that the assessment read. Submit stores it as
 `assessed_at`, so that activity between the read and the submit makes the assessment stale; with
 no `read_at`, `assessed_at` is the time of the submit.
-Submit stores an assessment of a head that is not the stored head, with a warning; that assessment
-is `code`-stale at once.
+Submit stores an assessment that is not of the code of the stored head (see "Staleness"), with a
+warning; that assessment is `code`-stale at once.
 
 The display names of the classes are:
 
@@ -222,8 +243,10 @@ The frontend owns all display labels.
 The current assessment of a PR is the newest one. `stale` is one of:
 
 - `new`: no assessment.
-- `code`: the head changed after the assessment.
-- `conversation`: the head is the same and `last_human_activity_at` is after the assessment.
+- `code`: the head changed after the assessment, and the diff ids of the two heads are not both
+  known and equal (see "Diff ids").
+- `conversation`: not `code`, and `last_conversation_at` is after the assessment. Commits and
+  pushes are not conversation.
 - `fresh`: none of the above.
 
 An assessment with `imported` set came from a one-time import of an older triage file and has no
@@ -340,6 +363,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   "author_avatar_url": "https://avatars.githubusercontent.com/u/1?v=4",
   "state": "open", "is_draft": false, "merge_queue": false,
   "created_at": "...", "updated_at": "...", "closed_at": null, "last_human_activity_at": "...",
+  "last_conversation_at": "...",
   "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",
   "labels": ["area: naga"], "label_colors": {"area: naga": "0e8a16"}, "areas": ["naga", "vulkan"],
   "assignees": ["cwfitzgerald"], "review_requests": ["cwfitzgerald"],

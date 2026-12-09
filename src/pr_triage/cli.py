@@ -38,6 +38,7 @@ def cmd_sync(cfg: config.Config, args) -> None:
             f"  conflict check: {r['conflicts_checked']} PRs merged in the checkout, "
             f"{r['conflicts_unknown']} unknown; {r['git_seconds']} s"
         )
+        print(f"  diff ids: {r['diff_ids']} computed; {r['diff_id_seconds']} s")
         if r["permissions"] is None:
             print(
                 "  GitHub refused the collaborator permissions; the stored map is used.",
