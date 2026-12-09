@@ -29,6 +29,7 @@ def client(tmp_path, monkeypatch):
     f |= {"updated_at": "t", "approvals": [], "changes_requested": []}
     conn.execute("INSERT INTO prs VALUES ('o/r', 1, 'id', 'open', NULL, ?)", (json.dumps(f),))
     conn.execute("INSERT INTO permissions VALUES ('o/r', 'bob', 'write')")
+    conn.execute("INSERT INTO repos VALUES ('o/r', NULL, 't')")
     conn.commit()
     return TestClient(server.app(cfg), base_url="http://127.0.0.1")
 
@@ -76,6 +77,7 @@ def test_meta_has_no_enums(client):
             {
                 "slug": "o/r",
                 "last_sync_at": None,
+                "last_full_sync_at": "t",
                 "syncing": False,
                 "last_error": None,
                 "last_run": None,
@@ -490,10 +492,10 @@ def test_full_sync(client, monkeypatch):
     assert calls == [False]
 
 
-def test_quick_sync_with_no_permissions_is_full(client, monkeypatch, tmp_path):
+def test_sync_with_no_full_sync_yet_is_full(client, monkeypatch, tmp_path):
     conn = db.connect(tmp_path / "var" / "triage.db")
     with conn:
-        conn.execute("DELETE FROM permissions")
+        conn.execute("DELETE FROM repos")
     calls = []
     monkeypatch.setattr(server.sync, "sync_facts", lambda *a: calls.append(a[5]) or ({}, []))
     assert sync_once(client)["last_run"]["full"] is True

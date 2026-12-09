@@ -1,6 +1,7 @@
 """Tests of staleness, tier, user state and snooze clearing."""
 
 import json
+import sqlite3
 
 import pytest
 
@@ -160,3 +161,14 @@ def test_worklist_skips_queue_closed_and_fresh(conn):
     assert len(db.worklist(conn, "o/r", include_fresh=True)) == 1
     put_pr(conn, state="closed", merge_queue=False, title="t", author="a", areas=[], loc={})
     assert db.worklist(conn, "o/r", include_fresh=True) == []
+
+
+def test_connect_adds_the_full_sync_time_to_an_older_database(tmp_path):
+    path = tmp_path / "triage.db"
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE repos (slug TEXT PRIMARY KEY, last_sync_at TEXT)")
+    old.execute("INSERT INTO repos VALUES ('o/r', 't')")
+    old.commit()
+    old.close()
+    assert db.last_full_sync(db.connect(path), "o/r") is None
+    assert db.last_full_sync(db.connect(path), "o/x") is None

@@ -88,6 +88,8 @@ def test_sync_repo(repo, conn, tmp_path):
     steps = []
     out = sync.sync_repo(fake, conn, cfg, repo, lambda *a: steps.append(a))
     assert (out["open"], out["closed"], out["permissions"]) == (2, 2, None)
+    synced = conn.execute("SELECT * FROM repos").fetchone()
+    assert synced["last_full_sync_at"] == synced["last_sync_at"] is not None
     assert steps == [
         ("Permissions",),
         ("Open PRs", 2, 3),
@@ -181,8 +183,12 @@ def test_quick_sync(repo, conn, tmp_path):
         full={"PR_2": light_moved | {"title": "moved"}, "PR_3": pr(3)},
         rollups={"PR_1": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}},
     )
+    conn.execute("INSERT INTO repos VALUES ('o/r', 'old', 'full')")
     out = sync.sync_repo(fake, conn, cfg, repo, quick=True)
     assert (out["open"], out["read"], out["closed"], out["permissions"]) == (3, 2, 1, None)
+    # A quick sync keeps the time of the last full sync.
+    synced = conn.execute("SELECT * FROM repos").fetchone()
+    assert (synced["last_sync_at"] != "old", synced["last_full_sync_at"]) == (True, "full")
     assert fake.read == [["PR_2", "PR_3"]]
     rows = stored(conn)
     # The light facts change; the others stay.

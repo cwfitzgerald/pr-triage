@@ -45,6 +45,7 @@ function drawCard() {
   const repos = (meta.repos ?? []).map((r) => h('dl', { class: 'facts' },
     h('dt', { class: 'sync-repo' }, r.slug),
     fact(r.last_error ? 'Last good sync' : 'Last sync', r.last_sync_at ? ago(r.last_sync_at) : 'never'),
+    fact('Last full sync', r.last_full_sync_at ? ago(r.last_full_sync_at) : 'never'),
     r.last_error ? fact('Last run', h('span', { class: 'bad sync-error' }, `Failed${r.last_run ? ` (${took(r.last_run)})` : ''}: ${r.last_error}`))
       : r.last_run && fact('Took', took(r.last_run)),
     r.syncing && fact('Now', p?.repo !== r.slug ? 'waiting' : p.total == null ? p.step : `${p.step}: ${p.done} / ${p.total}`)));

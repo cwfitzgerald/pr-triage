@@ -354,7 +354,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 415; invalid JSON gets 400. API errors have the body `{error}`.
 
 - `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits}`.
-  - A `Repo` is `{slug, last_sync_at, syncing, last_error, last_run, permissions, queue_command}`.
+  - A `Repo` is `{slug, last_sync_at, last_full_sync_at, syncing, last_error, last_run,
+    permissions, queue_command}`. `last_full_sync_at` is the time of the last good full sync.
     `last_error` is the error of the last sync, or null. `last_run` is `{seconds, cost, full}` of
     the last sync since the server started (`cost` is the GraphQL cost, `full` is false for a quick
     sync), or null. `permissions` is
@@ -374,8 +375,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 - `PATCH /api/user-state/{slug}/{number}` with the changed fields of the user state → the new `Row`.
   Null clears an override or `snoozed_until`. `snoozed_until` is `YYYY-MM-DD`.
 - `POST /api/sync` with `{slug?, full?}` → starts a sync in the background; without `slug`, of all
-  repositories. It is a quick sync, or a full sync with `full: true`; a repository with no stored
-  permissions gets a full sync, because a quick sync does not read them. One sync runs at a time; a
+  repositories. It is a quick sync, or a full sync with `full: true`; a repository with no full
+  sync yet gets a full sync, because a quick sync does not read all facts. One sync runs at a time; a
   second request gets 409. `GET /api/meta` reports progress.
 - `POST /api/refresh/{slug}/{number}` with `{}` → `{row, error}`: refreshes the PR (see "GitHub
   facts"). `row` is the new `Row`; `error` is the error of the git fetch, or null. It gets 409
@@ -743,7 +744,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   progress. A click during a sync does nothing. Next to the button are the age of the oldest last
   sync and the repositories whose last sync failed. Hover or keyboard focus on the button shows a
   card with the last sync of each repository (time, quick or full, duration, GraphQL cost; after a
-  failure, the error of the last run and the time of the last good sync), the current step and
+  failure, the error of the last run and the time of the last good sync), the time of its last
+  full sync, the current step and
   phase, the panel fill and the rate limits. The card updates while it is open. The poll skips a
   tick while a read runs, and stops when no sync or fill runs and the card is closed, also after a
   failed read.

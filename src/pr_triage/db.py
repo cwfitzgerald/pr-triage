@@ -8,7 +8,8 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS repos (
     slug TEXT PRIMARY KEY,
-    last_sync_at TEXT
+    last_sync_at TEXT,
+    last_full_sync_at TEXT
 );
 CREATE TABLE IF NOT EXISTS prs (
     repo TEXT NOT NULL,
@@ -108,7 +109,15 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    # A database of an earlier version has no time of the last full sync.
+    if "last_full_sync_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(repos)")}:
+        conn.execute("ALTER TABLE repos ADD COLUMN last_full_sync_at TEXT")
     return conn
+
+
+def last_full_sync(conn: sqlite3.Connection, repo: str) -> str | None:
+    row = conn.execute("SELECT last_full_sync_at FROM repos WHERE slug = ?", (repo,)).fetchone()
+    return row and row["last_full_sync_at"]
 
 
 def permissions(conn: sqlite3.Connection, repo: str) -> dict[str, str]:

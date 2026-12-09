@@ -179,8 +179,8 @@ class Syncer:
     def start(self, slug: str | None, full: bool) -> bool:
         """Start a sync of `slug`, or of all repositories. Return False if one runs already.
 
-        A sync that is not `full` is a quick sync, except for a repository with no stored
-        permissions: the facts that come from them need a full sync.
+        A sync that is not `full` is a quick sync, except for a repository with no full sync
+        yet: the facts that a quick sync does not read need one.
         """
         repos = self.config.select(slug)
         if not self.lock.acquire(blocking=False):
@@ -214,7 +214,7 @@ class Syncer:
             git = []
             for repo in repos:
                 start, cost = time.monotonic(), client.cost
-                whole = full or not db.permissions(conn, repo.slug)
+                whole = full or not db.last_full_sync(conn, repo.slug)
                 try:
                     step = stepper(repo.slug, "github", whole)
                     _, nodes = sync.sync_facts(client, conn, self.config, repo, step, not whole)
@@ -325,11 +325,14 @@ def app(config: Config, warm: bool = False) -> Starlette:
         return f"{p['owner']}/{p['name']}", p["number"]
 
     async def meta(request: Request) -> JSONResponse:
-        synced = dict(conn.execute("SELECT slug, last_sync_at FROM repos").fetchall())
+        synced = {r["slug"]: r for r in conn.execute("SELECT * FROM repos")}
         repos = [
             {
                 "slug": r.slug,
-                "last_sync_at": synced.get(r.slug),
+                "last_sync_at": synced[r.slug]["last_sync_at"] if r.slug in synced else None,
+                "last_full_sync_at": synced[r.slug]["last_full_sync_at"]
+                if r.slug in synced
+                else None,
                 "syncing": r.slug in syncer.running,
                 "last_error": syncer.errors.get(r.slug),
                 "last_run": syncer.last_run.get(r.slug),

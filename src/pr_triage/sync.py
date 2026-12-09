@@ -504,9 +504,12 @@ def sync_facts(
         deleted = delete_old(conn, repo, config.closed_retention_days)
         # The UI compares snooze dates with the local date.
         unsnoozed = db.clear_snoozes(conn, repo.slug, date.today().isoformat())
+        at = db.now()
         conn.execute(
-            "INSERT OR REPLACE INTO repos (slug, last_sync_at) VALUES (?, ?)",
-            (repo.slug, db.now()),
+            "INSERT INTO repos VALUES (?, ?, ?) ON CONFLICT (slug) DO UPDATE SET"
+            " last_sync_at = excluded.last_sync_at,"
+            " last_full_sync_at = coalesce(excluded.last_full_sync_at, last_full_sync_at)",
+            (repo.slug, at, None if quick else at),
         )
     report = {
         "slug": repo.slug,
