@@ -14,12 +14,12 @@ from .github import Client
 
 ACTOR = "login __typename avatarUrl"
 ASSIGNEE = "... on Actor { login }"
-# The logins cost 1 point for each 100 parents: about 50 points for the comments of the threads.
+# The reactors of each comment of each thread would cost about 50 points for one PR.
 REACTIONS = (
     "reactionGroups { content viewerHasReacted"
     " reactors(first: 10) { totalCount nodes { ... on Actor { login } } } }"
 )
-REACTION_COUNTS = "reactionGroups { content viewerHasReacted reactors { totalCount } }"
+THREAD_REACTIONS = "reactionGroups { content viewerHasReacted reactors { totalCount } }"
 
 EVENT_TYPES = (
     "[PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT, UNLABELED_EVENT, "
@@ -37,14 +37,14 @@ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
   }} }}
   reviews(last: 100) {{ totalCount nodes {{
     id author {{ {ACTOR} }} authorAssociation state bodyHTML createdAt submittedAt url
-    viewerDidAuthor commit {{ oid }} comments {{ totalCount }} {REACTION_COUNTS}
+    viewerDidAuthor commit {{ oid }} comments {{ totalCount }} {REACTIONS}
   }} }}
   reviewThreads(last: 100) {{ totalCount nodes {{
     id isResolved isOutdated path line originalLine diffSide startLine originalStartLine
     startDiffSide viewerCanReply
     comments(first: 50) {{ totalCount nodes {{
       id author {{ {ACTOR} }} authorAssociation body bodyHTML createdAt url diffHunk state
-      viewerDidAuthor pullRequestReview {{ id }} {REACTION_COUNTS}
+      viewerDidAuthor pullRequestReview {{ id }} {THREAD_REACTIONS}
     }} }}
   }} }}
   timelineItems(last: 100, itemTypes: {EVENT_TYPES}) {{ totalCount nodes {{
@@ -137,8 +137,8 @@ def event(repo: Repo, node: dict) -> dict:
 def reactions(node: dict) -> list[dict]:
     """Return the reactions of a node as `{content, count, mine, who}`, without the empty groups.
 
-    `mine` tells if the user reacted. `who` holds the first logins, and is empty for a review and
-    for a comment of a thread.
+    `mine` tells if the user reacted. `who` holds the first logins, and is empty for a comment
+    of a thread.
     """
     return [
         {
