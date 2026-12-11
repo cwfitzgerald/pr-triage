@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 URL = "https://api.github.com/graphql"
+VIEWER = "query { viewer { login } }"
 RATE_LIMIT_URL = "https://api.github.com/rate_limit"
 
 
@@ -34,6 +35,20 @@ class GraphQLError(RuntimeError):
     def __init__(self, errors: list[dict] | None):
         super().__init__(f"GraphQL errors: {errors}")
         self.messages = [e.get("message", "") for e in errors or []]
+
+
+class IdentityError(Exception):
+    """The token belongs to a user other than the configured user."""
+
+
+def check_viewer(client: "Client", me: str) -> None:
+    """Refuse a write unless the token belongs to the configured user."""
+    login = client.run(VIEWER)["viewer"]["login"]
+    if login.casefold() != me.casefold():
+        raise IdentityError(
+            f"The GitHub token belongs to {login}, but the configured user is {me}."
+            " Use the token of the configured user before writing."
+        )
 
 
 class Client:

@@ -69,18 +69,22 @@ def cmd_fetch(cfg: config.Config, args) -> None:
     if repo.checkout is None:
         raise SystemExit(f"{repo.slug} has no checkout in triage.toml")
     conn = db.connect(cfg.db_path)
-    bases = {}
+    bases, rows = {}, {}
     for n in args.numbers:
         row = db.row(conn, repo.slug, n)
         if row is None:
             raise SystemExit(f"#{n} is not in the database; run `triage sync`")
         bases[n] = row["base_ref"]
+        rows[n] = row
     try:
         checkout.fetch(repo, bases)
     except subprocess.CalledProcessError as e:
         raise SystemExit(f"git fetch failed:\n{e.stderr}") from e
-    for n in args.numbers:
-        print(f"git -C {repo.checkout} diff refs/triage/base-{bases[n]}...refs/triage/pr-{n}")
+    for n, row in rows.items():
+        head, base = row["head_sha"], row.get("base_sha")
+        if not base or None in checkout.resolve(repo.checkout, [head, base]).values():
+            raise SystemExit(f"#{n}: the synced commits are unavailable; sync and fetch again")
+        print(f"git -C {repo.checkout} diff {base}...{head}")
 
 
 def cmd_submit(cfg: config.Config, args) -> None:

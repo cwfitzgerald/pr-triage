@@ -8,6 +8,7 @@ from .config import Repo
 from .github import Client
 
 QUERY_PR = """
+headRefOid baseRefName updatedAt
 body
 reviews(last: 100) { totalCount nodes {
   author { login __typename } authorAssociation state body submittedAt
@@ -154,6 +155,12 @@ def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[in
         if pr is None:
             out.append({"facts": fact_fields, "error": "GitHub has no such PR; it was deleted"})
             continue
+        if (
+            pr["headRefOid"] != row["head_sha"]
+            or pr["baseRefName"] != row["base_ref"]
+            or pr["updatedAt"] != row["updated_at"]
+        ):
+            raise SystemExit(f"#{n} changed since sync; run `triage sync` and read context again")
         out.append(
             {
                 "read_at": read_at,

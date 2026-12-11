@@ -1,9 +1,10 @@
 // The diff tab: filters by file class, the tree of changed files, and the diff of each file.
 
 import { h, avatar, placeBox, age } from './dom.js';
-import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText, plural, suggestion, threadDraft, targetLines, prLines, prPlace, commitLines, commitTarget, rangeHeld } from './model.js';
+import { fileTree, fileItems, expandGap, splitRows, isGap, hunkIndex, commentPlace, commentTarget, lineText, plural, suggestion, threadDraft, draftMatches, targetLines, prLines, prPlace, commitLines, commitTarget, rangeHeld } from './model.js';
 import { threadCard } from './discussion.js';
-import { editor } from './review.js';
+import { replyEditor } from './review.js';
+import { makeAgent } from './agent.js';
 
 const CLASSES = [['source', 'Source'], ['generated', 'Generated'], ['test', 'Test']];
 /** Height of one diff line that does not wrap, and the estimate for one that does. */
@@ -115,9 +116,9 @@ function fileSection(file, env) {
     toggle.setAttribute('aria-expanded', String(on));
   };
 
-  let fileLines;
+  let fileLines = file.lines;
   /** Shows hidden lines of the gap. The first use reads the new file from the server. */
-  async function expand(gap, dir, count, status) {
+  async function expand(gap, dir, count, status = null) {
     fileLines ??= fetch(`api/file/${env.row.repo}/${env.row.number}?commit=${env.head}&path=${encodeURIComponent(file.path)}`)
       .then(async (res) => {
         const data = await res.json();
@@ -130,9 +131,18 @@ function fileSection(file, env) {
       s.rebuild();
     } catch (e) {
       fileLines = undefined;
-      status.textContent = e.message;
+      if (status) status.textContent = e.message;
+      else env.flash(e.message);
     }
   }
+
+  /** Reveal the context around a finding outside the initial hunks. */
+  s.reveal = async (line) => {
+    const gap = s.items.find((g) => isGap(g) && g.a <= line && line < g.b);
+    if (!gap) return;
+    const up = gap.b - line < line - gap.a;
+    await expand(gap, up ? 'up' : 'down', (up ? gap.b - line : line - gap.a) + STEP);
+  };
 
   function gapRow(gap) {
     const n = gap.b - gap.a;
@@ -147,6 +157,7 @@ function fileSection(file, env) {
   }
 
   // The threads of each line, by side and line number.
+  let entries = env.annotations, annotations = new Map();
   const marks = { LEFT: new Map(), RIGHT: new Map() };
   const markOf = (side, n) => marks[side].get(n) ?? [];
 
@@ -167,13 +178,22 @@ function fileSection(file, env) {
     const drafted = at && s.drafted.has(`${at.place.side}${at.place.line}`);
     const add = at && h('button', {
       class: drafted ? 'cadd drafted' : 'cadd', 'aria-label': `Comment on ${at.place.side === 'LEFT' ? 'old' : 'new'} line ${at.place.line}`,
-      title: drafted ? 'You have an unsent comment here. Click to open it.' : 'Add a review comment. Drag, or shift-click another line, for more lines.',
+      title: drafted ? 'You have an unsent comment here. Click to open it.' : 'Reply to the model or GitHub. Drag, or shift-click another line, for more lines.',
     }, '+');
+    const keys = side === 'both' ? rowKeys(item) : [side === 'old' ? 'LEFT' + old : 'RIGHT' + neu];
+    const edits = annotations.size ? [...new Set(keys.flatMap((k) => annotations.get(k) ?? []))] : [];
+    const edit = (entry, left) => h('button', {
+      class: left ? 'batch-pencil' : 'batch-mark', title: entry.title,
+      'aria-label': entry.title, onclick: (e) => entry.open(e.currentTarget),
+    }, left ? '✎' : entry.label);
+    const pencil = edits.length > 0 && edit(edits[0], true);
+    const code = codeCell(text, cls);
+    const tools = env.decorate?.(file, item, side, code, add);
+    const marks = [tools, edits.map((entry) => edit(entry, false)), threads.length > 0 && mark(threads, env.open)];
     return [
-      side !== 'new' && h('span', (side === 'old' && why) || { class: `ln ${cls}` }, old ?? '', side === 'old' && add),
-      side !== 'old' && h('span', why || { class: `ln ${cls}` }, neu ?? '', add),
-      codeCell(text, cls),
-      threads.length > 0 && mark(threads, env.open),
+      side !== 'new' && h('span', (side === 'old' && why) || { class: `ln ${cls}` }, old ?? '', side === 'old' && add, side === 'old' && pencil),
+      side !== 'old' && h('span', why || { class: `ln ${cls}` }, neu ?? '', add, pencil),
+      code, tools ? h('span', { class: 'line-tools' }, marks) : marks,
     ];
   }
 
@@ -221,11 +241,35 @@ function fileSection(file, env) {
     }
   }
 
+  /** Map private notes and comment drafts to the lines visible in this commit. */
+  function placeAnnotations() {
+    annotations = new Map();
+    for (const entry of entries) {
+      const t = entry.target;
+      const local = t.commit !== undefined
+        ? t.commit === (env.commit ?? null) && t.path === file.path && t
+        : s.native(t);
+      if (!local) continue;
+      const keys = local.start_line == null ? [local.side + local.line] : targetLines(s.items, local);
+      for (const k of keys) {
+        if (!annotations.has(k)) annotations.set(k, []);
+        annotations.get(k).push(entry);
+      }
+    }
+  }
+  s.refreshAnnotations = (next) => {
+    entries = next;
+    const before = annotations;
+    placeAnnotations();
+    update(new Set([...before.keys(), ...annotations.keys()]));
+  };
+
   /** Makes the chunks again, after a change of the items or the view options. */
   s.rebuild = () => {
     if (note) return;
     for (const c of inner.children) env.observer.unobserve(c);
     placeThreads();
+    placeAnnotations();
     const widest = s.items.reduce((w, i) => (isGap(i) ? w : Math.max(w, i[1] ?? 0, i[2] ?? 0)), 1);
     inner.style.setProperty('--lnw', `${String(widest).length + 2}ch`);
     const rows = s.rows = env.options.split ? splitRows(s.items) : s.items;
@@ -273,9 +317,10 @@ function treeList(node, onPick) {
  * The nodes of a diff for the response of `/api/diff`, or of `/api/commit` with `view` as `{pr,
  * commit}`: the PR diff lines from `prLines` and the commit. `rv` is the review state: the diff
  * makes new review comments with it, and shows the inline threads of its discussion as buttons on
- * their lines.
+ * their lines. `extras` can add tools to a line and receive the file sections for navigation.
  */
-function renderDiff(data, row, rv, view = null) {
+export function renderDiff(data, row, rv, view = null, extras = {}) {
+  const revision = { head: data.head, merge_base: data.merge_base };
   const options = Object.fromEntries(Object.entries(OPTIONS).map(([k, [key, def]]) => [k, (localStorage.getItem(key) ?? def) === '1']));
   const scroller = h('div', { class: 'dscroll' });
   // One frame places the editor after a scroll, a fill or a change of size.
@@ -399,18 +444,19 @@ function renderDiff(data, row, rv, view = null) {
 
   /** Opens the editor of a new comment on the selected lines, or of the `draft` `{key, target}` on them. */
   function compose(draft = null) {
-    const { key, target } = draft ?? threadDraft(...sel.s.target(sel.a, sel.b));
+    const { key, target } = draft ?? threadDraft(...sel.s.target(sel.a, sel.b), revision);
     const one = target.start_line == null;
     const path = target.path;
-    const info = { target };
+    const info = { target, ...revision };
     // A change of the lines keeps the text.
     if (composing && composing !== key) rv.moveDraft(composing, key, info);
     composing = key;
     const where = one ? `line ${target.side[0]}${target.line}` : `lines ${target.start_side[0]}${target.start_line} to ${target.side[0]}${target.line}`;
     const [lo, hi] = span();
-    const lines = [];
+    const lines = [], text = [];
     for (let i = lo; i <= hi; i++) {
       const at = sel.s.line(i, sel.a.col);
+      if (at) text.push(at.item[0] + lineText(at.item));
       if (at?.place.side === 'RIGHT' && at.pr.place) lines.push(lineText(at.item));
     }
     const suggest = h('button', {
@@ -422,10 +468,12 @@ function renderDiff(data, row, rv, view = null) {
       },
     }, 'Suggest');
     const from = opener;
-    const ed = editor(rv, key, {
-      label: 'Add review comment', placeholder: 'Leave a comment', info: () => info,
+    const label = `${path} · ${where} · ${(data.commit ?? data.head).slice(0, 7)}`;
+    const source = { id: rv.agent?.queued(label) ? label : key, target, label, text: text.join('\n') };
+    const ed = replyEditor(rv, key, source, {
+      label: 'Add to GitHub review', info: () => info,
       close: () => composing === key && close(), back: () => addButton(from)?.focus(),
-      send: (text) => rv.post('thread', { head: data.head, ...target, body: text }),
+      send: (text) => rv.post('thread', { ...revision, ...target, body: text }),
       // The selected lines must be the lines of the target, which a commit can lack.
       extra: [target.side === 'RIGHT' && (one || target.start_side === 'RIGHT') && lines.length === (one ? 1 : target.line - target.start_line + 1) && suggest],
     });
@@ -492,7 +540,7 @@ function renderDiff(data, row, rv, view = null) {
   });
 
   // `head` is the commit of the new side, whose file gives the hidden lines.
-  const env = { options, observer, open, row, head: data.commit ?? data.head, pr: view?.pr, pick: picker, canComment: row.state === 'open', flash: rv.ctx.flash };
+  const env = { options, observer, open, row, decorate: extras.decorate, annotations: extras.annotations?.() ?? [], commit: data.commit, head: data.commit ?? data.head, pr: view?.pr, pick: picker, canComment: row.state === 'open', flash: rv.ctx.flash };
   const sections = data.files.map((f) => fileSection(f, env));
   const byEl = new Map(sections.map((s) => [s.el, s]));
   const [subject, ...body] = view?.commit.message.split('\n') ?? [];
@@ -505,7 +553,7 @@ function renderDiff(data, row, rv, view = null) {
   const showThreads = (d) => {
     const threads = d.items.filter((i) => i.kind === 'thread');
     const byPath = Map.groupBy(threads, (t) => t.path);
-    const drafts = Map.groupBy(rv.drafts('new:').map(([key, x]) => [key, x.target]), ([, t]) => t.path);
+    const drafts = Map.groupBy(rv.drafts('new:').filter(([, x]) => draftMatches(x, revision)).map(([key, x]) => [key, x.target]), ([, t]) => t.path);
     for (const s of sections) {
       // A file of a commit can show the threads and drafts of any path of the PR diff.
       s.setThreads((view ? threads : byPath.get(s.file.path)) ?? []);
@@ -530,6 +578,7 @@ function renderDiff(data, row, rv, view = null) {
   };
   /** Opens the editor of the draft `key` at the lines of its PR diff target `t`. False if the diff does not show them. */
   rv.compose = (key, t) => {
+    if (!draftMatches(rv.draft(key), revision) || !draftMatches(revision, rv.revision)) return false;
     const s = sections.find((x) => x.native(t));
     if (!s || !env.canComment) return false;
     const n = s.native(t);
@@ -609,6 +658,7 @@ function renderDiff(data, row, rv, view = null) {
 
   const bar = h('div', { class: 'dbar' }, chips, total, h('span', { class: 'spacer' }), buttons.split, buttons.wrap,
     h('code', { class: 'muted', title: `Merge base ${data.merge_base}\nHead ${data.head}` }, data.head.slice(0, 7)));
+  extras.ready?.({ sections, scroller, tree, chips, buttons, fill });
   return [bar, tree, scroller, pop, cbox];
 }
 
@@ -619,6 +669,8 @@ function renderDiff(data, row, rv, view = null) {
  */
 export function diffTab(data, row, rv, state) {
   const { commits } = data;
+  rv.revision = { head: data.head, merge_base: data.merge_base };
+  rv.onDrafts?.();
   if (!commits.some((c) => c.sha === state.commit)) state.commit = null;
   state.commitDiffs ??= new Map();
   const pr = prLines(data.files);
@@ -635,7 +687,81 @@ export function diffTab(data, row, rv, state) {
   };
   const prev = h('button', { title: 'Previous commit', 'aria-label': 'Previous commit', onclick: () => step(-1) }, '←');
   const next = h('button', { title: 'Next commit', 'aria-label': 'Next commit', onclick: () => step(1) }, '→');
-  const bar = h('div', { class: 'dbar dcommits' }, prev, picker, next);
+  let pane;
+  const agent = makeAgent(row, data, jump, redraw, rv);
+  rv.agent = agent;
+  const extras = { decorate, annotations: agent.annotations, ready: (view) => { pane = view; } };
+  const bar = h('div', { class: 'dbar dcommits' }, prev, picker, next, agent.bar);
+
+  // Questions use the displayed revision, including deleted lines and expanded context.
+  function decorate(file, item, side, code, add) {
+    const old = side === 'old' || item[0] === '-';
+    const line = item[old ? 1 : 2];
+    const path = old && file.old_path || file.path;
+    const revision = state.commit ? state.commit + (old ? '^' : '') : old ? data.merge_base : data.head;
+    const label = `${path}:${line} · ${old ? 'old' : 'new'} · ${revision.slice(0, 7)}${revision.endsWith('^') ? '^' : ''}`;
+    const ask = h('span', { class: 'line-ask' }, h('button', {
+      title: 'Reply on ' + label,
+      'aria-label': 'Reply on ' + label,
+      onclick: (e) => {
+        if (add) return add.click();
+        const anchor = e.currentTarget;
+        const ed = replyEditor(rv, `code:${label}`, {
+          label, text: lineText(item),
+          target: { path: file.path, side: old ? 'LEFT' : 'RIGHT', line, commit: state.commit ?? null },
+        }, {
+          close: () => box.hidePopover(), back: () => anchor.focus(),
+        });
+        const box = h('div', { class: 'tpop cbox', popover: 'auto' }, h('code', null, label), ed);
+        anchor.closest('#panel').append(box);
+        box.ontoggle = (event) => { if (event.newState === 'closed') box.remove(); };
+        box.showPopover();
+        placeBox(box, anchor, { width: 500, align: 'right' });
+        ed.area.focus();
+      },
+    }, add ? 'Reply…' : 'Ask AI…'));
+    if (old || state.commit) return ask;
+    code.dataset.reviewLine = line;
+    return [ask, agent.markers(path, line)];
+  }
+
+  function redraw(onlyAnnotations = false) {
+    if (!pane) return;
+    const entries = onlyAnnotations && agent.annotations();
+    for (const s of pane.sections) {
+      if (onlyAnnotations) {
+        s.refreshAnnotations(entries);
+        continue;
+      }
+      for (const code of s.el.querySelectorAll('.code[data-review-line]')) {
+        for (const mark of code.parentElement.querySelectorAll('[data-agent-mark]')) mark.remove();
+        code.parentElement.querySelector('.line-ask').after(...agent.markers(s.file.path, Number(code.dataset.reviewLine)));
+      }
+    }
+  }
+
+  async function jump(finding) {
+    if (!finding.path || !finding.line) return null;
+    if (state.commit) await show(null);
+    const view = pane;
+    const s = view?.sections.find((s) => s.file.path === finding.path);
+    if (!s || !s.rows.length) return null;
+    if (s.el.hidden) for (const chip of view.chips) if (chip.getAttribute('aria-pressed') === 'true') chip.click();
+    s.show(true);
+    await s.reveal(finding.line);
+    if (pane !== view || !bar.isConnected) return null;
+    const i = s.rows.findIndex((r) => (isGap(r) ? r.r : r)?.[2] === finding.line);
+    if (i < 0) return null;
+    const chunk = s.chunk(i);
+    if (!chunk.firstChild) view.fill(chunk);
+    const code = chunk.querySelector(`.code[data-review-line="${finding.line}"]`);
+    if (!code) return null;
+    code.scrollIntoView({ block: 'center' });
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (!code.isConnected) return null;
+    code.scrollIntoView({ block: 'center' });
+    return code.parentElement.querySelector('[data-agent-mark], .batch-mark') ?? code;
+  }
   let nodes = [h('p', { class: 'muted pad' }, 'Loading.')];
   let token = null;
 
@@ -647,7 +773,7 @@ export function diffTab(data, row, rv, state) {
   };
   /** The commit diff of `sha`. A failed read is not kept. */
   const read = (sha) => {
-    const key = `${sha} ${data.head}`;
+    const key = `${sha} ${data.head} ${data.merge_base}`;
     if (!state.commitDiffs.has(key)) {
       state.commitDiffs.set(key, fetch(`api/commit/${row.repo}/${row.number}?sha=${sha}`).then(async (res) => {
         const out = await res.json();
@@ -672,7 +798,15 @@ export function diffTab(data, row, rv, state) {
     next.disabled = k === commits.length - 1;
     rv.closeBoxes?.();
     const mine = token = {};
-    if (sha == null) return put(renderDiff(data, row, rv));
+    Object.assign(rv, { compose: null, onThreads: null, closeBoxes: null });
+    pane = null;
+    agent.hide();
+    if (sha == null) {
+      put(renderDiff(data, row, rv, null, extras));
+      const close = rv.closeBoxes;
+      rv.closeBoxes = () => close() || agent.hide();
+      return;
+    }
     for (const n of nodes) {
       n.classList.add('loading');
       n.inert = true;
@@ -689,13 +823,17 @@ export function diffTab(data, row, rv, state) {
     }
     // A tab that a newer read of the panel replaced changes nothing.
     if (token !== mine || !bar.isConnected) return;
-    put(renderDiff(found, row, rv, { pr, commit: commits[k] }));
+    put(renderDiff(found, row, rv, { pr, commit: commits[k] }, extras));
     // A draft that the commit does not show opens in the diff of all commits.
     const compose = rv.compose;
     rv.compose = (key, t) => compose(key, t) || (show(null), rv.compose(key, t));
   }
 
   // The panel puts the bar into the tab before the microtask runs, unless a newer read replaced it.
-  queueMicrotask(() => bar.isConnected && show(state.commit));
-  return [bar, ...nodes];
+  queueMicrotask(() => {
+    if (!bar.isConnected) return;
+    show(state.commit);
+    agent.start(state.showAgent);
+  });
+  return [bar, ...nodes, agent.rail, ...agent.popups];
 }

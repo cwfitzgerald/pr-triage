@@ -186,10 +186,10 @@ def test_find_diff_ids(monkeypatch, tmp_path):
     ids = {"h1": "x", "h2": "", "h3": None}
     monkeypatch.setattr(checkout, "diff_id", lambda path, base, head: ids[head])
     steps = []
-    todo = [("b", "h1"), ("b", "h2"), ("b", "h3")]
+    todo = [("trunk", "b", "h1"), ("trunk", "b", "h2"), ("trunk", "b", "h3")]
     new = sync.find_diff_ids(Repo(slug="o/r", checkout=tmp_path), todo, lambda *a: steps.append(a))
     # The empty id is stored; no id is computed again at the next sync.
-    assert new == [("o/r", "h1", "x"), ("o/r", "h2", "")]
+    assert new == [("o/r", "trunk", "h1", "x"), ("o/r", "trunk", "h2", "")]
     assert steps == [("Diff ids", 0, 3), ("Diff ids", 1, 3), ("Diff ids", 2, 3)]
 
 
@@ -202,10 +202,10 @@ def test_diff_id_todo(conn, monkeypatch, tmp_path):
             "INSERT INTO prs VALUES ('o/r', ?, 'id', 'open', NULL, ?)",
             (i + 1, json.dumps({"head_sha": n["headRefOid"], "last_human_activity_at": None})),
         )
-    conn.execute("INSERT INTO diff_ids VALUES ('o/r', 'h1', 'x')")
+    conn.execute("INSERT INTO diff_ids VALUES ('o/r', 'trunk', 'h1', 'x')")
     conn.execute(
         "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
-        "VALUES ('o/r', 2, '2026-01-01T00:00:00Z', 'old2', '{}')"
+        "VALUES ('o/r', 2, '2026-01-01T00:00:00Z', 'old2', '{\"base_ref\": \"trunk\"}')"
     )
     absent = {"h3", "old2"}
     monkeypatch.setattr(
@@ -213,6 +213,6 @@ def test_diff_id_todo(conn, monkeypatch, tmp_path):
     )
     todo, fetch = sync.diff_id_todo(conn, repo, nodes)
     # PR 1 has its id. The checkout lacks the head of PR 3, and GitHub has only current heads.
-    assert todo == [("b1", "h2"), ("b1", "old2"), ("b1", "h3")]
+    assert todo == [("trunk", "b1", "h2"), ("trunk", "b1", "old2"), ("trunk", "b1", "h3")]
     assert fetch == {3: "trunk"}
     assert sync.diff_id_todo(conn, Repo(slug="o/r"), nodes) == ([], {})

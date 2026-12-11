@@ -11,6 +11,7 @@ from . import db
 from .config import Repo
 from .context import who
 from .github import Client
+from .review import comment_snapshot
 
 ACTOR = "login __typename avatarUrl"
 ASSIGNEE = "... on Actor { login }"
@@ -240,7 +241,15 @@ def build(repo: Repo, pr: dict) -> dict:
                 continue
             commit = (r["commit"] or {}).get("oid")
             total = r["comments"]["totalCount"]
-            pending = {"id": r["id"], "comments": total, "commit": commit}
+            comments = [
+                c for t in threads for c in t["comments"]["nodes"] if review_of(c) == r["id"]
+            ]
+            pending = {
+                "id": r["id"],
+                "comments": total,
+                "commit": commit,
+                "snapshot": comment_snapshot(total, comments),
+            }
         # A COMMENTED review with no body that starts no thread only holds replies, which the
         # threads show.
         elif r["state"] == "COMMENTED" and not r["bodyHTML"].strip() and r["id"] not in starts:

@@ -153,11 +153,17 @@ def complete_pages(client: Client, nodes: list[dict]) -> None:
                 cursor = json.dumps(n[conn]["pageInfo"]["endCursor"])
                 parts.append(
                     f"a{i}_{conn}: node(id: {json.dumps(n['id'])}) {{ ... on PullRequest {{ "
+                    "headRefOid baseRefName updatedAt "
                     f"{conn}(first: 100, after: {cursor}{args[conn]}) {{ {shapes[conn]} }} }} }}"
                 )
             data = client.query("query { " + "\n".join(parts) + " }")
             for i, conn in chunk:
-                page = data[f"a{i}_{conn}"][conn]
+                found = data[f"a{i}_{conn}"]
+                if found is None or any(
+                    found[k] != nodes[i][k] for k in ("headRefOid", "baseRefName", "updatedAt")
+                ):
+                    raise RuntimeError(f"#{nodes[i]['number']} changed during sync; sync again")
+                page = found[conn]
                 nodes[i][conn]["nodes"] += page["nodes"]
                 nodes[i][conn]["pageInfo"] = page["pageInfo"]
 
@@ -223,7 +229,7 @@ def closed(f: dict, n: dict | None) -> tuple[str, str, dict]:
     """
     state = n["state"].lower() if n else "closed"
     closed_at = (n and n["closedAt"]) or db.now()
-    f = f | {"state": state, "closed_at": closed_at}
+    f = f | {"state": state, "closed_at": closed_at, "merge_queue": False}
     # The git steps are for open PRs only.
     f.pop("head_before", None)
     return state, closed_at, f
@@ -323,8 +329,8 @@ def find_conflicts(
 
 def diff_id_todo(
     conn: sqlite3.Connection, repo: Repo, nodes: list[dict]
-) -> tuple[list[tuple[str, str]], dict[int, str]]:
-    """Return the `(base, head)` pairs that need a diff id, and the PRs to fetch for them.
+) -> tuple[list[tuple[str, str, str]], dict[int, str]]:
+    """Return `(base_ref, base, head)` triples that need an id, and the PRs to fetch.
 
     The heads are the head of each open PR and the head of its current assessment. A PR is
     fetched if the checkout lacks its base commit or its head. GitHub has only the current head
@@ -332,12 +338,14 @@ def diff_id_todo(
     """
     if repo.checkout is None:
         return [], {}
-    stored = db.diff_ids(conn, repo.slug)
     assessed = {r["number"]: r["assessment"] for r in db.rows(conn, repo.slug)}
+    ids = {base: db.diff_ids(conn, repo.slug, base) for base in {n["baseRefName"] for n in nodes}}
     todo = []
     for n in nodes:
         a = assessed.get(n["number"])
-        heads = {n["headRefOid"], a and a["head_sha"]} - {None, *stored}
+        stored = ids[n["baseRefName"]]
+        previous = a and a.get("base_ref") == n["baseRefName"] and a["head_sha"]
+        heads = {h for h in (n["headRefOid"], previous) if h and h not in stored}
         if n["baseRef"]:
             todo += [(n, n["baseRef"]["target"]["oid"], head) for head in sorted(heads)]
     oids = sorted({o for _, base, head in todo for o in (base, head)})
@@ -350,18 +358,18 @@ def diff_id_todo(
         for n, base, head in todo
         if base in absent or (head == n["headRefOid"] and head in absent)
     }
-    return [(base, head) for _, base, head in todo], fetch
+    return [(n["baseRefName"], base, head) for n, base, head in todo], fetch
 
 
 def find_diff_ids(
-    repo: Repo, todo: list[tuple[str, str]], step: Progress = no_progress
+    repo: Repo, todo: list[tuple[str, str, str]], step: Progress = no_progress
 ) -> list[tuple]:
-    """Compute the diff id of each `(base, head)` pair. Return the new rows for `diff_ids`."""
+    """Return new `diff_ids` rows for the `(base_ref, base, head)` triples."""
     new = []
-    for i, (base, head) in enumerate(todo):
+    for i, (base_ref, base, head) in enumerate(todo):
         step("Diff ids", i, len(todo))
         if (found := checkout.diff_id(repo.checkout, base, head)) is not None:
-            new.append((repo.slug, head, found))
+            new.append((repo.slug, base_ref, head, found))
     return new
 
 
@@ -399,7 +407,7 @@ def read_permissions(client: Client, repo: Repo) -> dict[str, str] | None:
 
 def changed(f: dict | None, n: dict) -> bool:
     """True if the light node `n` shows a change of the facts `f` that only a full read gives."""
-    if f is None or f["state"] != "open":
+    if f is None or f["state"] != "open" or "wait_starts" not in f:
         return True
     was = (f["updated_at"], f["head_sha"], f["base_ref"], f["review_decision"])
     if was != (n["updatedAt"], n["headRefOid"], n["baseRefName"], n["reviewDecision"]):
@@ -419,20 +427,33 @@ def store(
     ids that wait for `sync_git` are not known (see DESIGN.md).
     """
     known, _ = known_conflicts(conn, repo, built + patched)
-    ids = db.diff_ids(conn, repo.slug)
+    ids = {
+        base: db.diff_ids(conn, repo.slug, base)
+        for base in {n["baseRefName"] for n in built + patched}
+    }
     for n, full in [(n, True) for n in built] + [(n, False) for n in patched]:
         old = stored.get(n["number"])
         if full:
             f = facts.build(repo, n)
         else:
-            f = old | {"mergeable": n["mergeable"].lower(), "ci": facts.head_ci(n)}
+            f = old | {
+                "mergeable": n["mergeable"].lower(),
+                "ci": facts.head_ci(n),
+                "base_sha": n["baseRef"]["target"]["oid"] if n["baseRef"] else None,
+            }
             f.pop("head_before", None)
         found = known.get(n["number"])
         f["conflict_files"] = found or []
         f["conflict_kind"] = checkout.conflict_kind(found, repo.trivial_conflict_paths)
         # Until `sync_git` has the diff id of a new head, the head before it decides the staleness.
         before = old and old.get("head_before", old["head_sha"])
-        if repo.checkout and before and before != f["head_sha"] and f["head_sha"] not in ids:
+        if (
+            repo.checkout
+            and before
+            and before != f["head_sha"]
+            and old.get("base_ref") == f["base_ref"]
+            and f["head_sha"] not in ids[f["base_ref"]]
+        ):
             f["head_before"] = before
         conn.execute(
             "INSERT OR REPLACE INTO prs VALUES (?, ?, ?, ?, ?, ?)",
@@ -543,11 +564,13 @@ def sync_git(
     ids_seconds = time.monotonic() - ids_start
     with conn:
         conn.executemany("INSERT OR REPLACE INTO conflicts VALUES (?, ?, ?, ?, ?)", new_conflicts)
-        conn.executemany("INSERT OR REPLACE INTO diff_ids VALUES (?, ?, ?)", new_ids)
+        conn.executemany("INSERT OR REPLACE INTO diff_ids VALUES (?, ?, ?, ?)", new_ids)
         conn.executemany(
             """UPDATE prs SET facts = json_set(json_remove(facts, '$.head_before'),
             '$.conflict_files', json(?), '$.conflict_kind', ?)
-            WHERE repo = ? AND number = ? AND facts ->> 'head_sha' = ?""",
+            WHERE repo = ? AND number = ? AND state = 'open'
+            AND facts ->> 'head_sha' = ? AND facts ->> 'base_ref' = ?
+            AND facts ->> 'base_sha' IS ?""",
             [
                 (
                     json.dumps(conflicts.get(n["number"]) or []),
@@ -555,6 +578,8 @@ def sync_git(
                     repo.slug,
                     n["number"],
                     n["headRefOid"],
+                    n["baseRefName"],
+                    n["baseRef"]["target"]["oid"] if n["baseRef"] else None,
                 )
                 for n in nodes
             ],

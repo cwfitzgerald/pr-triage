@@ -1,0 +1,321 @@
+import json
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from pr_triage import codex
+
+SESSION = "01234567-89ab-cdef-8123-456789abcdef"
+RESULT = {
+    "summary": "One issue.",
+    "findings": [
+        {
+            "title": "Check the input",
+            "text": "An empty value raises an error.",
+            "path": "src/main.py",
+            "line": 2,
+            "severity": "medium",
+        }
+    ],
+}
+
+
+def event(kind, **fields):
+    return json.dumps({"type": kind, **fields}) + "\n"
+
+
+def answer(result=RESULT):
+    return event("item.completed", item={"type": "agent_message", "text": json.dumps(result)})
+
+
+@pytest.fixture
+def fake_cli(monkeypatch):
+    popen = subprocess.Popen
+    calls = []
+
+    def install(script):
+        def launch(args, **kwargs):
+            calls.append((args, kwargs))
+            return popen([sys.executable, "-c", script], **kwargs)
+
+        monkeypatch.setattr(codex.subprocess, "Popen", launch)
+        return calls
+
+    return install
+
+
+def test_stream_preserves_public_output_and_excludes_reasoning(tmp_path, fake_cli):
+    text = (
+        event("thread.started", thread_id=SESSION)
+        + event("item.completed", item={"type": "reasoning", "text": "PRIVATE"})
+        + event("item.completed", item={"type": "agent_message", "text": "Checking the diff."})
+        + event("item.started", item={"type": "command_execution", "command": "git diff"})
+        + event(
+            "item.completed",
+            item={
+                "type": "command_execution",
+                "command": "git diff",
+                "aggregated_output": "full output",
+                "exit_code": 0,
+            },
+        )
+        + answer()
+        + event("turn.completed").rstrip()
+    )
+    fake_cli(f"import sys; assert sys.stdin.read() == 'full prompt'; print({text!r}, end='')")
+    messages = []
+    assert codex.run(tmp_path, "full prompt", messages.append, threading.Event()) == RESULT | {
+        "session_id": SESSION
+    }
+    assert {"kind": "assistant", "text": json.dumps(RESULT)} in messages
+    assert {"kind": "assistant", "text": "Checking the diff."} in messages
+    assert {
+        "kind": "tool",
+        "title": "Command",
+        "text": "git diff\nfull output\nExit code: 0",
+    } in messages
+    assert "PRIVATE" not in json.dumps(messages)
+
+
+def test_command_disables_external_tools_and_writes(tmp_path):
+    args = codex._command(tmp_path, tmp_path / "schema.json")
+    config = [args[i + 1] for i, arg in enumerate(args) if arg == "-c"]
+    assert args[args.index("--sandbox") + 1] == "read-only"
+    assert {"--ignore-user-config", "--ignore-rules", "--strict-config"} <= set(args)
+    assert "--ephemeral" not in args
+    assert 'approval_policy="never"' in config
+    assert 'web_search="disabled"' in config
+    assert "orchestrator.mcp.enabled=false" in config
+    assert "skills.include_instructions=false" in config
+    assert 'shell_environment_policy.inherit="none"' in config
+    assert "allow_login_shell=false" in config
+    assert f'projects.{json.dumps(str(tmp_path))}.trust_level="untrusted"' in config
+    assert args[-1] == "-"
+
+
+@pytest.mark.parametrize(
+    "output,match",
+    [
+        ("broken\n", "Invalid JSON"),
+        ("[]\n", "Invalid Codex event"),
+        (answer(), "complete review"),
+        (event("turn.completed"), "complete review"),
+        (
+            answer({"summary": "Missing findings"}) + event("turn.completed"),
+            "invalid review result",
+        ),
+        (event("turn.failed", error={"message": "Service failed"}), "Service failed"),
+    ],
+)
+def test_bad_output_fails_closed(tmp_path, fake_cli, output, match):
+    fake_cli(f"print({output!r})")
+    with pytest.raises(codex.CodexError, match=match):
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+
+
+def test_nonzero_exit_preserves_diagnostics(tmp_path, fake_cli):
+    fake_cli("import sys; print('not signed in', file=sys.stderr); sys.exit(3)")
+    with pytest.raises(codex.CodexError, match="code 3: not signed in"):
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "opus"])
+def test_cancel_stops_a_silent_process(tmp_path, fake_cli, model):
+    fake_cli("import time; time.sleep(60)")
+    cancel = threading.Event()
+    timer = threading.Timer(0.2, cancel.set)
+    timer.start()
+    try:
+        with pytest.raises(codex.Cancelled):
+            codex.run(tmp_path, "prompt", lambda _: None, cancel, model)
+    finally:
+        timer.cancel()
+
+
+def test_timeout_stops_a_silent_process(tmp_path, fake_cli, monkeypatch):
+    fake_cli("import time; time.sleep(60)")
+    monkeypatch.setattr(codex, "TIMEOUT", 0.1)
+    with pytest.raises(codex.CodexError, match="timed out"):
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+
+
+def test_large_stderr_does_not_block_stdout(tmp_path, fake_cli):
+    output = event("thread.started", thread_id=SESSION) + answer() + event("turn.completed")
+    fake_cli(f"import sys; sys.stderr.write('x' * 200000); print({output!r})")
+    assert codex.run(tmp_path, "prompt", lambda _: None, threading.Event()) == RESULT | {
+        "session_id": SESSION
+    }
+
+
+def test_output_limit_fails_without_truncating_result(tmp_path, fake_cli, monkeypatch):
+    fake_cli("print('x' * 1000)")
+    monkeypatch.setattr(codex, "MAX_OUTPUT_BYTES", 100)
+    with pytest.raises(codex.CodexError, match="size limit"):
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+
+
+def test_already_cancelled_does_not_start_process(tmp_path, fake_cli):
+    calls = fake_cli("raise AssertionError('Must not run')")
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(codex.Cancelled):
+        codex.run(tmp_path, "prompt", lambda _: None, cancel)
+    assert not calls
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6-sol"])
+def test_explicit_model_and_effort(tmp_path, model):
+    args = codex._command(tmp_path, tmp_path / "schema.json", model, "high")
+    assert args[args.index("--model") + 1] == model
+    assert 'model_reasoning_effort="high"' in args
+
+
+@pytest.mark.parametrize("model", ["opus", "fable"])
+def test_claude_command_sandboxes_git(tmp_path, model):
+    args = codex._command(tmp_path, tmp_path / "schema.json", model, "high")
+    assert args[0] == "claude"
+    assert "--no-session-persistence" not in args
+    assert args[args.index("--model") + 1] == model
+    assert args[args.index("--effort") + 1] == "high"
+    assert args[args.index("--tools") + 1] == "Bash,Read,Grep,Glob"
+    assert args[args.index("--permission-mode") + 1] == "auto"
+    assert {"Bash(git show *)", "Bash(git diff *)", "Bash(git grep *)"} <= set(args)
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings["disableAllHooks"]
+    sandbox = settings["sandbox"]
+    assert sandbox["enabled"] and sandbox["failIfUnavailable"]
+    assert not sandbox["allowUnsandboxedCommands"]
+    assert sandbox["filesystem"]["denyWrite"] == ["/" + str(tmp_path)]
+    assert {
+        "--safe-mode",
+        "--restricted",
+        "--strict-mcp-config",
+    } <= set(args)
+    assert json.loads(args[args.index("--json-schema") + 1]) == codex.SCHEMA
+
+
+@pytest.mark.parametrize("model", ["opus", "fable"])
+def test_claude_result_and_public_stream(tmp_path, fake_cli, model):
+    output = (
+        event("system", subtype="init", session_id=SESSION)
+        + event(
+            "assistant",
+            message={
+                "content": [
+                    {"type": "thinking", "thinking": "PRIVATE"},
+                    {"type": "text", "text": "Checking the supplied diff."},
+                    {
+                        "type": "tool_use",
+                        "name": "Bash",
+                        "id": "cmd",
+                        "input": {"command": "git diff base HEAD"},
+                    },
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "id": "r",
+                        "input": {"file_path": "a.txt"},
+                    },
+                ]
+            },
+        )
+        + event(
+            "user",
+            message={
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "cmd", "content": "diff output"},
+                    {"type": "tool_result", "tool_use_id": "r", "content": "file content"},
+                ]
+            },
+        )
+        + event("result", subtype="success", structured_output=RESULT, session_id=SESSION)
+    )
+    calls = fake_cli(f"print({output!r})")
+    messages = []
+    assert codex.run(
+        tmp_path, "diff", messages.append, threading.Event(), model, "low"
+    ) == RESULT | {"session_id": SESSION}
+    assert calls[0][0][0] == "claude"
+    assert calls[0][1]["cwd"] == tmp_path
+    assert any(m["text"] == 'Read {"file_path": "a.txt"}\nfile content' for m in messages)
+    assert {"kind": "assistant", "text": "Checking the supplied diff."} in messages
+    assert {
+        "kind": "tool",
+        "title": "Command",
+        "text": "git diff base HEAD\ndiff output",
+    } in messages
+    assert "PRIVATE" not in json.dumps(messages)
+
+
+@pytest.mark.parametrize(
+    "output,match",
+    [
+        (event("result", subtype="error_max_turns", is_error=True), "Claude review failed"),
+        (event("result", subtype="success"), "structured review"),
+        (event("result", subtype="success", structured_output={}), "invalid review result"),
+        (event("assistant", message={"content": "bad"}), "Invalid Claude message"),
+        (event("system", subtype="init"), "complete review"),
+    ],
+)
+def test_claude_bad_output_fails_closed(tmp_path, fake_cli, output, match):
+    fake_cli(f"print({output!r})")
+    with pytest.raises(codex.CodexError, match=match):
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), "opus")
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6-sol", "opus", "fable"])
+def test_resume_explicit_session(tmp_path, fake_cli, model):
+    claude = model in codex.CLAUDE_MODELS
+    output = (
+        event("result", subtype="success", session_id=SESSION, structured_output=RESULT)
+        if claude
+        else event("thread.started", thread_id=SESSION) + answer() + event("turn.completed")
+    )
+    calls = fake_cli(f"print({output!r})")
+    result = codex.run(
+        tmp_path, "follow-up", lambda _: None, threading.Event(), model, "medium", SESSION
+    )
+    assert result["session_id"] == SESSION
+    args = calls[0][0]
+    assert args[args.index("--resume" if claude else "resume") + 1] == SESSION
+    assert "--last" not in args
+    with pytest.raises(codex.CodexError, match="did not resume"):
+        codex.run(
+            tmp_path,
+            "follow-up",
+            lambda _: None,
+            threading.Event(),
+            model,
+            "medium",
+            "00000000-0000-0000-0000-000000000000",
+        )
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "opus"])
+def test_draft_schema_for_native_session(tmp_path, fake_cli, model):
+    from pr_triage.agent import DRAFT_SCHEMA
+
+    result = {"drafts": [{"finding": 2, "body": "Please handle empty input."}]}
+    if model == "opus":
+        output = event("result", subtype="success", session_id=SESSION, structured_output=result)
+    else:
+        output = (
+            event("thread.started", thread_id=SESSION) + answer(result) + event("turn.completed")
+        )
+    calls = fake_cli(f"print({output!r})")
+    assert codex.run(
+        tmp_path,
+        "draft",
+        lambda _: None,
+        threading.Event(),
+        model,
+        session_id=SESSION,
+        output_schema=DRAFT_SCHEMA,
+    ) == result | {"session_id": SESSION}
+    args = calls[0][0]
+    if model == "opus":
+        assert json.loads(args[args.index("--json-schema") + 1]) == DRAFT_SCHEMA
+    else:
+        assert args[-3:] == ["resume", SESSION, "-"]

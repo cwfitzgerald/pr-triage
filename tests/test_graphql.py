@@ -59,7 +59,18 @@ def documents(conn) -> dict[str, str]:
         paged[k] = {"pageInfo": more, "nodes": []}
     docs = {
         f"review.{name}": getattr(review, name)
-        for name in ("STATE", "NODE", "START", "THREAD", "REPLY", "DELETE", "SUBMIT")
+        for name in (
+            "STATE",
+            "REVIEW_COMMENTS",
+            "NODE",
+            "START",
+            "THREAD",
+            "INLINE",
+            "INLINE_REPLY",
+            "REPLY",
+            "DELETE",
+            "SUBMIT",
+        )
         + ("CREATE", "DISCARD", "COMMENT", "PR_STATE", "CLOSE", "DRAFT", "READY")
     }
     for field in ("addReaction", "removeReaction"):
@@ -67,6 +78,7 @@ def documents(conn) -> dict[str, str]:
     for name, key in review.UPDATES.values():
         for field in ("body", "title") if name == "updatePullRequest" else ("body",):
             docs[f"review.{name}.{field}"] = review.UPDATE.format(name=name, key=key, field=field)
+    docs["github.VIEWER"] = github.VIEWER
     docs["assign.USER"] = assign.USER
     for field in ("addAssigneesToAssignable", "removeAssigneesFromAssignable"):
         docs[f"assign.{field}"] = assign.MUTATION.format(field=field)

@@ -7,7 +7,7 @@ import {
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
 import { h, postJson } from './dom.js';
-import { openPanel, escapePanel, panelKey, updatePanel } from './panel.js';
+import { openPanel, escapePanel, panelKey, updatePanel, stepPanel } from './panel.js';
 import { openAssign } from './assign.js';
 import { renderSync, wireSync, syncCardOpen } from './sync.js';
 import { renderBulk, bulkBusy } from './bulk.js';
@@ -21,6 +21,7 @@ const tbody = document.querySelector('#table tbody');
 const app = {
   meta: null,
   rows: [],
+  agents: {},
   byKey: new Map(),
   /** Saved views from the server, as `[{name, state}]`. */
   views: [],
@@ -36,6 +37,8 @@ const app = {
   shown: new Set(),
   /** Keys of the rows that the table shows, in order: the shown rows outside collapsed groups. */
   visible: [],
+  /** Keep the position when an action removes the open PR from the table. */
+  panelIndex: 0,
   /** Keys of the selected rows. Each is in `visible`. */
   selected: new Set(),
   /** The key of the last row whose checkbox the user clicked, the start of a shift-click range. */
@@ -62,6 +65,25 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
   openPanel: (row, tab) => openPanel(row, ctx(), tab),
+  agent: (row) => app.agents[rowKey(row)],
+  agentChanged: (row, turn) => {
+    const key = rowKey(row);
+    if (!turn) {
+      if (app.agents[key]) {
+        delete app.agents[key];
+        render();
+      }
+      return;
+    }
+    if (app.agents[key]?.status === turn.status && app.agents[key]?.head === turn.head) return;
+    app.agents[key] = { head: turn.head, status: turn.status };
+    render();
+  },
+  adjacent: (row, delta) => {
+    const i = app.visible.indexOf(rowKey(row));
+    const index = i < 0 ? app.panelIndex + Math.min(delta, 0) : i + delta;
+    return app.byKey.get(app.visible[index]);
+  },
   assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees, replaceRow, flash,
   refresh: refreshRow, refreshing: (row) => app.refreshing.has(rowKey(row)),
   queueCommand: (slug) => app.meta?.repos.find((r) => r.slug === slug)?.queue_command,
@@ -91,8 +113,19 @@ function setRows(rows) {
   app.areaHues = new Map(areas.map((a, i) => [a, Math.round((i * 360) / areas.length + 200) % 360]));
 }
 
-async function loadRows() {
-  setRows((await api('GET', 'api/rows')).rows);
+async function loadRows(onlyNew = false) {
+  const data = await api('GET', onlyNew ? `api/rows?after=${app.assessmentId}` : 'api/rows');
+  const changed = data.agents && JSON.stringify(data.agents) !== JSON.stringify(app.agents);
+  if (changed) app.agents = data.agents;
+  if (!data.rows) {
+    if (changed) render();
+    return;
+  }
+  app.assessmentId = data.assessment_id;
+  setRows(data.rows);
+  render();
+  const open = app.byKey.get(panelKey());
+  if (open) updatePanel(open, ctx());
 }
 
 /**
@@ -124,7 +157,7 @@ async function loadViews() {
   app.views = ((await api('GET', 'api/views')).views ?? []).map((v) => ({ name: v.name, state: makeState(v.state) }));
 }
 
-/** Puts a new version of a row into the table and the side panel. */
+/** Puts a new version of a row into the table and the review dialog. */
 function replaceRow(next) {
   const key = rowKey(next);
   const i = app.rows.indexOf(app.byKey.get(key));
@@ -144,12 +177,25 @@ async function setAssignees(row, changes) {
   let known = row.assignees ?? [];
   show(changes.reduce((list, [login, on]) => (on ? [...list, login] : list.filter((l) => l !== login)), known));
   try {
-    for (const [login, on] of changes) known = (await postJson(`api/assignee/${rowPath(row)}`, { login, assigned: on })).assignees;
+    for (const [login, on] of changes) known = (await changeAssignee(row, login, on)).assignees;
   } catch (e) {
-    console.error(e);
-    flash(`A change of the assignees of #${row.number} failed: ${e.message}`);
+    if (e.row) known = e.row.assignees;
+    flash(`#${row.number}: ${e.message}`);
   }
   show(known);
+}
+
+/** After a lost response, read the assignment from GitHub before reporting failure. */
+async function changeAssignee(row, login, assigned) {
+  try {
+    return await postJson(`api/assignee/${rowPath(row)}`, { login, assigned });
+  } catch (e) {
+    if (e.status && e.status < 500) throw e;
+    const latest = await refreshRow(row);
+    if (!latest) throw new Error('Assignment uncertain. Refresh this PR to check.');
+    if (latest.assignees.some((l) => l.toLowerCase() === login.toLowerCase()) === assigned) return latest;
+    throw Object.assign(e, { row: latest });
+  }
 }
 
 /**
@@ -201,9 +247,11 @@ function saveLayout() {
 
 let flashTimer;
 function flash(msg) {
-  $('status').textContent = msg;
+  const status = $('panel-status') ?? $('status');
+  $('status').textContent = '';
+  status.textContent = msg;
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => { $('status').textContent = ''; }, 8000);
+  flashTimer = setTimeout(() => { status.textContent = ''; }, 8000);
 }
 
 let noticeTimer;
@@ -278,6 +326,8 @@ function render() {
   const controls = (row) => [row, ...row.querySelectorAll('a, button, input')];
   const at = tr && controls(tr).indexOf(document.activeElement);
   renderHead();
+  const previous = app.visible.indexOf(panelKey());
+  if (previous >= 0) app.panelIndex = previous;
   renderBody(rows, c);
   const next = tr && tbody.querySelector(`tr.row[data-key="${CSS.escape(tr.dataset.key)}"]`);
   if (next) controls(next)[at]?.focus({ preventScroll: true });
@@ -299,6 +349,7 @@ function setSelection(selected) {
   all.indeterminate = selected.size > 0 && !all.checked;
   renderBulk(app.visible.filter((k) => selected.has(k)).map((k) => app.byKey.get(k)), {
     ...ctx(),
+    changeAssignee,
     rowOf: (key) => app.byKey.get(key),
     clear: () => setSelection(new Set()),
     // After a bulk action, the rows that it tried leave the selection, and the failed rows that the table shows are selected.
@@ -555,9 +606,6 @@ async function pollTick() {
       if (meta.rows_version !== app.rowsVersion) {
         // After a failed read, the next tick reads the rows again.
         await loadRows().then(() => { app.rowsVersion = meta.rows_version; }, (e) => flash(e.message));
-        render();
-        const open = app.byKey.get(panelKey());
-        if (open) updatePanel(open, ctx());
       }
     }
   } catch (e) {
@@ -745,6 +793,7 @@ async function saveView() {
     flash('That name is used by a built-in view.');
     return;
   }
+  if (app.views.some((v) => v.name === name) && !confirm(`Replace saved view "${name}"?`)) return;
   try {
     await api('PUT', `api/views/${encodeURIComponent(name)}`, { state: app.state });
     await loadViews();
@@ -796,6 +845,7 @@ function wireToolbar() {
   $('columns').addEventListener('toggle', (e) => { if (e.target.open) renderColumnPanel(); });
   $('sync').addEventListener('click', () => startSync(false));
   $('sync-full').addEventListener('click', () => startSync(true));
+  $('reload').addEventListener('click', () => loadRows().catch((e) => flash(e.message)));
   wireSync(() => { pollTick(); pollMeta(); });
   thead.addEventListener('click', onHeaderClick);
   wireColumnDrag();
@@ -811,7 +861,9 @@ function wireToolbar() {
   // The bulk bar centers in it too.
   const scroll = $('scroll');
   new ResizeObserver(() => $('work').style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
-  $('clear-all').addEventListener('click', () => setState({ search: '', filters: {} }));
+  $('clear-all').addEventListener('click', () => setState({
+    search: '', filters: {}, toggles: Object.fromEntries(Object.keys(TOGGLES).map((t) => [t, true])),
+  }));
   tbody.addEventListener('click', onBodyClick);
   // A shift-click on a checkbox selects rows, not text.
   tbody.addEventListener('mousedown', (e) => e.shiftKey && e.target.closest('td.col-select') && e.preventDefault());
@@ -835,26 +887,33 @@ function wireToolbar() {
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest?.('input, textarea, select');
     const text = e.target.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button])');
-    if (e.key === '/' && !text) {
+    if (panelKey() && !typing && !e.metaKey && !e.ctrlKey && !e.altKey &&
+        (e.key === 'j' || e.key === 'k') && !document.querySelector(':popover-open, details.menu[open]')) {
+      e.preventDefault();
+      stepPanel(e.key === 'j' ? 1 : -1);
+    } else if (e.key === '/' && !text && !panelKey()) {
       e.preventDefault();
       $('search').focus();
     } else if (e.key === 'Escape' && !e.defaultPrevented) {
       // A box that closes at Escape cancels the event. The browser closes an open `auto` popover itself.
       const menus = document.querySelectorAll('details.menu[open]');
       if (document.querySelector('[popover=auto]:popover-open')) return;
-      if (menus.length) for (const d of menus) d.open = false;
+      if (panelKey()) {
+        e.preventDefault();
+        escapePanel();
+      } else if (menus.length) for (const d of menus) d.open = false;
       else if (e.target === $('search')) {
         clearTimeout(searchTimer);
         setState({ search: '' });
         e.target.blur();
       } else if (typing && !e.target.matches('input.sel')) e.target.blur();
-      else if (app.selected.size && !e.target.closest?.('#panel')) {
+      else if (app.selected.size) {
         // A running bulk action keeps its rows.
         if (bulkBusy()) return;
         // The focus leaves the bulk bar before the bar hides.
         if ($('bulk').contains(e.target)) thead.querySelector('input.sel').focus();
         setSelection(new Set());
-      } else escapePanel();
+      }
     }
   });
 }
@@ -865,6 +924,8 @@ async function init() {
     const [meta, rows] = await Promise.all([api('GET', 'api/meta'), api('GET', 'api/rows')]);
     app.meta = meta;
     app.rowsVersion = meta.rows_version;
+    app.assessmentId = rows.assessment_id;
+    app.agents = rows.agents ?? {};
     LABELS.waiting.me = meta.me;
     app.builtins = builtinViews(meta.me);
     setRows(rows.rows);
@@ -878,6 +939,10 @@ async function init() {
   renderSync(app.meta);
   // The sync age stays current.
   setInterval(() => renderSync(app.meta), 30000);
+  // A command-line assessment can finish while this tab is open.
+  setInterval(() => {
+    if (!document.hidden && !syncing() && !bulkBusy()) loadRows(true).catch((e) => flash(e.message));
+  }, 15000);
   if (syncing() || app.meta.warm) pollMeta();
 }
 

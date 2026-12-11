@@ -6,7 +6,8 @@ from pr_triage import facts
 
 
 def wait(repo, n):
-    return facts.wait(repo, n, facts.events(repo, n))
+    f = facts.wait(repo, n, facts.events(repo, n))
+    return f["wait_since"], f["wait_rule"], f["mech_waiting"]
 
 
 def test_draft_has_no_wait(repo):
@@ -45,10 +46,41 @@ def test_author_acted_starts_at_first_action(repo):
 def test_approved_waits_on_maintainer(repo):
     n = node([], [review("2026-01-03T00:00:00Z", "bob", state="APPROVED")])
     assert wait(repo, n | {"reviewDecision": "APPROVED"}) == (
-        "2026-01-03T00:00:00Z",
-        "contact",
+        "2026-01-01T00:00:00Z",
+        "opened",
         "maintainer",
     )
+
+
+def test_another_reviewers_approval_does_not_hide_the_author_response(repo):
+    n = node(
+        [commit("2026-01-04T00:00:00Z", "alice")],
+        [
+            review("2026-01-02T00:00:00Z", "bob", state="CHANGES_REQUESTED"),
+            review("2026-01-03T00:00:00Z", "carol", state="APPROVED"),
+        ],
+    )
+    assert wait(repo, n) == ("2026-01-04T00:00:00Z", "author_acted", "maintainer")
+
+
+def test_follow_up_does_not_restart_author_wait(repo):
+    n = node(
+        [comment("2026-01-04T00:00:00Z", "bob", "MEMBER")],
+        [review("2026-01-02T00:00:00Z", "bob", state="CHANGES_REQUESTED")],
+    )
+    assert wait(repo, n) == ("2026-01-02T00:00:00Z", "contact", "author")
+
+
+def test_maintainer_handoff_after_changes(repo):
+    n = node(
+        [
+            commit("2026-01-03T00:00:00Z", "alice"),
+            comment("2026-01-05T00:00:00Z", "bob", "MEMBER", "@carol please review"),
+        ],
+        [review("2026-01-02T00:00:00Z", "bob", state="CHANGES_REQUESTED")],
+    )
+    starts = facts.build(repo, n)["wait_starts"]
+    assert starts["maintainer"] == {"since": "2026-01-03T00:00:00Z", "rule": "author_acted"}
 
 
 def test_last_push_skips_merges(repo):
@@ -100,7 +132,7 @@ def test_force_push_and_ready_are_actions(repo):
     n = node([contact, force_push("2026-01-03T00:00:00Z", "alice")])
     assert wait(repo, n) == ("2026-01-03T00:00:00Z", "author_acted", "maintainer")
     n = node([contact, ready("2026-01-04T00:00:00Z", "bob")])
-    assert wait(repo, n) == ("2026-01-04T00:00:00Z", "author_acted", "maintainer")
+    assert wait(repo, n) == ("2026-01-04T00:00:00Z", "ready", "maintainer")
 
 
 def test_push_by_other_user_is_not_action(repo):
@@ -204,7 +236,7 @@ def test_last_conversation_skips_pushes_bots_and_commands(repo):
     evs = facts.events(repo, n)
     assert facts.last_conversation(repo, evs) == "2026-01-03T00:00:00Z"
     # The queue command is no review contact either, so the push of the author is the last action.
-    assert facts.wait(repo, n, evs)[:2] == ("2026-01-04T00:00:00Z", "author_acted")
+    assert wait(repo, n)[:2] == ("2026-01-04T00:00:00Z", "author_acted")
 
 
 BOXES = """## Checklist

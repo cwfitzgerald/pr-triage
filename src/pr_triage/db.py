@@ -5,7 +5,20 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA = """
+DIFF_IDS = """
+-- The diff id of a PR head: a hash of the lines that the PR adds and removes (see DESIGN.md).
+CREATE TABLE IF NOT EXISTS diff_ids (
+    repo TEXT NOT NULL,
+    base_ref TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    diff_id TEXT NOT NULL,
+    PRIMARY KEY (repo, base_ref, head_sha)
+);
+"""
+
+SCHEMA = (
+    DIFF_IDS
+    + """
 CREATE TABLE IF NOT EXISTS repos (
     slug TEXT PRIMARY KEY,
     last_sync_at TEXT,
@@ -30,6 +43,35 @@ CREATE TABLE IF NOT EXISTS assessments (
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS assessments_pr ON assessments (repo, number, assessed_at);
+CREATE TABLE IF NOT EXISTS agent_turns (
+    id INTEGER PRIMARY KEY,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    head TEXT NOT NULL,
+    merge_base TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    action TEXT NOT NULL,
+    review_id INTEGER,
+    session_id TEXT,
+    model TEXT,
+    effort TEXT,
+    message TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL,
+    events TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    findings TEXT NOT NULL DEFAULT '[]',
+    drafts TEXT NOT NULL DEFAULT '[]',
+    threads TEXT NOT NULL DEFAULT '[]',
+    responses TEXT NOT NULL DEFAULT '[]',
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_pr ON agent_turns (repo, number, id);
+-- Turn IDs remain unique after a review is deleted.
+CREATE TABLE IF NOT EXISTS agent_sequence (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    value INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS user_state (
     repo TEXT NOT NULL,
     number INTEGER NOT NULL,
@@ -61,13 +103,6 @@ CREATE TABLE IF NOT EXISTS conflicts (
     files TEXT NOT NULL,
     PRIMARY KEY (repo, number)
 );
--- The diff id of a PR head: a hash of the lines that the PR adds and removes (see DESIGN.md).
-CREATE TABLE IF NOT EXISTS diff_ids (
-    repo TEXT NOT NULL,
-    head_sha TEXT NOT NULL,
-    diff_id TEXT NOT NULL,
-    PRIMARY KEY (repo, head_sha)
-);
 -- The global column layout of the UI. One row at most.
 CREATE TABLE IF NOT EXISTS layout (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -87,6 +122,7 @@ CREATE TABLE IF NOT EXISTS panel_cache (
     PRIMARY KEY (kind, repo, number)
 );
 """
+)
 
 USER_DEFAULTS = {
     "note": "",
@@ -108,10 +144,37 @@ def connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript(SCHEMA)
+    conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+    conn.execute(
+        "INSERT INTO agent_sequence VALUES (1, (SELECT coalesce(max(id), 0) FROM agent_turns))"
+        " ON CONFLICT(id) DO UPDATE SET value=max(value, excluded.value)"
+    )
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(agent_turns)")}
+    for column in ("model", "effort", "session_id"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE agent_turns ADD COLUMN {column} TEXT")
+    for column in ("drafts", "threads", "responses"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE agent_turns ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'")
+    if "review_id" not in columns:
+        conn.execute("ALTER TABLE agent_turns ADD COLUMN review_id INTEGER")
+        conn.execute("""UPDATE agent_turns AS reply SET review_id = (
+            SELECT max(review.id) FROM agent_turns AS review
+            WHERE review.repo = reply.repo AND review.number = reply.number
+            AND review.id < reply.id AND review.action = 'start'
+        ) WHERE reply.action = 'reply'""")
     # A database of an earlier version has no time of the last full sync.
     if "last_full_sync_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(repos)")}:
         conn.execute("ALTER TABLE repos ADD COLUMN last_full_sync_at TEXT")
+    if "base_ref" not in {r["name"] for r in conn.execute("PRAGMA table_info(diff_ids)")}:
+        # Legacy patch IDs have no base. Sync recomputes them from the checkout.
+        conn.execute("DROP TABLE diff_ids")
+        conn.execute(DIFF_IDS)
+        conn.execute("""UPDATE assessments SET data = json_set(data, '$.base_ref', (
+            SELECT facts ->> 'base_ref' FROM prs
+            WHERE prs.repo = assessments.repo AND prs.number = assessments.number
+        )) WHERE json_type(data, '$.base_ref') IS NULL""")
+    conn.commit()
     return conn
 
 
@@ -147,9 +210,12 @@ def assessment(row: sqlite3.Row) -> dict:
     }
 
 
-def diff_ids(conn: sqlite3.Connection, repo: str) -> dict[str, str]:
+def diff_ids(conn: sqlite3.Connection, repo: str, base_ref: str = "") -> dict[str, str]:
     """Return the stored diff id of each head of a repository."""
-    cur = conn.execute("SELECT head_sha, diff_id FROM diff_ids WHERE repo = ?", (repo,))
+    cur = conn.execute(
+        "SELECT head_sha, diff_id FROM diff_ids WHERE repo = ? AND base_ref = ?",
+        (repo, base_ref),
+    )
     return dict(cur.fetchall())
 
 
@@ -165,6 +231,8 @@ def stale(facts: dict, current: dict | None, ids: dict[str, str]) -> str:
     """
     if current is None:
         return "new"
+    if current.get("base_ref") != facts.get("base_ref"):
+        return "code"
     at = current["assessed_at"]
     # Until a sync has the diff id of a new head, the head before it stands in (see "Diff ids").
     head = facts["head_sha"]
@@ -196,7 +264,7 @@ def worklist(conn: sqlite3.Connection, repo: str, include_fresh: bool = False) -
     for row in rows(conn, repo):
         if row["state"] != "open" or row["merge_queue"]:
             continue
-        if row["stale"] == "fresh" and not include_fresh:
+        if row["stale"] == "fresh" and not include_fresh and not row["user"]["deep_requested"]:
             continue
         a = row["assessment"]
         out.append(
@@ -245,13 +313,16 @@ def rows(
         )
     }
     prs = conn.execute(f"SELECT * FROM prs {where} ORDER BY repo, number", args).fetchall()
-    ids = {slug: diff_ids(conn, slug) for slug in {r["repo"] for r in prs}}
+    ids = {}
     out = []
     for r in prs:
         key = (r["repo"], r["number"])
         facts = json.loads(r["facts"])
         a = current.get(key)
-        stale_value = stale(facts, a, ids[r["repo"]])
+        basis = (r["repo"], facts.get("base_ref", ""))
+        if basis not in ids:
+            ids[basis] = diff_ids(conn, *basis)
+        stale_value = stale(facts, a, ids[basis])
         facts.pop("head_before", None)
         out.append(
             {

@@ -133,7 +133,7 @@ def test_build_orders_items_and_drops_noise(repo):
     assert (approval["state"], approval["role"]) == ("approved", "maintainer")
     assert (starter["state"], starter["comments"]) == ("commented", 1)
     assert (pending["state"], pending["comments"]) == ("pending", 1)
-    assert out["pending"] == {"id": "RP", "comments": 3, "commit": "c" * 40}
+    assert out["pending"] == {"id": "RP", "comments": 3, "commit": "c" * 40, "snapshot": None}
     # Only a text that the user can edit has its markdown.
     assert (out["body"], pending["body"]) == ("body\r\n", "")
     assert "body" not in shown and "body" not in approval
@@ -149,6 +149,9 @@ def test_build_orders_items_and_drops_noise(repo):
     ]
     assert thread_item["hunk"].count("\n") == discussion.HUNK_LINES - 1
     assert out["older"] == {"comments": 3}
+    pr["reviews"]["nodes"][-1]["comments"]["totalCount"] = 1
+    complete = discussion.build(repo, pr)["pending"]
+    assert complete["snapshot"] == discussion.comment_snapshot(1, [thread["comments"]["nodes"][-1]])
 
 
 def test_thread_on_one_line_has_no_start(repo):

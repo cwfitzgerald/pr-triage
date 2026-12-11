@@ -8,7 +8,8 @@ from pr_triage.config import Repo
 from pr_triage.github import GraphQLError
 
 HEAD = "a" * 40
-SHOWN = {"id": "R_p", "comments": 2}
+COMMENTS = [{"id": "C1", "body": "first"}, {"id": "C2", "body": "second"}]
+SHOWN = {"id": "R_p", "comments": 2, "snapshot": review.comment_snapshot(2, COMMENTS)}
 
 
 class FakeClient:
@@ -51,7 +52,11 @@ class FakeClient:
                     {
                         "id": p["id"],
                         "commit": {"oid": p["commit"]},
-                        "comments": {"totalCount": p["comments"]},
+                        "comments": {
+                            "totalCount": p["comments"],
+                            "nodes": p.get("nodes", COMMENTS),
+                            "pageInfo": p.get("pageInfo", {"hasNextPage": False}),
+                        },
                     }
                 ]
                 if p
@@ -83,7 +88,7 @@ class FakeClient:
             request = httpx.Request("POST", "https://api.github.com/graphql")
             response = httpx.Response(self.status, request=request)
             raise httpx.HTTPStatusError("error", request=request, response=response)
-        if name == "addPullRequestReview" and "event" not in v:
+        if name == "addPullRequestReview" and "event" not in v and "threads" not in v:
             self.pending = {"id": "R_new", "comments": 0, "commit": v["head"]}
             return {name: {"pullRequestReview": {"id": "R_new"}}}
         if name == "closePullRequest":
@@ -452,3 +457,98 @@ def test_comment_and_reaction():
         with pytest.raises(review.ReviewError, match="not in this PR"):
             review.react(c, "PR_1", subject, "HEART", True)
     assert len(c.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "comments",
+    [
+        [COMMENTS[0] | {"body": "edited"}, COMMENTS[1]],
+        [COMMENTS[0] | {"id": "replacement"}, COMMENTS[1]],
+        [COMMENTS[0]],
+    ],
+)
+def test_changed_or_missing_comments_block_submit_and_discard(comments):
+    c = FakeClient(pending=pending() | {"nodes": comments})
+    with pytest.raises(review.ReviewError, match="Reload"):
+        review.submit(c, "PR_1", "COMMENT", None, HEAD, SHOWN)
+    with pytest.raises(review.ReviewError, match="Reload"):
+        review.discard(c, "PR_1", SHOWN)
+    assert c.calls == []
+
+
+def test_comment_snapshot_is_independent_of_comment_order():
+    assert review.comment_snapshot(2, COMMENTS) == review.comment_snapshot(2, COMMENTS[::-1])
+
+
+def test_pending_comments_are_read_on_every_page():
+    class Paged(FakeClient):
+        def run(self, query, **variables):
+            if query == review.REVIEW_COMMENTS:
+                assert variables == {"review": "R_p", "after": "cursor"}
+                return {
+                    "node": {
+                        "comments": {
+                            "nodes": [COMMENTS[1]],
+                            "pageInfo": {"hasNextPage": False},
+                        }
+                    }
+                }
+            return super().run(query, **variables)
+
+    c = Paged(
+        pending=pending()
+        | {
+            "nodes": [COMMENTS[0]],
+            "pageInfo": {"hasNextPage": True, "endCursor": "cursor"},
+        }
+    )
+    review.submit(c, "PR_1", "COMMENT", None, HEAD, SHOWN)
+    assert c.calls[0][0] == "submitPullRequestReview"
+
+
+@pytest.mark.parametrize("existing", [None, pending()])
+def test_inline_publishes_only_the_selected_comment(existing):
+    c = FakeClient(pending=existing)
+    review.inline(c, "PR_1", HEAD, TARGET, "publish this")
+    assert c.pending == existing
+    assert c.calls == [
+        (
+            "addPullRequestReview",
+            {
+                "pr": "PR_1",
+                "head": HEAD,
+                "threads": [
+                    {
+                        "path": "a.rs",
+                        "line": 9,
+                        "side": "RIGHT",
+                        "startLine": 7,
+                        "startSide": "LEFT",
+                        "body": "publish this",
+                    }
+                ],
+            },
+        )
+    ]
+    assert "event: COMMENT" in review.INLINE
+    assert "pullRequestReviewId" not in review.INLINE
+
+
+def test_inline_rejects_stale_head_before_write():
+    c = FakeClient(head="b" * 40)
+    with pytest.raises(review.ReviewError, match="Sync"):
+        review.inline(c, "PR_1", HEAD, TARGET, "hi")
+    assert not c.calls
+
+
+def test_inline_reply_checks_pr_and_does_not_use_pending_review():
+    c = FakeClient(
+        pending=pending(),
+        nodes={"T": {"__typename": "PullRequestReviewThread", "pullRequest": {"id": "PR_1"}}},
+    )
+    review.inline_reply(c, "PR_1", "T", "reply")
+    assert c.calls == [("addPullRequestReviewThreadReply", {"thread": "T", "body": "reply"})]
+    assert "pullRequestReviewId" not in review.INLINE_REPLY
+    with pytest.raises(review.ReviewError, match="not in this PR"):
+        review.inline_reply(c, "PR_2", "T", "reply")
+    assert len(c.calls) == 1

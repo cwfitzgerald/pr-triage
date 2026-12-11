@@ -5,11 +5,10 @@ import { assignOptions, rowKey } from './model.js';
 
 const WIDTH = 280;
 const pop = h('div', { class: 'apop', popover: 'manual' });
-document.body.append(pop);
 /** The open picker as `{key, apply, anchor}`, or null. */
 let open = null;
 
-function close() {
+export function closeAssign() {
   open = null;
   if (pop.matches(':popover-open')) pop.hidePopover();
 }
@@ -20,10 +19,10 @@ document.addEventListener('keydown', (e) => {
   if (!open || e.key !== 'Escape') return;
   e.preventDefault();
   const { anchor } = open;
-  close();
+  closeAssign();
   anchor.focus();
 });
-document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) && !e.target.closest('.assign-btn, [data-assign]') && close());
+document.addEventListener('pointerdown', (e) => open && !pop.contains(e.target) && !e.target.closest('.assign-btn, [data-assign]') && closeAssign());
 
 /**
  * Opens the picker for the row, below the anchor or above it, with the `title`. A click on a person
@@ -36,6 +35,7 @@ export function openAssign(anchor, row, ctx, title = `Assignees of #${row.number
   const pinned = [...(row.assignees ?? [])];
   const want = new Set(pinned);
   const list = h('div', { class: 'apop-list' });
+  const save = h('button', { class: 'primary', onclick: apply }, 'Apply');
   const search = h('input', {
     type: 'search', placeholder: 'Find a person or type a login', 'aria-label': 'Find a person',
     oninput: draw,
@@ -56,6 +56,7 @@ export function openAssign(anchor, row, ctx, title = `Assignees of #${row.number
   }
 
   function draw() {
+    save.disabled = !changes().length;
     const options = assignOptions(pinned, ctx.permissions?.[row.repo] ?? {}, search.value, ctx.me);
     list.replaceChildren(...options.map((o) => h('button', { class: 'aopt', 'aria-pressed': String(want.has(o.login)), onclick: () => toggle(o.login) },
       h('span', { class: 'acheck' }, want.has(o.login) && '✓'),
@@ -67,12 +68,16 @@ export function openAssign(anchor, row, ctx, title = `Assignees of #${row.number
   }
 
   function apply() {
-    close();
+    closeAssign();
+    anchor.focus();
     if (changes().length) ctx.setAssignees(row, changes());
   }
 
   draw();
-  pop.replaceChildren(h('div', { class: 'apop-title' }, title), search, list);
+  (anchor.closest('dialog') ?? document.body).append(pop);
+  pop.replaceChildren(h('div', { class: 'apop-title' }, title), search, list,
+    h('div', { class: 'editor-bar' }, h('span', { class: 'spacer' }),
+      h('button', { onclick: () => { closeAssign(); anchor.focus(); } }, 'Cancel'), save));
   if (!pop.matches(':popover-open')) pop.showPopover();
   open = { key: rowKey(row), apply, anchor };
   placeBox(pop, anchor, { width: WIDTH, need: 260 });

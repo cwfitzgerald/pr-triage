@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import json
 import sqlite3
+import subprocess
 import threading
 import traceback
 
@@ -28,7 +29,14 @@ def stamp(kind: str, repo: Repo, row: dict) -> str:
     if kind == "diff":
         paths = json.dumps([repo.generated_paths, repo.test_paths]).encode()
         paths = hashlib.sha1(paths).hexdigest()[:8]
-        return f"{VERSION} {row['head_sha']} {row['base_ref']} {paths}"
+        base = row["base_ref"]
+        if repo.checkout and row.get("base_sha"):
+            try:
+                base = diff.merge_base(repo.checkout, row["base_sha"], row["head_sha"])
+            except subprocess.CalledProcessError:
+                # A cache miss lets pr_range fetch missing commits.
+                base = row["base_sha"]
+        return f"{VERSION} {row['head_sha']} {base} {paths}"
     return f"{VERSION} {row['updated_at']}"
 
 
@@ -51,7 +59,9 @@ def response(
         if found:
             return found[0]
     if kind == "diff":
-        out = diff.pr_diff(repo, row["number"], row["base_ref"], row["head_sha"])
+        out = diff.pr_diff(
+            repo, row["number"], row["base_ref"], row["head_sha"], row.get("base_sha")
+        )
     else:
         out = discussion.read(client, conn, repo, row["number"])
     if out is None:

@@ -32,17 +32,18 @@ example `gh run view --log-failed` for the cause of a red check, or `gh issue vi
 The context can cut a long comment and a long list of failed checks; it says where. Do not treat a
 cut text as complete.
 
-For code, `triage fetch` put the PR heads in the checkout as `refs/triage/pr-N`, and the base
-branches as `refs/triage/base-<branch>`. Your brief gives the path of the checkout. The base branch
-of a PR is `base_ref` in the context.
+For code, `triage fetch` verifies that the checkout has the synced commits and prints a diff
+command with their full SHAs. Use `head_sha` and `base_sha` from the context for all reads. If
+context reports a change since sync, sync, fetch and read context again before you assess it.
+Your brief gives the path of the checkout.
 
-- Diff: `git -C <checkout> diff refs/triage/base-<branch>...refs/triage/pr-N` (three dots)
-- File at the head: `git -C <checkout> show refs/triage/pr-N:<path>`
-- Search the head: `git -C <checkout> grep <pattern> refs/triage/pr-N -- <path>`
+- Diff: `git -C <checkout> diff <base_sha>...<head_sha>` (three dots)
+- File at the head: `git -C <checkout> show <head_sha>:<path>`
+- Search the head: `git -C <checkout> grep <pattern> <head_sha> -- <path>`
 
-The working tree of the checkout is the private work of the maintainer and can differ from the
-project. Read project files (the PR template, contribution rules) from `refs/triage/base-<branch>`,
-not from the working tree.
+Read project files (the PR template and contribution rules) from `base_sha`. The working tree
+is the private work of the maintainer and can differ from these commits. Refs can move during
+another fetch, so do not use them for assessment reads.
 
 ## Depth
 
@@ -169,7 +170,7 @@ Other PRs that the maintainer must know about when he handles this one: `duplica
 ## Output
 
 Write one JSON file that holds an array with one object for each PR. `uv run triage schema` prints
-the schema. `head_sha` is the `head_sha` in the facts of the context that you read, also when the current assessment has none. `read_at` is the `read_at` of that context; a review or comment on the PR after it makes the assessment stale. `model` is `opus`, `sonnet` or `haiku`; use `other` for a different model.
+the schema. `base_ref` and `head_sha` are the values in the facts of the context that you read, also when the current assessment has none. `read_at` is the `read_at` of that context; a review or comment on the PR after it makes the assessment stale. `model` is `opus`, `sonnet` or `haiku`; use `other` for a different model.
 
 Store it with `uv run triage submit FILE`. If submit rejects the file, correct it and submit again.
 

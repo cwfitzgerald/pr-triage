@@ -531,6 +531,7 @@ span.md p { display: inline; }
 .bulk-stop { min-width: 6.5em; }
 .bulk-row > .idle { visibility: hidden; }
 .bulk-failed { max-height: 8em; overflow: auto; }
+.bulk-targets { max-height: 10em; overflow: auto; padding-left: 20px; overflow-wrap: anywhere; }
 .bulk-failed ul { margin: 2px 0 0; padding-left: 18px; }
 .bulk-failed li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :is(.bulk-failed, button)[hidden] { display: none; }
@@ -558,8 +559,7 @@ span.md p { display: inline; }
 :is(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /*
- * Side panel: the discussion and the diff of one PR. It takes its width from the table, so the
- * table still scrolls to its last column.
+ * PR review dialog. The table keeps its full width and scroll position behind it.
  */
 
 #work { position: relative; flex: 1; display: flex; min-height: 0; }
@@ -581,20 +581,23 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .title-btns > a { display: flex; }
 
 #panel {
-  position: relative;
-  flex: none;
-  width: 58vw;
-  min-width: 360px;
-  max-width: calc(100vw - 200px);
-  display: flex;
-  flex-direction: column;
-  border-left: 1px solid var(--border);
+  --inset: min(16px, 2vw, 2vh);
+  width: calc(100% - 2 * var(--inset));
+  height: calc(100% - 2 * var(--inset));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow);
   background: var(--bg);
+  color: var(--fg);
   container-type: inline-size;
 }
-#panel[hidden] { display: none; }
-.grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; }
-.grip:hover, .grip:active { background: var(--accent); opacity: 0.5; }
+#panel[open] { display: flex; flex-direction: column; }
+#panel::backdrop { backdrop-filter: blur(3px); background: rgb(0 0 0 / 0.15); }
+#panel.maximized { --inset: 0px; border: none; border-radius: 0; }
+#panel-status:not(:empty) { margin: 4px 0; color: var(--red); overflow-wrap: anywhere; }
 .panel-head { flex: none; padding: 8px 12px 0; background: var(--bar); border-bottom: 1px solid var(--border); }
 /* Each line of the header stays one line: the title and the assignees shrink. */
 .panel-top { display: flex; align-items: center; gap: 8px; }
@@ -634,6 +637,13 @@ button.primary.danger { background: var(--red); border-color: var(--red); color:
  */
 
 .tab-diff { position: relative; display: grid; grid-template: auto auto minmax(0, 1fr) / minmax(0, 280px) minmax(0, 1fr); }
+@container (min-width: 1101px) {
+  .tab-diff:has(> .agent-rail:not([hidden])) {
+    grid-template-columns: minmax(0, 250px) minmax(0, 1fr) auto;
+  }
+  .tab-diff > .agent-rail { grid-column: 3; grid-row: 2 / -1; }
+  .tab-diff:has(> .agent-rail:not([hidden])) > .dbar:not(.dcommits) { grid-column: 1 / 3; }
+}
 .tab-diff[hidden], .tab-discussion[hidden] { display: none; }
 .tab-diff > :is(.dbar, p) { grid-column: 1 / -1; }
 /* The diff of the commit before, while the new one loads. */
@@ -812,6 +822,10 @@ details[open] > summary.dc-head::before { content: "▾"; }
 .dc-hunk span { display: block; padding: 0 10px; }
 .dc-hunk .add { background: light-dark(#e6ffec, #12261e); }
 .dc-hunk .del { background: light-dark(#ffebe9, #2d1418); }
+.editor-route { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.dc-answer { padding: 6px 10px; border-top: 1px solid var(--grid); }
+.dc-answer pre { max-height: 10em; overflow: auto; white-space: pre-wrap; }
+.dc-reply > .dc-answer { padding: 6px 0 0; }
 .dc-reply { margin: 0; padding: 6px 12px 8px; }
 .dc-reply + .dc-reply { border-top: 1px solid var(--grid); }
 .dc-reply > .dc-head { flex-wrap: wrap; padding: 0 0 2px; background: none; }
@@ -842,7 +856,6 @@ fieldset:is(.editor, .box) { min-width: 0; margin: 0; padding: 0; border: none; 
 .editor-error { margin: 4px 0 0; }
 .editor-error:empty { display: none; }
 .editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
-.dc-answer { border-top: 1px solid var(--grid); }
 .reply-btn { width: 100%; text-align: left; color: var(--muted); }
 .chip.pending { --c: var(--orange); }
 /* A draft is text of the user that only this browser has. */
@@ -874,6 +887,7 @@ tr.row:hover .assign-btn > .muted, .assign-btn:focus-visible > .muted { opacity:
 .apop p { margin: 6px 2px 0; }
 .apop p:empty { display: none; }
 .apop-list { margin-top: 6px; }
+.apop .editor-bar { position: sticky; bottom: 0; background: var(--bg); padding-top: 6px; }
 .aopt { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 4px; border: none; background: none; text-align: left; }
 /* Enter acts on the first row when the search field has text. */
 .aopt:hover, .apop input:focus:not(:placeholder-shown) + .apop-list > .aopt:first-child { background: var(--hover); }

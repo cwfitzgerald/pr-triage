@@ -5,7 +5,7 @@ import pytest
 
 from pr_triage import context, sync
 from pr_triage.config import Repo
-from pr_triage.github import Client
+from pr_triage.github import Client, IdentityError, check_viewer
 
 RATE = {"rateLimit": {"cost": 1, "remaining": 99}}
 
@@ -126,3 +126,10 @@ def test_read_first_pr_counts():
     sync.read_first_pr_counts(client_with({"data": data}), nodes)
     assert nodes[0]["author"]["pullRequests"] == {"totalCount": 1}
     assert "pullRequests" not in nodes[1]["author"]
+
+
+def test_viewer_check_matches_login_without_case():
+    c = client_with({"data": {"viewer": {"login": "Me"}}})
+    check_viewer(c, "me")
+    with pytest.raises(IdentityError, match="token belongs to Me"):
+        check_viewer(c, "other")

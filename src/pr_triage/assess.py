@@ -38,6 +38,7 @@ SCHEMA = {
         "repo",
         "number",
         "head_sha",
+        "base_ref",
         "depth",
         "classification",
         "waiting_on",
@@ -48,6 +49,7 @@ SCHEMA = {
         "repo": {"type": "string", "pattern": "^[^/]+/[^/]+$"},
         "number": {"type": "integer", "minimum": 1},
         "head_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "base_ref": {"type": "string", "minLength": 1},
         "read_at": {"type": "string", "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$"},
         "depth": {"enum": ["reviewed", "deep", "light", "status"]},
         "classification": {"enum": CLASSIFICATIONS},
@@ -98,6 +100,7 @@ SCHEMA = {
 # Imported assessments did not read a known head, and an old entry can lack a summary or an action.
 IMPORT_SCHEMA = copy.deepcopy(SCHEMA)
 IMPORT_SCHEMA["properties"]["head_sha"] = {"type": "null"}
+IMPORT_SCHEMA["required"].remove("base_ref")
 for key in ("summary", "next_action"):
     IMPORT_SCHEMA["properties"][key] = {"type": "string"}
 
@@ -152,11 +155,6 @@ def store(conn: sqlite3.Connection, item: dict, assessed_at: str) -> None:
         VALUES (?, ?, ?, ?, ?)""",
         (item["repo"], item["number"], assessed_at, item["head_sha"], json.dumps(data)),
     )
-    if item["depth"] in ("reviewed", "deep"):
-        conn.execute(
-            "UPDATE user_state SET deep_requested = 0 WHERE repo = ? AND number = ?",
-            (item["repo"], item["number"]),
-        )
 
 
 def submit(conn: sqlite3.Connection, items: list[dict]) -> list[str]:
@@ -167,14 +165,22 @@ def submit(conn: sqlite3.Connection, items: list[dict]) -> list[str]:
     warnings = []
     at = db.now()
     for item in items:
-        head = db.row(conn, item["repo"], item["number"])["head_sha"]
-        if not db.same_code(db.diff_ids(conn, item["repo"]), item["head_sha"], head):
-            warnings.append(
-                f"#{item['number']}: head_sha {item['head_sha'][:10]} is not the stored head "
-                f"{head[:10]}, and no stored diff id shows the same change; the assessment is "
-                "stale at once"
-            )
+        row = db.row(conn, item["repo"], item["number"])
+        ids = db.diff_ids(conn, item["repo"], row.get("base_ref", ""))
         # Activity after the read must make the assessment stale, so the read time counts.
-        store(conn, item, min(item.get("read_at", at), at))
+        read_at = min(item.get("read_at", at), at)
+        stale = db.stale(row, item | {"assessed_at": read_at}, ids)
+        if stale == "code":
+            warnings.append(f"#{item['number']}: the head or base changed; the assessment is stale")
+        store(conn, item, read_at)
+        if (
+            stale == "fresh"
+            and item["depth"] in ("reviewed", "deep")
+            and (not row["assessment"] or read_at >= row["assessment"]["assessed_at"])
+        ):
+            conn.execute(
+                "UPDATE user_state SET deep_requested = 0 WHERE repo = ? AND number = ?",
+                (item["repo"], item["number"]),
+            )
     conn.commit()
     return warnings

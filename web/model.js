@@ -30,12 +30,13 @@ export const LABELS = {
   agent: { none: 'none', assisted: 'assisted', authored: 'authored', unknown: 'not stated' },
   state: { open: 'open', draft: 'draft', merged: 'merged', closed: 'closed' },
   pin: { pinned: 'pinned' },
+  queue: { ready: 'Ready', queued: 'Queued' },
   authorType: {
     bot: 'bot', first_timer: 'first on GitHub', first_pr: 'first PR here', contributor: 'contributor',
     triage: 'triage', write: 'write',
   },
   assigned: { nobody: 'nobody', no_write: 'no write access', write: 'write', assigned: 'assigned' },
-  waitRule: { opened: 'opened', ready: 'marked ready', author_acted: 'author acted', contact: 'last contact' },
+  waitRule: { opened: 'opened', ready: 'marked ready', author_acted: 'author acted', contact: 'reviewer contacted author' },
 };
 
 /**
@@ -65,9 +66,13 @@ export function effClass(row) {
   return row.user?.override_classification ?? row.assessment?.classification ?? null;
 }
 
-/** The user override if set, else the assessment. */
-export function effWaiting(row) {
-  return row.user?.override_waiting_on ?? row.assessment?.waiting_on ?? null;
+/** A manual override takes priority over a direct review request and the assessment. */
+export function effWaiting(row, ctx) {
+  if (row.user?.override_waiting_on) return row.user.override_waiting_on;
+  if (rowState(row) === 'open' && row.review_requests?.includes(ctx.me)) {
+    return { kind: 'maintainer', who: [ctx.me], why: 'GitHub review requested.' };
+  }
+  return row.assessment?.waiting_on ?? null;
 }
 
 /** True if the user override is set and the assessment does not agree with it. */
@@ -102,20 +107,29 @@ export function waitingOverridden(row) {
 
 /**
  * The waiting-on bucket: `me` if the effective waiting-on is a maintainer and names the user, else its kind.
- * With no assessment and no override, it comes from `mech_waiting`, and is `me` if the user is assigned or requested.
+ * With no other signal, assignment counts when the event history points to a maintainer.
  */
 export function waitingKey(row, ctx) {
-  const w = effWaiting(row);
+  const w = effWaiting(row, ctx);
   if (w) return w.kind === 'maintainer' && (w.who ?? []).includes(ctx.me) ? 'me' : w.kind;
-  const mine = (row.assignees ?? []).includes(ctx.me) || (row.review_requests ?? []).includes(ctx.me);
+  const mine = row.assignees?.includes(ctx.me);
   if (row.mech_waiting === 'maintainer' && mine) return 'me';
   return row.mech_waiting ?? 'none';
 }
 
-/** Whole days since `wait_since`, or null for a PR that has no wait or is not open. */
+/** Select the start of the wait for the party shown in the table. */
+export function waitStart(row, ctx) {
+  if (rowState(row) !== 'open') return null;
+  const party = effWaiting(row, ctx)?.kind ?? row.mech_waiting;
+  if (row.wait_starts) return row.wait_starts[party] ?? null;
+  // Rows from before the first sync only have a date for the inferred party.
+  return party === row.mech_waiting && row.wait_since ? { since: row.wait_since, rule: row.wait_rule } : null;
+}
+
 export function waitDays(row, ctx) {
-  if (!row.wait_since || row.state !== 'open') return null;
-  return Math.max(0, Math.floor((ctx.now - Date.parse(row.wait_since)) / DAY_MS));
+  const start = waitStart(row, ctx);
+  if (!start) return null;
+  return Math.max(0, Math.floor((ctx.now - Date.parse(start.since)) / DAY_MS));
 }
 
 function waitBucket(days) {
@@ -264,6 +278,13 @@ export function isSnoozed(row, today) {
   return u.snoozed_until ? u.snoozed_until.slice(0, 10) >= today : !!u.snooze_until_change;
 }
 
+/** The last hidden day. Snoozes include the selected date in local time. */
+export function snoozeThrough(now, days) {
+  const d = new Date(now);
+  d.setDate(d.getDate() + (days === 'monday' ? (7 - d.getDay()) % 7 : days - 1));
+  return localDate(d);
+}
+
 /** The local date of `now` as `YYYY-MM-DD`. */
 export function localDate(now) {
   const d = new Date(now);
@@ -334,7 +355,7 @@ export const COLUMNS = [
   { id: 'tloc', label: 'Test LOC', help: 'Lines added and deleted in test files.', sort: (r) => locLines(r, 'test'), width: 92 },
   { id: 'gloc', label: 'Gen LOC', help: 'Lines added and deleted in generated files, such as snapshots.', sort: (r) => locLines(r, 'generated'), width: 92 },
   { id: 'waiting', label: 'Waiting on', help: 'Who must act next.', people: true, compactBelow: 90, key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true, width: 120 },
-  { id: 'wait', label: 'Wait', help: 'Days the PR has waited on the party that must act.', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1, width: 62 },
+  { id: 'wait', label: 'Wait', help: 'Estimated days the current party has owed an action. Hover to see the event.', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1, width: 62 },
   { id: 'assignees', label: 'Assignees', help: 'The people assigned on GitHub.', people: true, compactBelow: 90, key: (r) => r.assignees ?? [], width: 110 },
   { id: 'assigned', label: 'Assigned', help: 'If an assignee has write access.', key: assignedKey, vocab: 'assigned', order: enumOrder('assigned'), width: 116 },
   { id: 'class', label: 'Work left', help: 'The work left before the PR can land, by the assessment or your override.', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), compactBelow: 108, llm: true, width: 120 },
@@ -346,6 +367,7 @@ export const COLUMNS = [
   { id: 'ci', label: 'CI', help: 'The state of the CI checks on the head commit.', compactBelow: 80, key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci'), width: 44 },
   { id: 'mergeable', label: 'Merge', help: 'If the PR merges into its base with no conflict.', compactBelow: 90, key: mergeKey, vocab: 'merge', order: enumOrder('merge'), width: 58 },
   { id: 'approvals', label: 'Approvals', help: 'Approvals (dim if they do not count), then requests for changes (red ring).', people: true, compactBelow: 90, key: (r) => r.review_decision ?? '', vocab: 'decision', sort: (r) => (r.approvals ?? []).filter((a) => a.counts).length, firstDir: -1, width: 96 },
+  { id: 'queue', label: 'Queue', help: 'Ready when GitHub reports approval, green CI and no conflicts, and you approved the current commit.', key: queueKey, vocab: 'queue', order: enumOrder('queue'), width: 85 },
   { id: 'agent', label: 'Agent', help: 'What the PR says about the use of an AI agent.', key: (r) => r.agent_disclosure ?? '', vocab: 'agent', order: enumOrder('agent'), width: 88 },
   { id: 'stale', label: 'Stale', help: 'What changed on the PR after its assessment.', compactBelow: 110, key: (r) => r.stale ?? '', vocab: 'stale', order: enumOrder('stale'), width: 112 },
   { id: 'opened', label: 'Opened', sort: (r) => r.created_at, width: 70 },
@@ -510,6 +532,7 @@ export function builtinViews(me) {
       toggles: { drafts: false, mine: false },
       sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }],
     }],
+    ['Ready to queue', { filters: { queue: ['ready'] }, cols: [...DEFAULT_COLS, 'approvals'] }],
     ['Serious fixes', { filters: { impact: ['critical'] }, sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }] }],
     ['Long waits', { filters: { waiting: ['me', 'maintainer'], wait: ['14-29', '30+'] } }],
     ['Waiting on author', { filters: { waiting: ['author'] } }],
@@ -518,7 +541,7 @@ export function builtinViews(me) {
     ['Mine', { filters: { author: [me] }, sort: [{ col: 'updated', dir: -1 }] }],
     ['Needs assessment', { filters: { stale: ['new', 'code', 'conversation'] }, group: 'stale' }],
     ['Recently closed', {
-      filters: { state: ['merged', 'closed'] }, toggles: { closed: true },
+      filters: { state: ['merged', 'closed'] }, toggles: { closed: true, queue: true, snoozed: true },
       sort: [{ col: 'closed', dir: -1 }], cols: [...DEFAULT_COLS, 'closed'],
     }],
   ];
@@ -533,7 +556,8 @@ function haystack(row) {
   let s = haystacks.get(row);
   if (s === undefined) {
     const a = row.assessment ?? {};
-    s = [`#${row.number}`, row.title, row.author, ...(row.labels ?? []), a.summary, a.next_action]
+    s = [`#${row.number}`, row.title, row.author, ...(row.labels ?? []), a.summary, a.next_action, row.user?.note,
+      ...(a.findings ?? []).flatMap((f) => [f.path, f.text])]
       .filter(Boolean).join('\n').toLowerCase();
     haystacks.set(row, s);
   }
@@ -719,15 +743,21 @@ export function commentTarget(a, b) {
 }
 
 /**
- * The draft of a new thread on `t` (from `commentTarget`) in the file `path`, as `{key, target}`.
- * The key names the lines, so one range has one draft.
+ * The draft of a new thread on `t` (from `commentTarget`) in the file `path`, as `{key, target, head, merge_base}`.
+ * The key names the revision and lines, so each revision keeps its own text.
  */
-export function threadDraft(path, t) {
+export function threadDraft(path, t, revision) {
   const range = t.start_line != null;
   return {
-    key: `new:${path}:${range ? `${t.start_side}${t.start_line}-` : ''}${t.side}${t.line}`,
+    ...revision,
+    key: `new:${revision.head}:${revision.merge_base}:${path}:${range ? `${t.start_side}${t.start_line}-` : ''}${t.side}${t.line}`,
     target: { path, line: t.line, side: t.side, ...(range && { start_line: t.start_line, start_side: t.start_side }) },
   };
+}
+
+/** True if a draft belongs to the loaded PR diff. Legacy drafts have no revision. */
+export function draftMatches(draft, revision) {
+  return !!revision?.head && !!revision.merge_base && draft?.head === revision.head && draft?.merge_base === revision.merge_base;
 }
 
 /**
@@ -843,6 +873,15 @@ export function myApproval(row, me) {
   return !a ? null : a.commit === row.head_sha ? 'head' : 'old';
 }
 
+/** The server checks your approval again before it sends the queue command. */
+function queueKey(row, ctx) {
+  if (rowState(row) !== 'open') return '';
+  if (row.merge_queue) return 'queued';
+  return ctx.queueCommand?.(row.repo) && row.review_decision === 'APPROVED' &&
+    row.ci?.state === 'green' && row.mergeable === 'mergeable' &&
+    myApproval(row, ctx.me) === 'head' ? 'ready' : '';
+}
+
 /** The text of a GitHub suggestion with the lines, in a fence longer than each backtick run in them. */
 export function suggestion(lines) {
   const run = Math.max(0, ...lines.map((l) => Math.max(0, ...(l.match(/`+/g) ?? []).map((m) => m.length))));
@@ -896,4 +935,30 @@ export function splitRows(items) {
   }
   flush();
   return rows;
+}
+
+/** Each review has its own session. Standalone chat uses one session per diff. */
+export function sameConversation(session, turn) {
+  if (!session) return false;
+  if (session.action === 'start') return turn.id === session.id || turn.review_id === session.id;
+  return turn.action === 'ask' && turn.head === session.head && turn.merge_base === session.merge_base;
+}
+
+export const agentSources = '\n\nAttached sources\n';
+
+/** Keep each question with its source. An empty question attaches context without a task. */
+export function agentThreads(notes) {
+  return Array.from(notes, ({ id, label, text, question, target, thread }) => ({
+    id, label, text, question: question ?? '', ...(target && { target }), ...(thread && { thread }),
+  }));
+}
+
+/** Recover the PR line range of a saved batch note that has only a display label. */
+export function noteTarget(label) {
+  const match = /^(.+) · lines? (?:([LR])(\d+) to )?([LR])(\d+) · [0-9a-f]{7}$/.exec(label);
+  if (!match) return null;
+  const [, path, start, first, end, last] = match;
+  const side = (s) => s === 'L' ? 'LEFT' : 'RIGHT';
+  return { path, side: side(end), line: Number(last),
+    ...(start && { start_side: side(start), start_line: Number(first) }) };
 }

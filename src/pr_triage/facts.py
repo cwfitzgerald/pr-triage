@@ -29,6 +29,7 @@ class Event:
     association: str | None = None
     body: str = ""
     is_merge: bool = False
+    review_state: str | None = None
 
 
 def login_of(actor: dict | None) -> str | None:
@@ -149,6 +150,7 @@ def events(repo: Repo, node: dict) -> list[Event]:
                         login_of(a),
                         is_bot(repo, a),
                         item["authorAssociation"],
+                        review_state=item["state"],
                     )
                 )
             case "PullRequestCommit":
@@ -197,23 +199,39 @@ def is_author_action(repo: Repo, author: str | None, e: Event) -> bool:
     return e.kind in ("force_push", "review")
 
 
-def wait(repo: Repo, node: dict, evs: list[Event]) -> tuple[str | None, str | None, str]:
-    """Return `(wait_since, wait_rule, mech_waiting)` by the wait rules of DESIGN.md."""
-    if node["isDraft"]:
-        return None, None, "none"
-    author = login_of(node["author"])
-    contacts = [e.at for e in evs if is_contact(repo, author, e)]
-    if not contacts:
-        readies = [e.at for e in evs if e.kind == "ready"]
-        if readies:
-            return readies[-1], "ready", "maintainer"
-        return node["createdAt"], "opened", "maintainer"
-    last = contacts[-1]
-    actions = [e.at for e in evs if e.at > last and is_author_action(repo, author, e)]
-    if actions:
-        return actions[0], "author_acted", "maintainer"
-    # An approved PR needs the queue command from a maintainer.
-    return last, "contact", "maintainer" if node["reviewDecision"] == "APPROVED" else "author"
+def wait(repo: Repo, node: dict, evs: list[Event]) -> dict:
+    """Keep each party's start date so the table can use the party named in the assessment."""
+    starts = {}
+    party = "none"
+    if not node["isDraft"]:
+        author = login_of(node["author"])
+        party = "maintainer"
+        starts[party] = {"since": node["createdAt"], "rule": "opened"}
+        for e in evs:
+            if e.at < node["createdAt"]:
+                continue
+            if e.kind == "ready":
+                party = "maintainer"
+                starts = {party: {"since": e.at, "rule": "ready"}}
+            elif e.review_state == "APPROVED":
+                # One reviewer can approve while another still needs changes.
+                continue
+            elif party == "maintainer" and is_contact(repo, author, e):
+                party = "author"
+                starts[party] = {"since": e.at, "rule": "contact"}
+            elif party == "author" and is_author_action(repo, author, e):
+                party = "maintainer"
+                starts[party] = {"since": e.at, "rule": "author_acted"}
+        # An approved PR needs the queue command from a maintainer.
+        if node["reviewDecision"] == "APPROVED":
+            party = "maintainer"
+    current = starts.get(party, {})
+    return {
+        "mech_waiting": party,
+        "wait_starts": starts,
+        "wait_since": current.get("since"),
+        "wait_rule": current.get("rule"),
+    }
 
 
 def ci(rollup: dict | None) -> dict:
@@ -311,7 +329,6 @@ def build(repo: Repo, node: dict) -> dict:
     evs = events(repo, node)
     files = node["files"]["nodes"]
     author = node["author"]
-    since, rule, mech = wait(repo, node, evs)
     # `latestOpinionatedReviews` omits reviewers without write access; `latestReviews` has them.
     by_login = {login_of(r["author"]): r for r in node["latestReviews"]["nodes"]}
     by_login |= {login_of(r["author"]): r for r in node["latestOpinionatedReviews"]["nodes"]}
@@ -337,6 +354,7 @@ def build(repo: Repo, node: dict) -> dict:
         "last_push_at": last_push(evs),
         "head_sha": node["headRefOid"],
         "base_ref": node["baseRefName"],
+        "base_sha": node["baseRef"]["target"]["oid"] if node["baseRef"] else None,
         "labels": labels,
         "label_colors": {n["name"]: n["color"] for n in node["labels"]["nodes"]},
         "areas": areas(repo, files),
@@ -362,7 +380,5 @@ def build(repo: Repo, node: dict) -> dict:
         "mergeable": node["mergeable"].lower(),
         "ci": head_ci(node),
         "agent_disclosure": agent_disclosure(node["body"]),
-        "wait_since": since,
-        "wait_rule": rule,
-        "mech_waiting": mech,
+        **wait(repo, node, evs),
     }

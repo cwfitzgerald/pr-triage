@@ -34,3 +34,14 @@ def test_diff_stamp_follows_the_head_and_the_path_classes():
     assert a != panel.stamp("diff", Repo(slug="o/r", test_paths=["tests/**"]), row)
     assert a != panel.stamp("diff", Repo(slug="o/r"), {"head_sha": "b" * 40, "base_ref": "trunk"})
     assert a != panel.stamp("diff", Repo(slug="o/r"), row | {"base_ref": "v1"})
+
+
+def test_diff_stamp_tracks_the_merge_base(tmp_path, monkeypatch):
+    repo = Repo(slug="o/r", checkout=tmp_path)
+    row = {"head_sha": "a" * 40, "base_ref": "trunk", "base_sha": "one"}
+    monkeypatch.setattr(
+        panel.diff, "merge_base", lambda _, base, head: "b" if base != "three" else "c"
+    )
+    stamp = panel.stamp("diff", repo, row)
+    assert stamp == panel.stamp("diff", repo, row | {"base_sha": "two"})
+    assert stamp != panel.stamp("diff", repo, row | {"base_sha": "three"})

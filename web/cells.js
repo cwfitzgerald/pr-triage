@@ -2,7 +2,7 @@
 
 import { h, extLink, age, stamp, avatar, safeUrl, markdown } from './dom.js';
 import {
-  LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitDays, rowState, mergeKey,
+  LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitStart, waitDays, rowState, mergeKey,
   valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed, SHORT, impactKey, depthBars, depthText,
 } from './model.js';
 
@@ -99,7 +99,7 @@ function chip(vocab, value, cls, help) {
  * With no assessment, the state from GitHub events shows in the weaker `mech` style.
  */
 function waitingCell(row, ctx) {
-  const w = effWaiting(row);
+  const w = effWaiting(row, ctx);
   const kind = w ? w.kind : waitingKey(row, ctx);
   const who = w ? w.who ?? [] : kind === 'me' ? [ctx.me] : [];
   const mech = w ? '' : ' mech';
@@ -117,8 +117,9 @@ function waitCell(row, ctx) {
   if (d == null) return '';
   const k = waitingKey(row, ctx);
   const urgent = k === 'me' || k === 'maintainer';
+  const start = waitStart(row, ctx);
   const cls = !urgent ? 'wait-other' : d >= 30 ? 'wait-30' : d >= 14 ? 'wait-14' : '';
-  return h('span', { class: cls, title: `Since ${stamp(row.wait_since)} (${LABELS.waitRule[row.wait_rule] ?? row.wait_rule ?? ''})` }, `${d}d`);
+  return h('span', { class: cls, title: `Since ${stamp(start.since)} (${LABELS.waitRule[start.rule] ?? start.rule ?? ''})` }, `${d}d`);
 }
 
 /** A chip with a full and a short text; a narrow column shows the short one. */
@@ -198,8 +199,15 @@ const STALE_HELP = {
   conversation: 'The conversation changed after the assessment.',
 };
 
-const snoozeText = (r) => [r.user.snoozed_until && `until ${r.user.snoozed_until.slice(0, 10)}`,
+const snoozeText = (r) => [r.user.snoozed_until && `through ${r.user.snoozed_until.slice(0, 10)}`,
   r.user.snooze_until_change && 'until the PR changes'].filter(Boolean).join(', ');
+
+function agentChip(row, ctx) {
+  const review = ctx.agent(row);
+  if (!review) return null;
+  const label = review.head === row.head_sha ? review.status : 'older diff';
+  return h('button', { class: 'chip note', title: 'Open the AI review', onclick: () => ctx.openPanel(row, 'agent') }, 'AI review · ' + label);
+}
 
 /** Renderers by column id. Each returns a node, a string or an array of these. */
 export const CELLS = {
@@ -209,11 +217,13 @@ export const CELLS = {
   }, r.user?.pinned ? '★' : '☆'),
   number: (r) => extLink(r.url, `${r.number}`),
   title: (r, ctx) => h('span', { class: 'title-cell' },
+    agentChip(r, ctx),
     h('span', { class: 'title' }, r.title),
     rowState(r) !== 'open' && h('span', { class: `chip state-${rowState(r)}` }, rowState(r)),
-    r.merge_queue && h('span', { class: 'chip state-queued' }, 'queued'),
-    isSnoozed(r, ctx.today) && h('span', { class: 'chip snoozed', title: snoozeText(r) }, 'snoozed'),
+    r.state === 'open' && r.merge_queue && h('span', { class: 'chip state-queued' }, 'queued'),
+    r.state === 'open' && isSnoozed(r, ctx.today) && h('span', { class: 'chip snoozed', title: snoozeText(r) }, 'snoozed'),
     r.stale !== 'fresh' && chip('stale', r.stale, 'st', STALE_HELP[r.stale]),
+    r.user?.deep_requested && h('span', { class: 'chip note' }, 'deep pass requested'),
     r.user?.note && h('span', { class: 'chip note', title: r.user.note }, 'note'),
     h('span', { class: 'title-btns' }, [['discussion', 'Discussion'], ['diff', 'Diff']].map(([id, label]) =>
       h('button', { class: `icon icon-${id}`, title: label, 'aria-label': label, onclick: () => ctx.openPanel(r, id) })),
@@ -239,6 +249,7 @@ export const CELLS = {
   ci: ciCell,
   mergeable: mergeCell,
   approvals: approvalsCell,
+  queue: (r, ctx) => LABELS.queue[COL.queue.key(r, ctx)] ?? '',
   agent: (r) => (r.agent_disclosure === 'none' ? '' : chip('agent', r.agent_disclosure, 'agent')),
   stale: (r) => (r.stale === 'fresh' ? '' : chip('stale', r.stale, 'st', STALE_HELP[r.stale])),
   opened: ageCell('created_at'),

@@ -167,8 +167,11 @@ class ReviewClient:
         self.draft = draft
         self.nodes = {}
         self.calls = []
+        self.viewer = "me"
 
     def run(self, query, **v):
+        if query == server.github.VIEWER:
+            return {"viewer": {"login": self.viewer}}
         if query == server.review.STATE:
             head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
             mine = {"viewerDidAuthor": True, "state": "APPROVED"}
@@ -176,6 +179,7 @@ class ReviewClient:
             return {
                 "node": {
                     "headRefOid": head,
+                    "baseRefOid": "c" * 40,
                     "reviews": {"nodes": []},
                     "latestReviews": {"nodes": []},
                     "latestOpinionatedReviews": {"nodes": latest},
@@ -220,7 +224,16 @@ APPROVE = {"event": "APPROVE", "body": "", "head": "a" * 40, "pending": None}
 def test_review_writes(tmp_path, monkeypatch):
     fake = ReviewClient()
     client = review_app(tmp_path, monkeypatch, fake)
-    thread = {"head": "a" * 40, "path": "a.rs", "line": 3, "side": "RIGHT", "body": "x"}
+    thread = {
+        "head": "a" * 40,
+        "base": "c" * 40,
+        "path": "a.rs",
+        "line": 3,
+        "side": "RIGHT",
+        "body": "x",
+    }
+    stale = client.post(f"{URL}/thread", json={**thread, "base": "d" * 40})
+    assert stale.status_code == 422 and not fake.calls
     out = client.post(f"{URL}/thread", json=thread).json()
     assert out["discussion"]["n"] == 2 and out["error"] is None and out["row"]["number"] == 1
     assert fake.calls == ["addPullRequestReview", "addPullRequestReviewThread"]
@@ -249,7 +262,7 @@ def test_review_writes(tmp_path, monkeypatch):
     again = client.post(f"{URL}/submit", json=APPROVE)
     assert again.status_code == 422 and again.json()["error"] == "You approved this commit already."
     # A pending review that the UI did not show.
-    shown = {**APPROVE, "pending": {"id": "R_p", "comments": 1}}
+    shown = {**APPROVE, "pending": {"id": "R_p", "comments": 1, "snapshot": "a" * 64}}
     mismatch = client.post(f"{URL}/submit", json=shown)
     assert mismatch.status_code == 422 and "Reload the discussion" in mismatch.json()["error"]
 
@@ -559,3 +572,55 @@ def test_refresh_and_sync_do_not_overlap(client, monkeypatch):
     first.join()
     wait_idle(client)
     assert order == ["refresh", "sync"]
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        (f"{URL}/submit", APPROVE),
+        (f"{URL}/comment", {"body": "hello"}),
+        ("/api/assignee/o/r/1", {"login": "bob", "assigned": True}),
+    ],
+)
+def test_writes_refuse_a_token_of_another_user(tmp_path, monkeypatch, path, body):
+    fake = ReviewClient()
+    fake.viewer = "other"
+    client = review_app(tmp_path, monkeypatch, fake)
+    response = client.post(path, json=body)
+    assert response.status_code == 422
+    assert "token belongs to other" in response.json()["error"]
+    assert fake.calls == []
+
+
+def test_rows_detect_external_assessments(client, tmp_path):
+    current = client.get("/api/rows").json()
+    url = f"/api/rows?after={current['assessment_id']}"
+    assert "rows" not in client.get(url).json()
+    with db.connect(tmp_path / "var/triage.db") as writer:
+        writer.execute(
+            """INSERT INTO assessments(repo, number, assessed_at, data)
+               VALUES ('o/r', 1, '2026-01-01', '{"summary":"new"}')"""
+        )
+    assert client.get(url).json()["rows"][0]["assessment"]["summary"] == "new"
+
+
+def test_inline_post_route(tmp_path, monkeypatch):
+    fake = ReviewClient()
+    client = review_app(tmp_path, monkeypatch, fake)
+    body = {
+        "head": "a" * 40,
+        "base": "c" * 40,
+        "path": "a.rs",
+        "line": 3,
+        "side": "RIGHT",
+        "body": "one comment",
+    }
+    assert client.post(f"{URL}/inline", json={**body, "base": "d" * 40}).status_code == 422
+    assert not fake.calls
+    assert client.post(f"{URL}/inline", json=body).status_code == 200
+    assert fake.calls == ["addPullRequestReview"]
+    assert client.post(f"{URL}/inline", json={**body, "start_line": 1}).status_code == 400
+    fake.nodes["T"] = {"__typename": "PullRequestReviewThread", "pullRequest": {"id": "id"}}
+    assert client.post(f"{URL}/inline", json={"thread": "T", "body": "reply"}).status_code == 200
+    assert fake.calls[-1] == "addPullRequestReviewThreadReply"
+    assert client.post(f"{URL}/inline", json={**body, "thread": "T"}).status_code == 400

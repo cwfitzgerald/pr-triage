@@ -1,7 +1,7 @@
 // The expanded area of a row: next action, findings, assessment text, related PRs, facts, history and user controls.
 
 import { h, extLink, markdown, shortDate } from './dom.js';
-import { LABELS, rowKey, valueLabel, COL, mergeKey } from './model.js';
+import { LABELS, rowKey, valueLabel, COL, waitStart, mergeKey, snoozeThrough } from './model.js';
 import { people, labelPills, plusMinus } from './cells.js';
 
 /** A titled section, or null if it has no content. */
@@ -80,6 +80,7 @@ function history(row, ctx) {
         a.model, a.imported && 'imported',
       ].filter(Boolean).join(' · ')),
       a.next_action && lead('Next action:', a.next_action),
+      findings({ assessment: a }),
       a.summary && h('p', null, a.summary),
       a.discussion && markdown(a.discussion))))));
 }
@@ -94,6 +95,7 @@ const reviewPrompt = (row, root) =>
 /** Facts with no visible column. `col` names the column that already shows a fact. */
 function facts(row, ctx) {
   const a = row.assessment;
+  const start = waitStart(row, ctx);
   const shown = new Set(ctx.cols());
   const logins = (xs) => (xs?.length ? people(xs, ctx, row.repo) : null);
   const pm = (x) => (x && (x.add || x.del) ? plusMinus(x) : null);
@@ -111,8 +113,8 @@ function facts(row, ctx) {
     ['Base', row.base_ref],
     ['Merge', valueLabel(COL.mergeable, mergeKey(row)), 'mergeable'],
     ['Conflicts', files.length ? h('span', null, files.map((f) => h('code', { class: 'block' }, f))) : null],
-    ['Wait since', row.wait_since && `${shortDate(row.wait_since)} (${LABELS.waitRule[row.wait_rule] ?? row.wait_rule ?? ''})`],
-    ['GitHub waits on', row.mech_waiting && (LABELS.waiting[row.mech_waiting] ?? row.mech_waiting)],
+    ['Wait since', start && `${shortDate(start.since)} (${LABELS.waitRule[start.rule] ?? start.rule ?? ''})`],
+    ['Wait inferred from events', row.mech_waiting && (LABELS.waiting[row.mech_waiting] ?? row.mech_waiting)],
     ['CI', row.ci?.state && row.ci.state !== 'none' && `${row.ci.state}${row.ci.failed ? `, ${row.ci.failed} failed` : ''}`, 'ci'],
     ['Agent', row.agent_disclosure && (LABELS.agent[row.agent_disclosure] ?? row.agent_disclosure), 'agent'],
     ['Opened', shortDate(row.created_at), 'opened'],
@@ -158,7 +160,7 @@ function controls(row, ctx) {
       : null,
   });
 
-  const snoozeDate = h('input', { type: 'date', name: 'snooze', 'aria-label': 'Snooze until', value: u.snoozed_until?.slice(0, 10) ?? '' });
+  const snoozeDate = h('input', { type: 'date', name: 'snooze', 'aria-label': 'Snooze through this date', title: 'Hidden through this date', value: u.snoozed_until?.slice(0, 10) ?? '' });
   const copy = h('button', {
     title: 'Copies a prompt for a Claude Code session. The review replaces the assessment of this PR.',
     onclick: async () => {
@@ -176,6 +178,8 @@ function controls(row, ctx) {
       h('span', null, 'Waiting'), h('div', null, wKind, wWho, wWhy, h('button', { onclick: saveWaiting }, 'Set')),
       h('span', null, 'Snooze'), h('div', null, snoozeDate,
         h('button', { onclick: () => snoozeDate.value && patch({ snoozed_until: snoozeDate.value }) }, 'Snooze'),
+        ...[['Tomorrow', 1], ['Next Monday', 'monday'], ['One week', 7]].map(([label, days]) =>
+          h('button', { onclick: () => patch({ snoozed_until: snoozeThrough(Date.now(), days) }) }, label)),
         check('snooze_until_change', 'until change'),
         (u.snoozed_until || u.snooze_until_change) && h('button', { onclick: () => patch({ snoozed_until: null, snooze_until_change: false }) }, 'Clear')),
       h('span', null, ''), h('div', null, check('pinned', 'Pinned'), check('deep_requested', 'Request deep pass'), copy)));

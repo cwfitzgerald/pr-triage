@@ -1,8 +1,8 @@
-// The review of the user in the side panel: the drafts and the text editors of the review writes,
+// The review of the user in the review dialog: the drafts and the text editors of the review writes,
 // and the Close, Review and Approve boxes of the panel header.
 
-import { h, placeBox, postJson } from './dom.js';
-import { plural, liveDrafts, myApproval, skipReason } from './model.js';
+import { h, markdown, placeBox, postJson } from './dom.js';
+import { plural, liveDrafts, myApproval, skipReason, draftMatches } from './model.js';
 
 const DRAFTS_KEY = 'pr-triage.drafts';
 
@@ -88,7 +88,7 @@ export function makeReview(row, ctx, show) {
     /** The head of the diff that the user read, else the head of the row. */
     headSha: () => rv.head ?? rv.row.head_sha,
     /** The pending review that the panel shows, for the check of the server. */
-    pendingRef: () => (rv.data?.pending ? { id: rv.data.pending.id, comments: rv.data.pending.comments } : null),
+    pendingRef: () => (rv.data?.pending ? { id: rv.data.pending.id, comments: rv.data.pending.comments, snapshot: rv.data.pending.snapshot ?? null } : null),
     /**
      * Makes a review write and shows the new discussion. It throws the error text of the server.
      * After a refusal of a submit or a discard, the discussion is read again, so that the panel shows
@@ -96,6 +96,14 @@ export function makeReview(row, ctx, show) {
      * shows the text in the toolbar and reads the discussion again.
      */
     async post(action, body) {
+      if (action === 'thread' || (action === 'inline' && !body.thread)) {
+        if (!draftMatches(body, rv.revision) || body.head !== rv.row.head_sha) {
+          throw new Error('The diff changed. Copy this draft into a new comment on the current diff.');
+        }
+        if (!rv.row.base_sha) throw new Error('Refresh the PR before you comment.');
+        const { merge_base, ...thread } = body;
+        body = { ...thread, base: rv.row.base_sha };
+      }
       const apply = rv.begin();
       const verdict = action === 'submit' || action === 'queue';
       let data;
@@ -137,7 +145,7 @@ function closeForNewState(ctx) {
   if (!panelBox()) return;
   const error = pop.querySelector('.editor-error')?.textContent;
   closeWith(pop.firstChild, pop.anchor);
-  ctx.flash(`${error ? `${error} ` : ''}The discussion was read again, so the box closed. Open it again to see the current state.`);
+  ctx.flash(`${error ? `${error} ` : ''}Discussion updated. Reopen the dialog to continue.`);
 }
 
 /** The pending review of the user if it is of an older commit than the head of the row, else null. */
@@ -153,7 +161,7 @@ const pendingLine = (ref) => h('p', { class: 'muted' }, ref?.comments ? `The rev
 
 /** The line about the drafts of the PR that are not sent, or null. */
 function draftsLine(rv) {
-  const n = rv.drafts('').filter(([k, d]) => !['review', 'approve', 'close'].includes(k) && d.text).length;
+  const n = rv.drafts('').filter(([k, d]) => !['review', 'approve', 'close'].includes(k) && !d.disposition && d.text).length;
   return n > 0 && h('p', { class: 'muted' }, n === 1 ? '1 draft is not sent and is not part of this review.' : `${n} drafts are not sent and are not part of this review.`);
 }
 
@@ -216,7 +224,7 @@ export function editor(rv, key, opts) {
    */
   const run = async (fn, keep = false, done = finish) => {
     if (box().disabled) return;
-    if (!keep && !empty && !area.value.trim()) return area.focus();
+    if (!keep && !(typeof empty === 'function' ? empty() : empty) && !area.value.trim()) return area.focus();
     error.textContent = '';
     const text = area.value;
     // The write shows the new discussion before it returns, and that must not open the draft again.
@@ -232,12 +240,15 @@ export function editor(rv, key, opts) {
     if (!keep) area.value = '';
     done();
   };
+  const submit = (keyboard) => {
+    if (!blocked && !opts.preview?.(keyboard)) run(send);
+  };
   const button = (text, fn, cls) => h('button', { class: cls, disabled: blocked, onclick: () => run(fn) }, text);
   area.addEventListener('input', () => rv.setDraft(key, area.value !== initial ? area.value : '', info()));
   area.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || line)) {
       e.preventDefault();
-      blocked || run(send);
+      submit(true);
     }
     else if (e.key === 'Escape') {
       e.preventDefault();
@@ -249,15 +260,133 @@ export function editor(rv, key, opts) {
       extra.map((x) => (Array.isArray(x) ? button(...x) : x)),
       h('span', { class: 'spacer' }),
       h('button', { onclick: finish, title: 'Close (Esc). The text stays.' }, 'Cancel'),
-      button(label, send, 'primary')));
+      h('button', { class: 'primary', disabled: blocked, onclick: () => submit(false) }, label)));
   el.area = area;
   el.error = error;
   el.run = run;
   return el;
 }
 
+/** Add text to the local review summary. */
+export function appendReview(rv, body) {
+  const draft = rv.draft('review');
+  rv.setDraft('review', [draft?.text, body].filter(Boolean).join('\n\n'), { event: draft?.event ?? 'COMMENT' });
+  rv.refresh?.();
+}
+
+// The same draft can open in Discussion and the diff while a write is in progress.
+const posting = new Set();
+
+/** Route a draft to the AI queue, the review, or an explicit standalone post. */
+export function replyEditor(rv, key, source, opts) {
+  const id = source.id ?? source.label;
+  const queued = () => rv.agent?.queued(id);
+  const post = opts.post ?? (opts.send && (source.thread
+    ? (body) => rv.post('inline', { thread: source.thread, body })
+    : source.target && ((body) => {
+      const { head, merge_base } = opts.info?.() ?? {};
+      return rv.post('inline', { head, merge_base, ...source.target, body });
+    })));
+  const to = h('select', { class: 'reply-route', 'aria-label': 'Destination' },
+    opts.ai !== false && h('option', { value: 'batch' }, 'Queue for AI'),
+    opts.send && h('option', { value: 'github' }, 'Add to review'),
+    post && h('option', { value: 'post' }, 'Post comment'));
+  const draft = rv.draft(key);
+  to.value = draft?.route === 'codex' ? 'batch' : draft?.route ?? (opts.ai === false ? 'github' : 'batch');
+  if (!to.value) to.selectedIndex = 0;
+  const send = async (body) => {
+    if (!to.value) throw new Error('This thread has no GitHub destination.');
+    const write = `${rv.row.repo}#${rv.row.number}:${key}`;
+    if (posting.has(write)) throw new Error('This comment is already being sent.');
+    posting.add(write);
+    try {
+      return await dispatch(body);
+    } finally {
+      posting.delete(write);
+    }
+  };
+  const dispatch = async (body) => {
+    let result;
+    if (to.value === 'post') result = await post(body);
+    else if (to.value === 'github') result = await opts.send(body);
+    else {
+      if (!rv.agent) throw new Error('The reviewer is not ready. Try again in a moment.');
+      result = await rv.agent.ask(source, body, 'batch');
+    }
+    await opts.onSuccess?.(to.value === 'post' ? 'posted' : to.value === 'github' ? 'review' : 'queued', body, result);
+    return result;
+  };
+  const ed = editor(rv, key, {
+    preview: keyboard => {
+      if (to.value !== 'post' || (!keyboard && previewText === ed.area.value)) return false;
+      showPreview();
+      return true;
+    },
+    ...opts, send, blocked: opts.blocked || !to.value, empty: () => to.value === 'batch', placeholder: 'Write a reply…', rows: 3,
+    info: () => ({ ...opts.info?.(), route: to.value }),
+  });
+  let initial = opts.initial ?? '';
+  let previewText = null;
+  const preview = h('div', { class: 'comment-preview', hidden: true });
+  const remove = h('button', { onclick: () => ed.run(() => rv.agent.ask(source, '', 'remove'), true) }, 'Remove from queue');
+  const submit = ed.querySelector('.primary');
+  const quote = opts.quote && h('details', null, h('summary', null, 'Includes the quoted comment'), h('pre', null, opts.quote));
+  const showPreview = () => {
+    if (!ed.area.value.trim()) return ed.area.focus();
+    previewText = ed.area.value;
+    preview.replaceChildren(h('p', { class: 'muted' }, 'This comment will be published on GitHub.'),
+      markdown([opts.quote, previewText].filter(Boolean).join('\n\n')));
+    preview.hidden = false;
+    submit.textContent = 'Post comment';
+  };
+  const clearPreview = () => {
+    previewText = null;
+    preview.hidden = true;
+    to.refresh();
+  };
+  ed.previewPost = () => {
+    if (!post) return;
+    to.value = 'post';
+    to.refresh();
+    showPreview();
+  };
+  ed.addToReview = () => {
+    if (!opts.send) return;
+    to.value = 'github';
+    to.refresh();
+    ed.run(send);
+  };
+  ed.area.addEventListener('input', clearPreview);
+  to.refresh = () => {
+    if (!draft && opts.initial === undefined && ed.area.value === initial) {
+      initial = rv.agent?.question(id) ?? '';
+      ed.area.value = initial;
+    }
+    remove.hidden = opts.ai === false || !queued();
+    const name = rv.agent?.destination() ?? 'Astra';
+    const aiOption = to.querySelector('option[value="batch"]');
+    if (aiOption) aiOption.textContent = `Queue for AI · ${name}`;
+    ed.area.placeholder = to.value === 'batch' ? 'Optional note…' : 'Write a reply…';
+    if (quote) quote.hidden = to.value === 'batch';
+    submit.textContent = to.value === 'post' ? (previewText === ed.area.value ? 'Post comment' : 'Preview comment…') : to.value === 'github'
+      ? 'Add to review' : queued() ? 'Update AI queue' : 'Queue for AI';
+  };
+  to.onchange = () => {
+    ed.error.textContent = '';
+    clearPreview();
+    ed.area.dispatchEvent(new Event('input'));
+    ed.area.focus();
+  };
+  to.refresh();
+  const header = h('div', { class: 'editor-route', hidden: !to.value }, h('label', null, 'To ', to), remove);
+  if (quote) ed.prepend(quote);
+  ed.prepend(header);
+  submit.hidden = !to.value;
+  ed.querySelector('.editor-bar').before(preview);
+  return ed;
+}
+
 const pop = h('div', { class: 'apop rpop', popover: 'auto' });
-document.body.append(pop);
 pop.addEventListener('toggle', (e) => {
   if (e.newState !== 'closed' || !pop.anchor) return;
   pop.anchor.setAttribute('aria-expanded', 'false');
@@ -270,6 +399,8 @@ pop.addEventListener('toggle', (e) => {
  */
 export function openBox(anchor, ...nodes) {
   const box = h('fieldset', { class: 'box' }, ...nodes);
+  const host = anchor.closest('dialog') ?? document.body;
+  if (pop.parentNode !== host) host.append(pop);
   pop.replaceChildren(box);
   if (!pop.matches(':popover-open')) pop.showPopover();
   pop.anchor?.setAttribute('aria-expanded', 'false');
@@ -427,6 +558,7 @@ export function reviewButtons(rv) {
     lines: [h('p', { class: 'muted' }, 'The message goes to the PR as a comment before the close.')],
   }), { class: 'quiet', title: 'Close this PR' }, 'Close PR');
   const review = opener(reviewBox, null, 'Review', count);
+  rv.openReview = () => review.click();
   const approve = opener(approveBox);
   rv.refresh = () => {
     const { row, ctx } = rv;

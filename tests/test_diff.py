@@ -157,7 +157,7 @@ def test_commit_diff_maps_lines_to_the_pr_diff(tmp_path):
     git("switch", "-q", "pr")
     git("merge", "-q", "--no-edit", "trunk")
     head = git("rev-parse", "HEAD")
-    git("update-ref", "refs/triage/base-trunk", trunk)
+    git("update-ref", "refs/triage/bases/trunk", trunk)
     repo = Repo(slug="o/r", checkout=tmp_path)
 
     full = diff.pr_diff(repo, 1, "trunk", head)

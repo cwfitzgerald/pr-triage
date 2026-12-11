@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import traceback
+from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -18,7 +19,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import assess, assign, db, diff, github, panel, review, sync
+from . import agent, assess, assign, db, diff, github, panel, review, sync
 from .config import Config
 
 
@@ -95,18 +96,55 @@ def _object(required: list[str], **properties) -> dict:
 
 
 _HEAD = {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
+AGENT_SCHEMA = _object(
+    ["action", "head", "merge_base", "turn"],
+    action={"enum": ["start", "reply", "ask", "draft", "cancel", "delete"]},
+    head=_HEAD,
+    merge_base=_HEAD,
+    message={"type": "string", "maxLength": 65536},
+    threads={
+        "type": "array",
+        "maxItems": 100,
+        "items": _object(
+            ["id", "label", "text", "question"],
+            id={"type": "string", "pattern": r"\S", "maxLength": 1024},
+            label={"type": "string", "maxLength": 4096},
+            text={"type": "string", "maxLength": 65536},
+            question={"type": "string", "maxLength": 65536},
+            thread={"type": "string", "maxLength": 1024},
+            target={"type": "object"},
+        ),
+    },
+    turn={"type": ["integer", "null"], "minimum": 1},
+    review_id={"type": "integer", "minimum": 1},
+    finding_numbers={
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": True,
+        "items": {"type": "integer", "minimum": 1},
+    },
+    model={"enum": list(agent.MODELS)},
+    effort={"enum": ["low", "medium", "high", "xhigh", "max"]},
+)
+
 # The pending review that the UI showed, as `discussion.pending` gives it.
 _PENDING = {
     "oneOf": [
         {"type": "null"},
-        _object(["id", "comments"], id=_ID, comments={"type": "integer", "minimum": 0}),
+        _object(
+            ["id", "comments", "snapshot"],
+            id=_ID,
+            comments={"type": "integer", "minimum": 0},
+            snapshot={"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        ),
     ]
 }
 
 
 REVIEW_SCHEMAS = {
     "thread": _object(
-        ["head", "path", "line", "side", "body"],
+        ["head", "base", "path", "line", "side", "body"],
+        base=_HEAD,
         head=_HEAD,
         path={"type": "string", "minLength": 1},
         line=_LINE,
@@ -141,6 +179,8 @@ REVIEW_SCHEMAS = {
         on={"type": "boolean"},
     ),
 }
+
+REVIEW_SCHEMAS["inline"] = {"oneOf": [REVIEW_SCHEMAS["thread"], REVIEW_SCHEMAS["reply"]]}
 
 
 class Syncer:
@@ -317,8 +357,16 @@ class Syncer:
 def app(config: Config, warm: bool = False) -> Starlette:
     """Return the application. `warm` fills the panel store at the start and after each sync."""
     conn = db.connect(config.db_path)
+    reviews = agent.Reviews(config.db_path)
     syncer = Syncer(config, warm)
     syncer.start_warm(config.select(None))
+
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            await run_in_threadpool(reviews.close)
 
     def pr_key(request: Request) -> tuple[str, int]:
         p = request.path_params
@@ -354,7 +402,24 @@ def app(config: Config, warm: bool = False) -> Starlette:
         )
 
     async def rows(request: Request) -> JSONResponse:
-        return JSONResponse({"rows": db.rows(conn)})
+        (latest,) = conn.execute("SELECT coalesce(max(id), 0) FROM assessments").fetchone()
+        agents = {
+            f"{r['repo']}#{r['number']}": {"head": r["head"], "status": r["status"]}
+            for r in conn.execute(
+                "SELECT latest.repo,latest.number,latest.head,"
+                " CASE WHEN latest.status IN ('failed','cancelled') AND EXISTS ("
+                " SELECT 1 FROM agent_turns AS review WHERE review.repo=latest.repo"
+                " AND review.number=latest.number AND review.head=latest.head"
+                " AND review.merge_base=latest.merge_base AND review.action='start'"
+                " AND review.status='done') THEN 'done' ELSE latest.status END AS status"
+                " FROM agent_turns AS latest WHERE latest.id IN"
+                " (SELECT max(id) FROM agent_turns GROUP BY repo,number) ORDER BY latest.id"
+            )
+        }
+        out = {"assessment_id": latest, "agents": agents}
+        if request.query_params.get("after") != str(latest):
+            out["rows"] = db.rows(conn)
+        return JSONResponse(out)
 
     async def history(request: Request) -> JSONResponse:
         return JSONResponse({"assessments": db.history(conn, *pr_key(request))})
@@ -442,6 +507,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         if errs := assess.errors(ASSIGNEE_SCHEMA, body):
             raise BadRequest(400, f"invalid body: {errs}")
         try:
+            await run_in_threadpool(github.check_viewer, client(), config.me)
             await run_in_threadpool(
                 assign.set_assignee,
                 client(),
@@ -451,7 +517,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 body["login"],
                 body["assigned"],
             )
-        except assign.AssignError as e:
+        except (assign.AssignError, github.IdentityError) as e:
             raise BadRequest(422, str(e)) from e
         except Exception as e:
             raise BadRequest(502, f"GitHub write failed: {error_text(e)}") from e
@@ -464,9 +530,13 @@ def app(config: Config, warm: bool = False) -> Starlette:
         the error of a failed queue comment after an approval or of a close after its comment.
         """
         c = client()
-        if action == "thread":
+        github.check_viewer(c, config.me)
+        if action == "inline" and "thread" in body:
+            review.inline_reply(c, pr_id, body["thread"], body["body"])
+        elif action in ("thread", "inline"):
             target = {k: body.get(k) for k in ("path", "line", "side", "start_line", "start_side")}
-            review.add_thread(c, pr_id, body["head"], target, body["body"])
+            add = review.add_thread if action == "thread" else review.inline
+            add(c, pr_id, body["head"], target, body["body"], body["base"])
         elif action == "reply":
             review.reply(c, pr_id, body["thread"], body["body"])
         elif action == "edit":
@@ -527,7 +597,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         pr_id = review.node_id(conn, repo.slug, number)
         try:
             done, error = await run_in_threadpool(write_review, pr_id, repo, action, body)
-        except review.ReviewError as e:
+        except (review.ReviewError, github.IdentityError) as e:
             raise BadRequest(422, str(e)) from e
         except review.WriteUnknown as e:
             raise BadRequest(502, str(e)) from e
@@ -590,6 +660,52 @@ def app(config: Config, warm: bool = False) -> Starlette:
             raise BadRequest(404, "GitHub has no such PR")
         return Response(body, media_type="application/json", headers={"Content-Encoding": "gzip"})
 
+    async def agent_review(request: Request) -> JSONResponse:
+        row, repo = known_pr(request)
+        if request.method == "POST":
+            body = await json_body(request)
+            if errs := assess.errors(AGENT_SCHEMA, body):
+                raise BadRequest(400, f"invalid body: {errs}")
+            threads = body.get("threads", [])
+            if "threads" in body and body["action"] not in {"reply", "ask", "draft"}:
+                raise BadRequest(400, "Only a reply, question or draft can include threads.")
+            if (
+                threads
+                and not body.get("message", "").strip()
+                and any(not t["question"].strip() for t in threads)
+            ):
+                raise BadRequest(400, "Write a question for each thread or general instructions.")
+            if len({t["id"] for t in threads}) != len(threads):
+                raise BadRequest(400, "Thread IDs must be unique.")
+            if (
+                body["action"] in {"reply", "ask"}
+                and not body.get("message", "").strip()
+                and not threads
+            ):
+                raise BadRequest(400, "Write a message first.")
+            if body["action"] != "start" and ("model" in body or "effort" in body):
+                raise BadRequest(400, "Choose a model and effort when starting a review.")
+            if "review_id" in body and body["action"] not in {"reply", "draft", "delete"}:
+                raise BadRequest(400, "Only a reply, draft or deletion can select a review.")
+            if body["action"] == "delete" and "review_id" not in body:
+                raise BadRequest(400, "Choose a review to delete.")
+            if body["action"] == "draft":
+                if "review_id" not in body or "finding_numbers" not in body:
+                    raise BadRequest(400, "Choose a review and findings to draft.")
+                if any(type(n) is not int for n in body["finding_numbers"]):
+                    raise BadRequest(400, "Finding numbers must be integers.")
+            elif "finding_numbers" in body:
+                raise BadRequest(400, "Only a draft can select findings.")
+            try:
+                await run_in_threadpool(reviews.submit, repo, row["number"], body)
+            except agent.Conflict as e:
+                raise BadRequest(409, str(e)) from e
+            except subprocess.CalledProcessError as e:
+                raise BadRequest(409, f"Cannot verify the local diff: {git_error(e)}") from e
+        return JSONResponse(
+            {"turns": agent.turns(conn, pr_key(request))}, headers={"Cache-Control": "no-store"}
+        )
+
     async def pr_file(request: Request) -> JSONResponse:
         """The lines of one file at a commit, for the context that the diff hides."""
         _, repo = known_pr(request)
@@ -614,7 +730,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         sha = request.query_params.get("sha", "")
         if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
             raise BadRequest(400, "needs a commit id")
-        args = (repo, row["number"], row["base_ref"], row["head_sha"], sha)
+        args = (repo, row["number"], row["base_ref"], row["head_sha"], sha, row.get("base_sha"))
         try:
             out = await run_in_threadpool(diff.commit_diff, *args)
         except subprocess.CalledProcessError as e:
@@ -633,6 +749,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         Route(f"/api/history/{pr}", history),
         Route(f"/api/user-state/{pr}", user_state, methods=["PATCH"]),
         *(Route(f"/api/{k}/{pr}", functools.partial(pr_panel, kind=k)) for k in panel.KINDS),
+        Route(f"/api/agent/{pr}", agent_review, methods=["GET", "POST"]),
         Route(f"/api/file/{pr}", pr_file),
         Route(f"/api/commit/{pr}", pr_commit),
         Route(f"/api/assignee/{pr}", assignee, methods=["POST"]),
@@ -648,5 +765,8 @@ def app(config: Config, warm: bool = False) -> Starlette:
     # The server has no authentication. Only local host names reach it.
     hosts = Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     return Starlette(
-        routes=routes, middleware=[hosts], exception_handlers={BadRequest: bad_request}
+        routes=routes,
+        lifespan=lifespan,
+        middleware=[hosts],
+        exception_handlers={BadRequest: bad_request},
     )

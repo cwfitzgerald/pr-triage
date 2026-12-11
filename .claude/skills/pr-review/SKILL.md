@@ -34,7 +34,7 @@ not verify.
 jj does not import `refs/triage/*`, so give the head a ref that jj imports. In the checkout:
 
 ```
-git update-ref refs/remotes/triage/pr-N refs/triage/pr-N
+git update-ref refs/remotes/triage/pr-N <head_sha>
 jj workspace add --name review-N -r pr-N@triage .worktrees/review-N
 ```
 
@@ -48,9 +48,10 @@ git update-ref -d refs/remotes/triage/pr-N
 ## Steps
 
 1. `uv run triage sync`, then `uv run triage fetch SLUG N`. The checkout path is in
-   `<root>/triage.toml`, and the PR head is `refs/triage/pr-N` there.
+   `<root>/triage.toml`. Fetch prints the pinned diff command.
 2. `uv run triage context SLUG N` prints the facts, the conversation and the current assessment.
-   Use the current assessment as a list of claims to test, not as a result.
+   Use `head_sha` and `base_sha` from this context for code reads and the workspace. If context
+   reports a change, sync, fetch and read context again. Use the current assessment as claims to test.
 3. Do the review.
 4. Store the result. Write one assessment as `<root>/.claude/skills/triage-update/assessing.md`
    describes, with `depth` set to `reviewed`, in `<root>/var/assessments/`, and store it with

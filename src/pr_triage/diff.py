@@ -259,20 +259,22 @@ def build(checkout_dir: Path, base: str, head: str) -> list[dict]:
     return files
 
 
-def pr_range(repo: Repo, number: int, base_ref: str, head_sha: str) -> tuple[str, str]:
-    """Return the merge base and the head of a PR at `head_sha` against the branch `base_ref`.
+@functools.lru_cache(maxsize=2048)
+def merge_base(directory: Path, base: str, head: str) -> str:
+    """Find the common ancestor of two immutable commit IDs."""
+    return git(directory, "merge-base", base, head).strip()
 
-    Fetches into `refs/triage/*` if the checkout does not have the head or the base branch.
-    Raises `subprocess.CalledProcessError` if git fails.
-    """
-    base = f"refs/triage/base-{base_ref}"
+
+def pr_range(
+    repo: Repo, number: int, base_ref: str, head_sha: str, base_sha: str | None = None
+) -> tuple[str, str]:
+    """Fetch missing objects and show only the revision recorded by the sync."""
+    base = base_sha or checkout.base_ref(base_ref)
     if None in checkout.resolve(repo.checkout, [head_sha, base]).values():
         checkout.fetch(repo, {number: base_ref})
-        # After a push that the database does not have, GitHub no longer has `head_sha`.
-        # Then the diff is of the head that GitHub has now.
-        found = checkout.resolve(repo.checkout, [head_sha, f"refs/triage/pr-{number}"])
-        head_sha = found[head_sha] or found[f"refs/triage/pr-{number}"]
-    return git(repo.checkout, "merge-base", base, head_sha).strip(), head_sha
+    if not base_sha:
+        base_sha = git(repo.checkout, "rev-parse", "--verify", base).strip()
+    return merge_base(repo.checkout, base_sha, head_sha), head_sha
 
 
 def commits(checkout_dir: Path, merge_base: str, head: str) -> list[dict]:
@@ -326,7 +328,9 @@ def side_map(files: list[dict], path: str, lines: set[int]) -> list | None:
     return [path, {n: n for n in lines}]
 
 
-def commit_diff(repo: Repo, number: int, base_ref: str, head_sha: str, commit: str) -> dict | None:
+def commit_diff(
+    repo: Repo, number: int, base_ref: str, head_sha: str, commit: str, base_sha: str | None = None
+) -> dict | None:
     """Return the diff of `commit` against its first parent, or None if the PR does not have it.
 
     Each file has `map`, with a `[path, {line: line}]` for each side, or null. `RIGHT` holds the
@@ -334,7 +338,7 @@ def commit_diff(repo: Repo, number: int, base_ref: str, head_sha: str, commit: s
     lines that are the same at the merge base, with their line there.
     Raises `subprocess.CalledProcessError` if git fails.
     """
-    merge_base, head = pr_range(repo, number, base_ref, head_sha)
+    merge_base, head = pr_range(repo, number, base_ref, head_sha, base_sha)
     if commit not in {c["sha"] for c in commits(repo.checkout, merge_base, head)}:
         return None
     parent = f"{commit}^"
@@ -355,12 +359,14 @@ def commit_diff(repo: Repo, number: int, base_ref: str, head_sha: str, commit: s
     return {"head": head, "merge_base": merge_base, "commit": commit, "files": files}
 
 
-def pr_diff(repo: Repo, number: int, base_ref: str, head_sha: str) -> dict:
+def pr_diff(
+    repo: Repo, number: int, base_ref: str, head_sha: str, base_sha: str | None = None
+) -> dict:
     """Return the diff of a PR at `head_sha` against the branch `base_ref`.
 
     Raises `subprocess.CalledProcessError` if git fails.
     """
-    merge_base, head_sha = pr_range(repo, number, base_ref, head_sha)
+    merge_base, head_sha = pr_range(repo, number, base_ref, head_sha, base_sha)
     files = [
         {**f, "class": file_class(repo, f["path"])}
         for f in build(repo.checkout, merge_base, head_sha)

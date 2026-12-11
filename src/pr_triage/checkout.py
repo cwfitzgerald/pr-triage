@@ -16,13 +16,18 @@ from .facts import matches
 FETCH_LOCK = threading.Lock()
 
 
+def base_ref(name: str) -> str:
+    """Return a flat ref name so that branch names cannot collide with ref directories."""
+    return "refs/triage/bases/" + name.replace("%", "%25").replace("/", "%2F")
+
+
 def fetch(repo: Repo, bases: dict[int, str]) -> None:
     """Fetch the head of each PR in `bases` and its base branch into `refs/triage/*`.
 
     Raises `subprocess.CalledProcessError` if git fails.
     """
     specs = [f"+refs/pull/{n}/head:refs/triage/pr-{n}" for n in bases]
-    specs += [f"+refs/heads/{b}:refs/triage/base-{b}" for b in sorted(set(bases.values()))]
+    specs += [f"+refs/heads/{b}:{base_ref(b)}" for b in sorted(set(bases.values()))]
     # No tags, no FETCH_HEAD, and an empty refmap so that git does not also update the
     # remote-tracking branches.
     flags = ["--no-tags", "--no-write-fetch-head", "--refmap=", "--quiet"]

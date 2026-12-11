@@ -57,7 +57,7 @@ async function closeOne(r, body) {
 async function setAssignees(r, changes) {
   for (const [login, on] of changes) {
     if ((r.assignees ?? []).includes(login) === on) continue;
-    r = await postJson(`api/assignee/${path(r)}`, { login, assigned: on });
+    r = await ctx.changeAssignee(r, login, on);
     ctx.replaceRow(r);
   }
 }
@@ -150,7 +150,8 @@ const ACT = {
     closeBox(b, noDrafts(), {
       title: ACTIONS.close.confirm(plural(plan.todo.length, 'selected PR')), label: ACTIONS.close.confirm(plural(plan.todo.length, 'PR')),
       lines: [plan.text && h('p', { class: 'muted' }, `${plan.text}.`),
-        h('p', { class: 'muted' }, 'The message goes to each PR as a comment before the close.'),
+        h('ul', { class: 'bulk-targets' }, plan.todo.map((r) => h('li', null, `${rowKey(r)} ${r.title}`))),
+        h('p', { class: 'muted' }, 'Each PR gets this comment before it closes.'),
         again > 0 && h('p', { class: 'muted' }, `${plural(again, 'PR')} can have the message of the last try: ${again === 1 ? 'it closes' : 'they close'} with no message.`)],
       send: (body) => void start('close', plan, (r) => closeOne(r, body)),
     });

@@ -1,0 +1,80 @@
+/* The agent rail and its findings use the panel's controls and colors. */
+.agent-rail { position: relative; display: flex; flex-direction: column; width: 320px; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--bg); font-size: 13px; }
+.agent-rail[hidden] { display: none; }
+.agent-heading, .agent-actions, .agent-turn-heading { display: flex; align-items: center; gap: 8px; }
+.agent-heading { padding: 6px 9px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.agent-heading > strong { flex: 1; }
+.agent-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; }
+.agent-grip { position: absolute; inset: 0 auto 0 -5px; width: 10px; z-index: 3; cursor: col-resize; touch-action: none; user-select: none; }
+.agent-grip::after { content: ""; position: absolute; left: 3px; top: calc(50% - 18px); width: 3px; height: 36px; border-radius: 2px; background: var(--muted); }
+.agent-grip:is(:hover, :focus-visible, :active)::after { background: var(--accent); height: 100%; top: 0; }
+.agent-turn > details > details { margin-left: 10px; }
+.agent-turn details details summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-turn summary:hover { color: var(--accent); }
+.agent-event { color: var(--fg2); }
+.agent-heading button { padding-inline: 5px; }
+.agent-caption, .agent-error { padding: 8px 9px; margin: 0; }
+.agent-scroll > button { margin: 0 9px 8px; }
+.agent-section-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding: 8px 9px 4px; font-weight: 600; }
+.agent-choice { display: flex; align-items: flex-start; border-bottom: 1px solid var(--grid); }
+.agent-choice input { flex: none; margin: 10px 0 0 9px; }
+.agent-finding { display: block; min-width: 0; flex: 1; text-align: left; white-space: normal; overflow-wrap: anywhere; border: 0; border-radius: 0; padding: 8px 9px; background: none; }
+.agent-finding:hover { background: var(--open); }
+.agent-finding small { display: block; margin-top: 3px; font-size: 12px; }
+.agent-turn { padding: 9px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.agent-turn-heading { justify-content: space-between; margin-bottom: 6px; font-size: 12px; }
+.agent-turn p { margin: 6px 0; }
+.agent-turn details { margin: 6px 0; }
+.agent-turn summary { cursor: pointer; color: var(--muted); }
+.agent-turn pre { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px; background: var(--bar); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.agent-prompt { margin: 0 0 12px 16px; padding: 6px 9px; white-space: pre-wrap; background: var(--open); border-radius: var(--r-ctl); }
+.agent-event { margin: 7px 0; }
+.agent-compose { max-height: 48%; overflow: auto; padding: 9px; border-top: 1px solid var(--border); }
+.agent-compose textarea, .agent-pop textarea { display: block; width: 100%; box-sizing: border-box; padding: 6px; resize: vertical; }
+.agent-compose textarea { max-height: 25vh; }
+.agent-actions { justify-content: flex-end; margin-top: 6px; }
+.agent-actions > .muted { flex: 1; }
+.agent-pop { position: fixed; inset: auto; margin: 0; box-sizing: border-box; padding: 0 10px 10px; border: 1px solid var(--border); border-radius: var(--r-ctl); color: var(--fg); background: var(--bg); box-shadow: var(--shadow); overflow: auto; font: 13px/1.5 system-ui, sans-serif; }
+.agent-pop > .agent-heading { position: sticky; top: 0; z-index: 1; margin: 0 -10px 8px; }
+.agent-settings { display: flex; flex-wrap: wrap; gap: 10px; }
+.agent-settings label { display: grid; flex: auto; gap: 3px; }
+.agent-pop p { margin: 6px 0; }
+.agent-pop textarea { margin-top: 8px; }
+.agent-mark { flex: none; align-self: flex-start; height: 18px; padding: 0 5px; margin: 1px 5px; font: 600 11px/16px system-ui, sans-serif; color: var(--bg); background: var(--accent); border: none; }
+@container (max-width: 1100px) {
+  .agent-rail { position: absolute; top: 38px; right: 0; bottom: 0; max-width: 90%; z-index: 4; box-shadow: var(--shadow); }
+}
+.agent-reviews:not([hidden]) { display: flex; gap: 6px; padding: 6px 9px; border-bottom: 1px solid var(--border); }
+.agent-reviews select { flex: 1; min-width: 0; }
+.line-tools { position: sticky; right: 0; flex: none; display: flex; align-self: flex-start; }
+.line-tools > .tmark { position: static; }
+.line-ask { position: relative; width: 0; }
+.line-ask button { position: absolute; right: 0; white-space: nowrap; opacity: 0; pointer-events: none; height: 20px; padding: 0 5px; color: var(--accent); background: var(--bg); font: 12px system-ui, sans-serif; }
+:is(.dl, .half):hover > .line-tools .line-ask button, .line-ask button:focus-visible { opacity: 1; pointer-events: auto; }
+.agent-comment .editor-bar, .agent-pop .agent-actions { flex-wrap: wrap; }
+.agent-compose .agent-actions { flex-wrap: wrap; gap: 5px; }
+.agent-compose .agent-actions .muted { font-size: 12px; flex-basis: auto; }
+.agent-tray { max-height: 18vh; overflow: auto; }
+.agent-source { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 5px; margin-bottom: 6px; }
+.agent-source > .link, .agent-source span { text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-source button:last-of-type { padding: 0 5px; align-self: start; }
+.agent-prompt p { margin-bottom: 0; }
+.agent-compose > strong { display: block; margin-bottom: 5px; }
+.agent-context:not(:empty) { margin: 0 0 7px; font-size: 12px; }
+.agent-next:not(:empty) { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: var(--open); padding: 6px 9px; }
+.batch-pencil, .batch-mark { height: 18px; padding: 0 4px; color: var(--accent); background: var(--bg); border-color: var(--accent); font: 600 11px/16px system-ui, sans-serif; }
+.batch-pencil { position: absolute; top: 1px; left: 1px; width: 17px; padding: 0; }
+.batch-mark { flex: none; align-self: flex-start; margin: 1px 3px; }
+.agent-receipt { display: block; max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; margin-top: 4px; }
+.agent-overview { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin-top: 4px; }
+.ai-discussion:empty { display: none; }
+.ai-thread { font-size: 13px; overflow-wrap: anywhere; }
+.ai-thread > .dc-head { flex-wrap: wrap; }
+.ai-thread > .dc-answer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ai-thread > .dc-answer > :is(p, .editor) { flex-basis: 100%; margin: 0; }
+.ai-thread .dc-hunk { max-height: 9em; padding: 4px 10px; white-space: pre-wrap; }
+.agent-comment { padding: 0; overscroll-behavior: contain; }
+.agent-comment > .ai-thread { margin: 0; border: none; overflow: visible; }
+.agent-comment .ai-thread > .dc-head { position: sticky; top: 0; z-index: 1; }
+.comment-preview { padding: 6px 10px; border: 1px solid var(--border); overflow-wrap: anywhere; }
+.comment-preview > p { margin: 0 0 6px; }

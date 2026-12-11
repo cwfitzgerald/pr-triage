@@ -2,11 +2,11 @@
 
 import assert from 'node:assert/strict';
 import {
-  makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
-  waitingKey, waitDays, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
+  agentThreads, noteTarget, sameConversation, makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
+  waitingKey, waitDays, snoozeThrough, effClass, classOverridden, waitingOverridden, isSnoozed, mergeKey,
   authorType, assignedKey, depthBars, depthText, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, impactKey, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
-  hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, targetLines, liveDrafts, myApproval, nestThreads,
+  hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, draftMatches, targetLines, liveDrafts, myApproval, nestThreads,
   skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget, rangeHeld,
 } from '../model.js';
 
@@ -32,6 +32,33 @@ let failed = 0;
 function test(name, fn) {
   try { fn(); console.log(`ok   ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}\n${e.stack}`); }
 }
+
+test('a batch keeps source IDs and questions separate from the general message', () => {
+  const finding = { id: 'finding:2', label: '#2', text: 'Missing test' };
+  const comment = { id: 'c1', label: 'Alice', text: 'Why?', thread: 't1', question: 'Draft a reply.' };
+  const line = { id: 'l1', label: 'a.rs:4', text: 'x + y', target: { path: 'a.rs', side: 'RIGHT', line: 4 }, question: 'Overflow?' };
+  assert.deepEqual(agentThreads([{ ...finding, target: null }, comment, line]),
+    [{ ...finding, question: '' }, comment, line]);
+});
+
+test('saved batch notes keep the original file, sides and range', () => {
+  assert.deepEqual(noteTarget('a/b.rs · line L10 · 123abcd'), { path: 'a/b.rs', side: 'LEFT', line: 10 });
+  assert.deepEqual(noteTarget('a/b.rs · lines L10 to R13 · 123abcd'),
+    { path: 'a/b.rs', start_side: 'LEFT', start_line: 10, side: 'RIGHT', line: 13 });
+  assert.equal(noteTarget('user · PR comment'), null);
+});
+
+test('review history separates model sessions and chat revisions', () => {
+  const review = { action: 'start', id: 1 };
+  const chat = { action: 'ask', id: 2, head: 'a', merge_base: 'b' };
+  assert.ok(sameConversation(review, review));
+  assert.ok(sameConversation(review, { action: 'draft', review_id: 1 }));
+  assert.ok(!sameConversation(review, { action: 'reply', review_id: 3 }));
+  assert.ok(!sameConversation(review, chat));
+  assert.ok(sameConversation(chat, { ...chat, id: 4 }));
+  assert.ok(!sameConversation(chat, { ...chat, merge_base: 'c' }));
+  assert.ok(!sameConversation(chat, { ...chat, action: 'start' }));
+});
 
 test('state round trips through the URL', () => {
   const s = makeState({
@@ -248,7 +275,10 @@ test('waiting key', () => {
   assert.equal(waitingKey(row(1, { assessment: asm({ waiting_on: { kind: 'maintainer', who: ['me'] } }) }), ctx), 'me');
   assert.equal(waitingKey(row(1, { assessment: asm({ waiting_on: { kind: 'maintainer', who: ['x'] } }) }), ctx), 'maintainer');
   assert.equal(waitingKey(row(1, { assignees: ['me'] }), ctx), 'me');
-  assert.equal(waitingKey(row(1, { review_requests: ['me'], mech_waiting: 'author' }), ctx), 'author');
+  const requested = row(1, { review_requests: ['me'], mech_waiting: 'author', assessment: asm({ waiting_on: { kind: 'author' } }) });
+  assert.equal(waitingKey(requested, ctx), 'me');
+  requested.user.override_waiting_on = { kind: 'external' };
+  assert.equal(waitingKey(requested, ctx), 'external');
   assert.equal(waitingKey(row(1), ctx), 'maintainer');
   const o = row(1, { assessment: asm({ waiting_on: { kind: 'author', who: [] } }) });
   o.user.override_waiting_on = { kind: 'maintainer', who: ['me'] };
@@ -265,6 +295,35 @@ test('effective class and override marker', () => {
   r.user.override_classification = 'ready';
   assert.equal(effClass(r), 'ready');
   assert.ok(classOverridden(r));
+});
+
+test('snooze presets end before the requested local day', () => {
+  const monday = new Date(2026, 11, 28);
+  assert.equal(snoozeThrough(monday, 1), '2026-12-28');
+  assert.equal(snoozeThrough(monday, 7), '2027-01-03');
+  assert.equal(snoozeThrough(monday, 'monday'), '2027-01-03');
+  assert.equal(snoozeThrough(new Date(2026, 11, 27), 'monday'), '2026-12-27');
+});
+
+test('wait follows the displayed party through a handoff and an override', () => {
+  const r = row(1, {
+    mech_waiting: 'author',
+    wait_starts: {
+      maintainer: { since: daysAgo(21), rule: 'opened' },
+      author: { since: daysAgo(2), rule: 'contact' },
+    },
+    assessment: asm({}),
+  });
+  assert.equal(waitDays(r, ctx), 21);
+  assert.deepEqual(nums(filterSort([r], builtinViews('me').find((v) => v.name === 'Long waits').state, ctx)), [1]);
+  r.assessment.waiting_on.kind = 'author';
+  assert.equal(waitDays(r, ctx), 2);
+  r.review_requests = ['me'];
+  assert.equal(waitDays(r, ctx), 21);
+  r.user.override_waiting_on = { kind: 'author' };
+  assert.equal(waitDays(r, ctx), 2);
+  r.user.override_waiting_on = { kind: 'ci' };
+  assert.equal(waitDays(r, ctx), null);
 });
 
 test('wait days and snooze', () => {
@@ -298,7 +357,7 @@ test('Quick wins: ready or mechanical, waiting on a maintainer, not large, not m
 const rows = [
   row(1, { wait_since: daysAgo(40), assessment: asm({ impact: 'low' }) }),
   row(2, { wait_since: daysAgo(3), assessment: asm({ impact: 'high', classification: 'mechanical' }) }),
-  row(3, { wait_since: daysAgo(20), assessment: asm({ impact: 'high', waiting_on: { kind: 'author', who: [] } }) }),
+  row(3, { mech_waiting: 'author', wait_since: daysAgo(20), assessment: asm({ impact: 'high', waiting_on: { kind: 'author', who: [] } }) }),
   row(4, { is_draft: true, wait_since: null, stale: 'new' }),
   row(5, { author_is_bot: true, author: 'renovate', title: 'Bump deps', labels: ['deps'], stale: 'new' }),
   row(6, { merge_queue: true }),
@@ -322,6 +381,11 @@ test('search matches all words over title, labels and number', () => {
   assert.deepEqual(nums(filterSort(rows, makeState({ search: 'bump nothing' }), ctx)), []);
 });
 
+test('search includes notes and finding paths and text', () => {
+  const r = row(1, { user: { note: 'revisit' }, assessment: asm({ findings: [{ path: 'file.rs', text: 'overflow' }] }) });
+  assert.deepEqual(filterSort([r], makeState({ search: 'revisit file.rs overflow' }), ctx), [r]);
+});
+
 test('multi-key sort with empty values last', () => {
   const s = makeState({ sort: [{ col: 'impact', dir: -1 }, { col: 'wait', dir: -1 }] });
   // Impact descending by rank is low before high; rows without impact come last in both directions.
@@ -336,8 +400,25 @@ test('built-in views', () => {
   assert.deepEqual(nums(filterSort(rows, v['Long waits'], ctx)), [1]);
   assert.deepEqual(nums(filterSort(rows, v['Waiting on author'], ctx)), [3]);
   assert.deepEqual(nums(filterSort(rows, v.Drafts, ctx)), [4]);
-  assert.deepEqual(nums(filterSort(rows, v['Recently closed'], ctx)), [7]);
+  const closed = row(10, { state: 'closed', merge_queue: true, user: { snooze_until_change: true } });
+  assert.deepEqual(nums(filterSort([...rows, closed], v['Recently closed'], ctx)), [7, 10]);
   assert.deepEqual(nums(filterSort(rows, v['Needs assessment'], ctx)), [5, 4]);
+});
+
+test('Ready to queue requires my approval of the current commit and a configured queue', () => {
+  const view = builtinViews('me').find((v) => v.name === 'Ready to queue').state;
+  const ready = row(1, {
+    head_sha: 'new', approvals: [{ login: 'me', commit: 'new' }], review_decision: 'APPROVED',
+    mergeable: 'mergeable', ci: { state: 'green' },
+  });
+  const blocked = [
+    { repo: 'other/repo' }, { is_draft: true }, { state: 'closed' }, { merge_queue: true },
+    { approvals: [{ login: 'me', commit: 'old' }] }, { approvals: [{ login: 'other', commit: 'new' }] },
+    { review_decision: 'CHANGES_REQUESTED' }, { mergeable: 'conflicting' }, { mergeable: 'unknown' },
+    { ci: { state: 'pending' } }, { ci: { state: 'red' } }, { user: { snooze_until_change: true } },
+  ].map((patch, i) => ({ ...ready, ...patch, number: i + 2 }));
+  const c = { ...ctx, queueCommand: (repo) => repo === 'o/r' ? '@bot queue' : null };
+  assert.deepEqual(nums(filterSort([ready, ...blocked], decodeState(encodeState(view)), c)), [1]);
 });
 
 test('group order follows the value rank, empty last', () => {
@@ -453,11 +534,19 @@ test('commit lines map to the PR diff: kept, later changed, moved, renamed, not 
   assert.equal(commitTarget(lines, { path: 'b.txt', side: 'RIGHT', line: 4 }), null);
 });
 
-test('drafts of new threads: the key names the lines, each line of the range is marked on both sides', () => {
-  const one = threadDraft('a.rs', { line: 10, side: 'LEFT', start_line: null, start_side: null });
-  assert.deepEqual(one, { key: 'new:a.rs:LEFT10', target: { path: 'a.rs', line: 10, side: 'LEFT' } });
-  const range = threadDraft('a.rs', { line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' });
-  assert.deepEqual(range, { key: 'new:a.rs:LEFT11-RIGHT11', target: { path: 'a.rs', line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' } });
+test('drafts of new threads: revision keys, stale drafts, and range marks', () => {
+  const revision = { head: 'h1', merge_base: 'b1' };
+  const one = threadDraft('a.rs', { line: 10, side: 'LEFT', start_line: null, start_side: null }, revision);
+  assert.deepEqual(one, { ...revision, key: 'new:h1:b1:a.rs:LEFT10', target: { path: 'a.rs', line: 10, side: 'LEFT' } });
+  const range = threadDraft('a.rs', { line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' }, revision);
+  assert.deepEqual(range, { ...revision, key: 'new:h1:b1:a.rs:LEFT11-RIGHT11', target: { path: 'a.rs', line: 11, side: 'RIGHT', start_line: 11, start_side: 'LEFT' } });
+  assert.equal(draftMatches(one, revision), true);
+  assert.equal(draftMatches(one, { ...revision, head: 'h2' }), false);
+  assert.equal(draftMatches(one, { ...revision, merge_base: 'b2' }), false);
+  assert.equal(draftMatches({ target: one.target }, revision), false);
+  assert.equal(draftMatches(one, null), false);
+  assert.notEqual(threadDraft('a.rs', one.target, { ...revision, merge_base: 'b2' }).key, one.key);
+  assert.notEqual(threadDraft('a.rs', one.target, { ...revision, head: 'h2' }).key, one.key);
   const items = [{ a: 1, b: 10 }, [' ', 10, 10, 'a'], ['-', 11, null, 'b'], ['+', null, 11, 'B'], ['\\', null, null, 'n'], [' ', 12, 12, 'c']];
   // A draft on the old side of a context line also marks its new side, so the unified view finds it.
   assert.deepEqual(targetLines(items, one.target), ['LEFT10', 'RIGHT10']);
@@ -483,13 +572,15 @@ test('stored drafts: 60 days, and entries of another form are left out', () => {
     'o/r#1:reply:T': { text: 'x', at: at(59) },
     'o/r#1:review': { text: '', event: 'APPROVE', at: at(1) },
     'o/r#1:new:a.rs:RIGHT3': { text: 'y', at: at(1), target },
+    'o/r#1:new:h1:b1:a.rs:RIGHT3': { text: 'z', at: at(1), target, head: 'h1', merge_base: 'b1' },
     'o/r#1:old': { text: 'x', at: at(61) },
     'o/r#1:no-at': { text: 'x' },
     'o/r#1:no-text': { at: at(1) },
     'o/r#1:new:a.rs:RIGHT4': { text: 'y', at: at(1) },
     'o/r#1:null': null,
   };
-  assert.deepEqual(Object.keys(liveDrafts(all, NOW)), ['o/r#1:reply:T', 'o/r#1:review', 'o/r#1:new:a.rs:RIGHT3']);
+  assert.deepEqual(Object.keys(liveDrafts(all, NOW)), ['o/r#1:reply:T', 'o/r#1:review', 'o/r#1:new:a.rs:RIGHT3', 'o/r#1:new:h1:b1:a.rs:RIGHT3']);
+  assert.equal(liveDrafts(all, NOW)['o/r#1:new:h1:b1:a.rs:RIGHT3'].merge_base, 'b1');
   assert.deepEqual(liveDrafts(null, NOW), {});
   assert.deepEqual(liveDrafts('text', NOW), {});
 });

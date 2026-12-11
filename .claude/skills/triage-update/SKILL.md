@@ -26,7 +26,7 @@ The rules in `assessing.md` apply to you and to each subagent. In addition:
    (`deep`, `light`, `status`), stale reason, `conversation_only`, areas and LOC. If the user named
    PRs, use those; a request for a deep pass on a PR sets its tier to `deep`. `uv run triage worklist --all`
    also lists the fresh PRs, for the head and tier of a PR that the user named.
-3. **Fetch code.** `uv run triage fetch SLUG N...` once, for all `deep` and `light` PRs that are not `conversation_only`.
+3. **Fetch code.** `uv run triage fetch SLUG N...` once, for all `deep` and `light` PRs that are not `conversation_only`. Use the pinned SHAs from context for code reads; refs can move.
 4. **Check the base branch.** Read the state of CI on the default branch once (for example `gh run list -R SLUG --branch BRANCH --limit 10`), and note the jobs that fail there. Give this to each subagent, so that it does not blame a PR for an infrastructure failure.
 5. **Make groups.** See "Groups" below. If the work is three PRs or fewer, do it yourself with `assessing.md` and skip step 6.
 6. **Run the subagents.** Start all groups in one message so that they run in parallel. Give each the brief below.

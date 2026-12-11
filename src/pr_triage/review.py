@@ -1,11 +1,11 @@
 """The writes of the user on a PR: the review, comments, reactions, edits, the queue command, the
 close, and the change between draft and ready.
 
-The user starts each write in the UI. Nothing else calls this module. Each new comment goes into
-the pending review of the user, which this module makes first if there is none, so nothing is
-published before the submit.
+The user starts each write in the UI. Nothing else calls this module. Comments go into the
+pending review unless the user selects the standalone post action.
 """
 
+import hashlib
 import json
 import sqlite3
 from dataclasses import replace
@@ -18,10 +18,20 @@ from .github import Client, GraphQLError
 
 STATE = """
 query($pr: ID!) { node(id: $pr) { ... on PullRequest {
-  headRefOid
-  reviews(states: [PENDING], first: 1) { nodes { id commit { oid } comments { totalCount } } }
+  headRefOid baseRefOid
+  reviews(states: [PENDING], first: 1) { nodes { id commit { oid }
+    comments(first: 100) { totalCount nodes { id body } pageInfo { hasNextPage endCursor } }
+  } }
   latestReviews(first: 100) { nodes { viewerDidAuthor state commit { oid } } }
   latestOpinionatedReviews(first: 100) { nodes { viewerDidAuthor state commit { oid } } }
+} } }
+"""
+
+REVIEW_COMMENTS = """
+query($review: ID!, $after: String!) { node(id: $review) { ... on PullRequestReview {
+  comments(first: 100, after: $after) {
+    nodes { id body } pageInfo { hasNextPage endCursor }
+  }
 } } }
 """
 
@@ -54,6 +64,21 @@ REPLY = """
 mutation($review: ID!, $thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewId: $review,
     pullRequestReviewThreadId: $thread, body: $body}) { comment { id } }
+}
+"""
+
+INLINE = """
+mutation($pr: ID!, $head: GitObjectID!, $threads: [DraftPullRequestReviewThread!]) {
+  addPullRequestReview(input: {pullRequestId: $pr, commitOID: $head, event: COMMENT,
+    threads: $threads}) { pullRequestReview { id } }
+}
+"""
+
+INLINE_REPLY = """
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
+    comment { id }
+  }
 }
 """
 
@@ -187,16 +212,19 @@ def unknown(cause: str) -> WriteUnknown:
     )
 
 
-def state(client: Client, pr_id: str) -> tuple[str, dict | None, str | None]:
+def state(
+    client: Client, pr_id: str, base: str | None = None
+) -> tuple[str, dict | None, str | None]:
     """Return the head of the PR on GitHub, the pending review of the user, and the approval.
 
-    The pending review is `{id, comments, commit}`: `comments` counts all its comments, and
-    `commit` is the commit that it is of. The approval is the commit of the latest review of the
-    user if that review is an approval, else None.
+    The pending review has an ID, comment count, commit and snapshot.
+    The approval names the commit of the latest approval, if it still applies.
     """
     pr = run(client, STATE, pr=pr_id)["node"]
     if pr is None:
         raise ReviewError("GitHub has no such PR.")
+    if base is not None and pr["baseRefOid"] != base:
+        raise ReviewError("The base branch changed. Refresh the PR before you comment.")
     # As in sync, a review with a verdict wins over a later comment.
     mine = [
         r
@@ -212,10 +240,18 @@ def state(client: Client, pr_id: str) -> tuple[str, dict | None, str | None]:
     if not nodes:
         return pr["headRefOid"], None, approved
     r = nodes[0]
+    comments = list(r["comments"]["nodes"])
+    page = r["comments"]["pageInfo"]
+    while page["hasNextPage"]:
+        more = run(client, REVIEW_COMMENTS, review=r["id"], after=page["endCursor"])
+        connection = more["node"]["comments"]
+        comments.extend(connection["nodes"])
+        page = connection["pageInfo"]
     pending = {
         "id": r["id"],
         "comments": r["comments"]["totalCount"],
         "commit": (r["commit"] or {}).get("oid"),
+        "snapshot": comment_snapshot(r["comments"]["totalCount"], comments),
     }
     return pr["headRefOid"], pending, approved
 
@@ -229,19 +265,24 @@ def check_head(head: str, now: str) -> None:
         )
 
 
-def check_shown(shown: dict | None, pending: dict | None) -> None:
-    """Refuse if `shown`, the pending review that the UI showed, is not the one on GitHub.
+def comment_snapshot(total: int, comments: list[dict]) -> str | None:
+    """Hash the comment IDs and text, or return None if some comments were not read."""
+    if len(comments) != total:
+        return None
+    content = sorted((c["id"], c["body"]) for c in comments)
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()
 
-    The ID and the comment count decide.
-    """
+
+def check_shown(shown: dict | None, pending: dict | None) -> None:
+    """Refuse if the pending review or any of its comments differs from what the UI showed."""
 
     def key(p):
-        return p and (p["id"], p["comments"])
+        return p and (p["id"], p["comments"], p.get("snapshot"))
 
-    if key(shown) != key(pending):
+    if (pending and not pending.get("snapshot")) or key(shown) != key(pending):
         raise ReviewError(
-            "Your pending review on GitHub is not the one shown. Reload the discussion, then try"
-            " again."
+            "Your pending review on GitHub changed or some comments were not shown. Reload"
+            " the discussion, then try again. If comments are still missing, use GitHub."
         )
 
 
@@ -270,13 +311,15 @@ def node_id(conn: sqlite3.Connection, repo: str, number: int) -> str:
     return pr_id
 
 
-def pending_review(client: Client, pr_id: str, head: str | None = None) -> str:
+def pending_review(
+    client: Client, pr_id: str, head: str | None = None, base: str | None = None
+) -> str:
     """Return the ID of the pending review of the user. Make one at the head if there is none.
 
     With `head`, the commit of the diff that the user read, refuse if GitHub has another head:
     then the lines of the diff can differ.
     """
-    now, pending, _ = state(client, pr_id)
+    now, pending, _ = state(client, pr_id, base)
     if head is not None:
         check_head(head, now)
     if pending:
@@ -286,7 +329,9 @@ def pending_review(client: Client, pr_id: str, head: str | None = None) -> str:
     return made["addPullRequestReview"]["pullRequestReview"]["id"]
 
 
-def add_thread(client: Client, pr_id: str, head: str, target: dict, body: str) -> None:
+def add_thread(
+    client: Client, pr_id: str, head: str, target: dict, body: str, base: str | None = None
+) -> None:
     """Add a thread on the lines of `target` to the pending review, if GitHub has `head`.
 
     `target` is `{path, line, side, start_line?, start_side?}`.
@@ -294,7 +339,7 @@ def add_thread(client: Client, pr_id: str, head: str, target: dict, body: str) -
     write(
         client,
         THREAD,
-        review=pending_review(client, pr_id, head),
+        review=pending_review(client, pr_id, head, base),
         path=target["path"],
         line=target["line"],
         side=target["side"],
@@ -308,6 +353,24 @@ def reply(client: Client, pr_id: str, thread_id: str, body: str) -> None:
     """Add a reply to a thread of the PR, in the pending review."""
     check_node(client, pr_id, thread_id, "PullRequestReviewThread")
     write(client, REPLY, review=pending_review(client, pr_id), thread=thread_id, body=body)
+
+
+def inline(
+    client: Client, pr_id: str, head: str, target: dict, body: str, base: str | None = None
+) -> None:
+    """Publish one line comment in a separate comment review at the displayed commit."""
+    now, _, _ = state(client, pr_id, base)
+    check_head(head, now)
+    thread = {"path": target["path"], "line": target["line"], "side": target["side"], "body": body}
+    if target.get("start_line") is not None:
+        thread |= {"startLine": target["start_line"], "startSide": target["start_side"]}
+    write(client, INLINE, pr=pr_id, head=head, threads=[thread])
+
+
+def inline_reply(client: Client, pr_id: str, thread_id: str, body: str) -> None:
+    """Publish a reply without adding it to the pending review."""
+    check_node(client, pr_id, thread_id, "PullRequestReviewThread")
+    write(client, INLINE_REPLY, thread=thread_id, body=body)
 
 
 def check_text(now: str, base: str) -> None:
@@ -414,7 +477,13 @@ def store_state(
     if action == "close":
         f |= {"state": "closed", "closed_at": closed}
     elif action == "draft":
-        f |= {"is_draft": True, "wait_since": None, "wait_rule": None, "mech_waiting": "none"}
+        f |= {
+            "is_draft": True,
+            "wait_starts": {},
+            "wait_since": None,
+            "wait_rule": None,
+            "mech_waiting": "none",
+        }
     else:
         f["is_draft"] = False
     with conn:

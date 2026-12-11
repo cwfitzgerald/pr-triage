@@ -76,6 +76,7 @@ def node(timeline=(), reviews=(), files=(), draft=False, author="alice", **extra
         "authorAssociation": "CONTRIBUTOR",
         "headRefOid": "a" * 40,
         "baseRefName": "trunk",
+        "baseRef": {"target": {"oid": "b" * 40}},
         "body": "",
         "mergeable": "MERGEABLE",
         "reviewDecision": None,

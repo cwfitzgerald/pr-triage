@@ -2,8 +2,8 @@
 // and the drafts of new threads of the user.
 
 import { h, extLink, githubHtml, avatar, age, stamp, placeBox } from './dom.js';
-import { plural, nestThreads } from './model.js';
-import { editor } from './review.js';
+import { plural, nestThreads, draftMatches } from './model.js';
+import { appendReview, editor, replyEditor } from './review.js';
 
 const REVIEW = { approved: 'approved', changes_requested: 'requested changes', commented: 'reviewed', dismissed: 'review dismissed', pending: 'started a review' };
 /** Storage keys of the options that show the inline threads and the timeline events. */
@@ -16,7 +16,6 @@ const reactionName = (content) => content.replace('_', ' ');
 
 /** The box with the reactions that the user can add. */
 const picker = h('div', { class: 'apop react-pop', popover: 'auto' });
-document.body.append(picker);
 
 /**
  * The reactions of an item as buttons, and a button that opens the picker. A click on a reaction
@@ -50,6 +49,7 @@ function reactions(item, rv) {
       () => send(r.content, !r.mine), `${REACTIONS[r.content] ?? r.content} ${r.count}`));
   }
   const add = button({ class: 'react react-add', title: 'Add a reaction', 'aria-label': 'Add a reaction', 'aria-haspopup': 'true' }, () => {
+    (add.closest('dialog') ?? document.body).append(picker);
     picker.replaceChildren(...Object.entries(REACTIONS).map(([content, emoji]) => h('button', {
       class: `react${mine.has(content) ? ' mine' : ''}`, title: reactionName(content), 'aria-pressed': String(mine.has(content)),
       onclick: () => send(content, !mine.has(content)),
@@ -154,21 +154,35 @@ function threadComment(c, t, now, rv) {
     }
     remove.disabled = false;
   } }, 'Delete');
-  const el = h('div', { class: 'dc-reply', 'data-comment': c.id }, head(c, now, [c.pending && pendingChip(), remove], 'div', rv, edit), text, error);
+  const el = h('div', { class: 'dc-reply', 'data-comment': c.id }, head(c, now, [c.pending && pendingChip(), remove], 'div', rv, edit), text,
+    replyField(c, rv, t), error);
   edit?.restore();
   return el;
 }
 
-/** The reply field of a thread: a button that opens an editor. A reply goes into the pending review. */
-function replyField(t, rv) {
-  const key = `reply:${t.id}`;
-  const slot = h('div', { class: 'dc-reply dc-answer' });
+/** Each reply stays with its source comment. */
+function replyField(item, rv, thread = null) {
+  if (!rv || item.pending) return null;
+  const legacy = thread && item === thread.comments[0] && rv.draft(`reply:${thread.id}`);
+  const key = `reply:${legacy ? thread.id : item.id ?? item.url}`;
+  const slot = h('div', { class: 'dc-answer' });
   const button = h('button', { class: 'reply-btn', onclick: () => open(true) }, 'Reply…');
   const open = (focus) => {
-    const ed = editor(rv, key, {
-      label: 'Add reply', placeholder: 'Reply', rows: 3,
-      send: (body) => rv.post('reply', { thread: t.id, body }),
-      close: () => slot.replaceChildren(button), back: () => focusShown(`[data-key="${t.id}"] .reply-btn`),
+    const label = `${item.author}${thread ? ` · ${where(thread)}` : ' · PR comment'}`;
+    const body = commentText(item);
+    const text = thread
+      ? `Comment by ${item.author}:\n${body}\n\nThread at ${where(thread)}:\n${thread.hunk}\n\n${thread.comments.map((c) => `${c.author}:\n${commentText(c)}`).join('\n\n')}${thread.more_comments ? `\n\n${thread.more_comments} more comments are on GitHub.` : ''}`
+      : `${item.author}:\n${body}`;
+    const quote = !thread && `@${item.author}\n\n${body.split('\n').map((line) => `> ${line}`).join('\n')}`;
+    const target = thread?.line && !thread.outdated
+      ? { path: thread.path, side: thread.side, line: thread.line } : null;
+    const ed = replyEditor(rv, key, { id: item.id ?? item.url, label, text, target, thread: thread?.id }, {
+      quote, recipient: thread ? 'GitHub review' : `GitHub · @${item.author}`,
+      label: thread ? 'Add to GitHub review' : 'Post on GitHub',
+      send: thread ? thread.can_reply && ((body) => rv.post('reply', { thread: thread.id, body }))
+        : (reply) => appendReview(rv, `${quote}\n\n${reply}`),
+      post: !thread ? (reply) => rv.post('comment', { body: `${quote}\n\n${reply}` }) : undefined,
+      close: () => slot.replaceChildren(button), back: () => button.focus(),
     });
     // A reply that did not send is a draft: it can go.
     const note = !focus && !kept?.has(key) && h('div', { class: 'draft-note' }, draftChip(), ' Not sent. ',
@@ -183,7 +197,9 @@ function replyField(t, rv) {
   };
   if (kept?.has(key) || rv.draft(key)) open(false);
   else slot.append(button);
-  return slot;
+  const privateReplies = h('div', { 'data-ai-source': item.id ?? item.url });
+  rv.agent?.attach(privateReplies);
+  return h('div', null, slot, privateReplies);
 }
 
 /** The field for a comment on the PR: a button that opens an editor. GitHub publishes the comment at once. */
@@ -205,6 +221,14 @@ function commentField(rv) {
   return slot;
 }
 
+/** The readable text of a comment, with line breaks between HTML blocks. */
+function commentText(item) {
+  if (item.body != null) return item.body;
+  const text = githubHtml(item.html ?? '');
+  for (const block of text.querySelectorAll('p, div, pre, li, blockquote, h1, h2, h3, h4, h5, h6, tr, br')) block.append('\n');
+  return text.textContent.trim();
+}
+
 /** The place of a thread or of a draft in the code, as `path:line` or `path:start–end`. */
 const where = (t) => `${t.path}${t.line ? `:${t.start_line ? `${t.start_line}–${t.line}` : t.line}` : ''}`;
 
@@ -220,18 +244,19 @@ export function threadCard(t, now, open = true, rv = null) {
       h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${t.comments[0].author}, ${plural(n, 'comment')}`)),
     hunk(t.hunk),
     t.comments.map((c) => threadComment(c, t, now, rv)),
-    t.more_comments > 0 && h('p', { class: 'dc-reply muted' }, `${t.more_comments} more comments on GitHub.`),
-    rv && t.can_reply && replyField(t, rv));
+    t.more_comments > 0 && h('p', { class: 'dc-reply muted' }, `${t.more_comments} more comments on GitHub.`));
 }
 
 /** A draft of a new thread: its place and text, a button that opens it in the diff, and a button that deletes it. */
 function draftCard(key, d, rv) {
   const t = d.target;
+  const current = draftMatches(d, rv.revision);
   return h('article', { class: 'dc thread draft', 'data-key': `draft:${key}` },
     h('div', { class: 'dc-head' }, h('code', { class: 'dc-where', title: where(t) }, where(t)), draftChip(),
       h('span', { class: 'spacer' }),
-      h('button', { class: 'link', title: 'Open the draft in the diff', onclick: () => rv.openDraft(key, t) }, 'Continue'),
+      current && h('button', { class: 'link', title: 'Open the draft in the diff', onclick: () => rv.openDraft(key, t) }, 'Continue'),
       h('button', { class: 'link', onclick: () => confirmDelete() && rv.setDraft(key, '') }, 'Delete draft')),
+    !current && h('p', { class: 'draft-note' }, 'This draft is not attached to the current diff. Copy its text to a new comment, or delete it.'),
     h('div', { class: 'md draft-text' }, d.text));
 }
 
@@ -253,6 +278,10 @@ function entry(item, now, rv) {
   // A bot comment starts closed.
   const el = item.role === 'bot' && item.html?.trim() ? h('details', { class: cls, 'data-key': key }, head(item, now, what, 'summary', rv, edit), body)
     : h('article', { class: cls, 'data-key': key }, head(item, now, what, 'div', rv, edit), body);
+  if (item.kind === 'comment' || (item.kind === 'review' && item.html?.trim())) {
+    const actions = replyField(item, rv);
+    if (actions) el.append(actions);
+  }
   edit?.restore();
   return el;
 }
@@ -310,13 +339,15 @@ export function renderDiscussion(data, rv, state = null) {
     return el;
   };
   const pending = data.items.some((i) => i.kind === 'review' && i.state === 'pending');
+  const comment = commentField(rv);
   const list = h('div', { class: 'disc' },
     entry({ ...data, kind: 'description', at: data.created_at }, now, rv),
+    h('div', { class: 'ai-discussion' }),
     older && h('p', { class: 'muted' }, `GitHub has more, older items: ${older}.`),
     nestThreads(data.items).map(([i, threads]) => [entry(i, now, rv), threads.map((t) => indent(entry(t, now, rv))),
       i.kind === 'review' && i.state === 'pending' && draftCards.map(indent)]),
     !pending && draftCards,
-    commentField(rv));
+    comment);
   kept = null;
   for (const d of list.querySelectorAll('details[data-key]')) if (state?.open.has(d.dataset.key)) d.open = state.open.get(d.dataset.key);
   /** A checkbox that the browser keeps. `apply(checked)` shows its effect on the list. */

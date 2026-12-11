@@ -10,6 +10,7 @@
   document.documentElement.dataset.theme = localStorage.getItem('pr-triage.theme') || 'auto';
 </script>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="agent.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -35,6 +36,7 @@
     <span class="bar bar-end">
       <span id="notice" role="status"></span>
       <span id="status" role="status"></span>
+      <button id="reload" title="Reload the table from the local database">Reload</button>
       <select id="theme" title="Theme" aria-label="Theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
       <span class="nowrap" id="sync-box"><button id="sync" aria-describedby="sync-card"><span class="sync-fill"></span><span class="sync-label">Sync</span></button><button id="sync-full" aria-describedby="sync-card" title="Full sync: read all facts of each open PR, and the permissions">Full</button> <span id="sync-info" class="muted"></span> <span id="sync-error" class="bad"></span></span>
     </span>
@@ -49,9 +51,9 @@
     <thead></thead>
     <tbody><tr><td class="muted">Loading.</td></tr></tbody>
   </table>
-  <div id="empty" hidden>No PRs match. <button id="clear-all">Clear search and filters</button></div>
+  <div id="empty" hidden>No PRs match. <button id="clear-all">Show all PRs</button></div>
 </main>
-<aside id="panel" hidden></aside>
 </div>
+<dialog id="panel" aria-labelledby="pr-title"></dialog>
 </body>
 </html>

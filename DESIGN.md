@@ -9,14 +9,14 @@ long, and give the maintainer a head start on each review.
 ## Non-goals
 
 - The tool writes to GitHub only when the user starts the write in the UI: the change of the
-  assignees of a PR (`assign.py`), and the review of the user (`review.py`): pending inline comments
-  and replies, their delete, the submit or the discard of the review, the queue command comment
+  assignees of a PR (`assign.py`), and the review of the user (`review.py`): pending or standalone inline
+  comments and replies, deletion of pending comments, the submit or the discard of the review, the queue command comment
   after an approval, a comment on the PR, the reactions of the user, and the edit of a text of the
   PR (the title, the description, a comment, a review or an inline comment); and the state of a
   PR (`review.py`): the close, with an optional comment first, and the change between draft and
   ready for review. All other GitHub access is read only.
-- In the local checkout of a repository, the tool writes only refs under `refs/triage/*` and git
-  objects. It does not change other refs, the index or the working tree.
+- Sync and fetch write Git objects and refs under `refs/triage/*`. AI reviews use a separate
+  workspace under `.worktrees/triage-pr-<number>` in the configured checkout.
 - The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
 - The frontend has no build step. Libraries are vendored files under `web/vendor/`.
 
@@ -143,18 +143,17 @@ author. Bot comments, commands, assignments, labels and merges of the base branc
 A **command** is a comment that starts with `@mergifyio`, or a comment whose text is the
 `queue_command` of the repository.
 
-- A draft has no wait.
-- No review contact: the wait starts at the last `ready_for_review` event, else when the PR opened.
-- The author acted after the last review contact: the wait starts at the first such action. An
-  action is a force push, a commit that is not a merge, a comment or a review by the PR author, or
-  a `ready_for_review` event by anyone. The author of a commit is its commit author login.
-  Commands are not actions. Pending reviews are ignored.
-- Otherwise: the wait starts at the last review contact.
+- A draft has no wait. Opening the PR or marking it ready starts a maintainer wait.
+- The first reviewer contact starts an author wait. Further contacts do not reset it.
+- The first author action after contact starts a new maintainer wait. An action is a force push,
+  a non-merge commit, a comment or a review by the author. Commands and pending reviews do not count.
+- Approval leaves the PR with maintainers for the queue command.
 
-Sync stores `wait_since` and `wait_rule` (`opened`, `ready`, `author_acted`, `contact`). Sync also
-stores `mech_waiting` (`maintainer`, `author`, `none`), the state from GitHub events alone: `none` for a
-draft, `author` for `contact`, else `maintainer`. An approved ready PR is `maintainer`, because it
-needs the queue command.
+Sync saves the start and cause for each party in `wait_starts`. The table uses the start for the
+party in **Waiting on**. If the assessment identifies a reviewer handoff, the maintainer wait
+continues. Without a known start the table shows no duration. Comments can be ambiguous, so
+the duration is an estimate. `mech_waiting`, `wait_since` and `wait_rule` describe the inference
+from GitHub events alone.
 
 ### Other derived facts
 
@@ -218,7 +217,7 @@ An empty diff, or two commits with no merge base, gives the empty id. The empty 
 other id, also not another empty id.
 
 After the conflict step, sync computes the id of the head of each open PR and of the head of its
-current assessment, if the table `diff_ids` does not have it. Between the two phases of a sync, a
+current assessment. The cache key is the repository, base branch and head commit. Between the two phases of a sync, a
 PR whose new head has no id keeps the head before it in its facts (`head_before`, not in the
 Row), and the staleness uses that head, so that the stale value does not change twice.
 The one `git fetch` of the conflict
@@ -239,6 +238,7 @@ assessment is rejected as a whole, with a message for each error. `triage schema
   "repo": "gfx-rs/wgpu",
   "number": 11205,
   "head_sha": "0123abcd...",
+  "base_ref": "trunk",
   "depth": "deep",
   "classification": "ready",
   "waiting_on": {"kind": "maintainer", "who": ["cwfitzgerald"], "why": "Needs a member approval."},
@@ -269,7 +269,7 @@ assessment is rejected as a whole, with a message for each error. `triage schema
 | `related[].relation` | `duplicates`, `competes`, `depends_on`, `blocks`, `related` |
 | `model` | `opus`, `sonnet`, `haiku`, `other`; optional |
 
-Required: `repo`, `number`, `head_sha`, `depth`, `classification`, `waiting_on`, `next_action`,
+Required: `repo`, `number`, `head_sha`, `base_ref`, `depth`, `classification`, `waiting_on`, `next_action`,
 `summary`; `summary` and `next_action` are not empty. If `serious_fix` is true, `impact` is `high`.
 `head_sha` must be the head that the assessment read; submit rejects an unknown PR.
 `read_at` is optional: the `read_at` of the context that the assessment read. Submit stores it as
@@ -295,7 +295,7 @@ The frontend owns all display labels.
 The current assessment of a PR is the newest one. `stale` is one of:
 
 - `new`: no assessment.
-- `code`: the head changed after the assessment, and the diff ids of the two heads are not both
+- `code`: the base branch changed, or the head changed and the two diff ids are not both
   known and equal (see "Diff ids").
 - `conversation`: not `code`, and `last_conversation_at` is after the assessment. Commits and
   pushes are not conversation.
@@ -307,7 +307,7 @@ base branch does not make it stale.
 
 ### Tier
 
-`triage worklist` gives the depth that each stale open PR needs. It skips PRs in the merge queue.
+`triage worklist` gives the depth that each stale open PR needs. It also includes fresh PRs with a deep request. It skips PRs in the merge queue.
 
 - `status`: drafts and bot PRs.
 - `deep`: ready PRs with `mech_waiting = maintainer`, and PRs for which the user requested a deep pass.
@@ -331,9 +331,10 @@ One row for each PR: `note`, `pinned`, `override_classification`, `override_wait
 as `waiting_on`), `snoozed_until` (date), `snooze_until_change` (bool), `deep_requested` (bool).
 A PR is snoozed until the end of the `snoozed_until` date in local time. Sync clears a snooze when
 that date has passed on the local clock, as the UI computes it, or when `snooze_until_change` is set and the head or `last_human_activity_at` differs from
-its value when the snooze was set. `triage submit` clears `deep_requested` when it stores a `deep` assessment.
-The effective classification and waiting-on are the override if set, else the assessment. The row
-keeps both, so the UI can show that the LLM disagrees with an override.
+its value when the snooze was set. A deep request ends when a fresh `deep` or `reviewed`
+assessment becomes current. Manual overrides take priority. On an open, non-draft PR, a direct
+review request takes priority over the assessment for Waiting on me. Without an assessment,
+assignment counts when the event history points to a maintainer.
 
 ## CLI
 
@@ -342,8 +343,8 @@ keeps both, so the UI can show that the LLM disagrees with an override.
 | `triage serve [--port N]` | Start the server and print the URL. |
 | `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
 | `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, areas, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
-| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, current assessment, and `read_at`, the time of the read. One batched query. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
-| `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/base-<branch>`, in one `git fetch` that writes no other ref. Prints the diff command for each PR. |
+| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, current assessment, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
+| `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/bases/<escaped-branch>`, in one `git fetch` that writes no other ref. Verifies the stored commits and prints a diff command with both commit IDs. |
 | `triage submit FILE...` | Validate and store assessments. |
 | `triage schema` | Print the assessment JSON Schema. |
 
@@ -351,7 +352,8 @@ keeps both, so the UI can show that the LLM disagrees with an override.
 
 All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other than `127.0.0.1` or
 `localhost` get 400. A POST, PATCH or PUT body with a Content-Type other than `application/json` gets
-415; invalid JSON gets 400. API errors have the body `{error}`.
+415. Invalid JSON gets 400. API errors have the body `{error}`. The server checks the token
+owner before each GitHub write request. A mismatch with `me` returns 422.
 
 - `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits}`.
   - A `Repo` is `{slug, last_sync_at, last_full_sync_at, syncing, last_error, last_run,
@@ -370,7 +372,9 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
     `total` is null until the fill knows it.
   - `rate_limits` is `{core, graphql}`, each `{limit, remaining, used, reset}` (`reset` in epoch
     seconds); or `{error}` if the last read failed; or null before the first read.
-- `GET /api/rows` → `{rows: [Row]}`: all stored PRs of all repositories. The client sorts, groups, filters and searches.
+- `GET /api/rows` returns `{rows: [Row], assessment_id}`. With `?after=<assessment_id>`, the
+  response omits the rows if the latest assessment ID is unchanged. The visible table checks
+  every 15 seconds. Reload reads all local rows on demand.
 - `GET /api/history/{slug}/{number}` → `{assessments: [Assessment]}`, newest first.
 - `PATCH /api/user-state/{slug}/{number}` with the changed fields of the user state → the new `Row`.
   Null clears an override or `snoozed_until`. `snoozed_until` is `YYYY-MM-DD`.
@@ -429,12 +433,13 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
     `mine`.
   - An `event` (a commit, a force push, a label, and so on) has `text`.
 
-  `pending` is the pending review of the user as `{id, comments, commit}`, or null. `comments`
+  `pending` is the pending review of the user as `{id, comments, commit, snapshot}`, or null.
+  The snapshot hashes comment IDs and text. It is null if the discussion lacks comments. `comments`
   counts all its comments, also those in threads that the response does not have, and `commit` is
   the full commit id that the pending review is of. `older` counts the items of each connection
   after the newest 100, which are not read.
 - The server stores the two responses above in the table `panel_cache`, as gzip JSON with a stamp:
-  the head commit, the base branch and the path classes for the diff, `updated_at` for the discussion. A request
+  the head commit, merge base and path classes for the diff, `updated_at` for the discussion. A request
   gets the stored response if its stamp agrees with the row of the PR; `?fresh=1` builds it again.
   So the discussion is as old as the last sync, like the table, until the user reads it again.
   `triage serve` fills the store for the open PRs in the background at its start and after each
@@ -443,23 +448,28 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   the PR on GitHub, or removes the user, and stores the assignees that GitHub returns. It gives 422
   if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
   user that it cannot assign to the PR).
+- `GET /api/agent/{slug}/{number}` returns the saved turns for a PR. A POST to the same
+  endpoint starts a review, asks a question, replies, requests drafts, cancels a run or
+  deletes a review. The client sends the head, merge base and last turn ID. A follow-up
+  uses the selected review ID. Each item in `threads` has an ID, source text, label and
+  question. The model returns one private answer per ID with an optional draft.
+  The summary contains general feedback. These actions do not write to GitHub.
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review
   of the user, then the stored row (with the verdict that the write stored) and the discussion
   read again from GitHub (and stored). With `?discussion=0` the server does not read the
   discussion, and `discussion` is null; the bulk bar asks so, to save the read of about 3 GraphQL
   points and 1 to 2 s for each PR. A failure after the write on GitHub (the store of the
   verdict, the read of the discussion) does not fail the request: `error` tells so, and
-  `discussion` is null if its read failed. Each new comment goes
-  into the pending review of the user; the server makes that review first if there is none, so
-  nothing is published before the submit. `head` is the commit that the UI showed: the head of the
+  `discussion` is null if its read failed. The `thread` and `reply` actions add comments
+  to the pending review. The server creates the review if necessary. `head` is the commit that the UI showed: the head of the
   diff, or else the head of the row. `pending` is the pending review that the UI showed, as the
-  discussion gives it, or null; the server compares its `id` and `comments` with the pending review
-  on GitHub (all its comments) and refuses if they differ, so that no write publishes or deletes
-  comments that the user did not see. The actions and their bodies:
-  - `thread` `{head, path, line, side, start_line?, start_side?, body}`: a new thread on the lines.
-    `start_line` and `start_side` come together. If GitHub has another head, the server refuses,
+  discussion gives it, or null. Before submit or discard, the server compares the ID, count
+  and snapshot with GitHub. It refuses incomplete or different snapshots. The actions and their bodies:
+  - `thread` `{head, base, path, line, side, start_line?, start_side?, body}`: a new thread on the lines.
+    `start_line` and `start_side` come together. If the head or base commit changed, the server refuses,
     because the lines can differ.
   - `reply` `{thread, body}`: a reply to a thread of this PR.
+  - `inline` takes the same body as `thread` or `reply` and publishes one comment separately.
   - `edit` `{id, base, body}`: sets the markdown of `id`, the PR (its description), or a comment, a
     review or an inline comment of this PR, to `body`. `base` is the markdown that the edit started
     from; the server refuses if the text on GitHub is not `base` (line ends do not count), or if
@@ -520,7 +530,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
   "state": "open", "is_draft": false, "merge_queue": false,
   "created_at": "...", "updated_at": "...", "closed_at": null, "last_human_activity_at": "...",
   "last_conversation_at": "...",
-  "head_sha": "...", "base_ref": "trunk", "last_push_at": "...",
+  "head_sha": "...", "base_ref": "trunk", "base_sha": "...", "last_push_at": "...",
   "labels": ["area: naga"], "label_colors": {"area: naga": "0e8a16"}, "areas": ["naga", "vulkan"],
   "assignees": ["cwfitzgerald"], "review_requests": ["cwfitzgerald"],
   "approvals": [{"login": "x", "counts": true, "commit": "0a1b..."}], "changes_requested": ["y"], "review_decision": "REVIEW_REQUIRED",
@@ -549,7 +559,7 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Columns.** A checkbox column, which the user cannot hide, sort or move (see "Selection"), then
   pin, number, title, author, author type, LOC, test LOC, generated LOC, waiting on, wait (days),
   assignees, assigned, work left (the class), assessment depth, impact, review cost (the review effort), next action,
-  areas, CI, merge, approvals, agent disclosure, stale, opened, updated, state, labels, repo, closed.
+  areas, CI, merge, approvals, queue, agent disclosure, stale, opened, updated, state, labels, repo, closed.
   Each column has a width; a filler column takes the free width, and a wider table scrolls to the
   right. A dropdown shows and hides columns. Impact shows `Critical` for a PR with `serious_fix`.
   Assessment depth is a meter of four bars: one for `status`, two for `light`, three for `deep`,
@@ -564,16 +574,16 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   as pictures.
 - **Hover.** A cut cell or header shows in full on hover, over the cells to its right. The next
   action shows as a wrapped card.
-- **Side panel.** Two buttons at the right of the title cell open a panel at the right for that PR,
+- **Review dialog.** Two buttons at the right of the title cell open a dialog for that PR,
   at the discussion or at the diff. A third button refreshes the facts of the PR; it turns while
   the refresh runs, and the toolbar shows an error. The panel refreshes its PR when it opens, but
   not again within a minute of the last refresh of the PR; a refusal during a sync shows nothing.
   A row with a new head, base branch or state, from a refresh, a sync or a write, reads the diff
   tab again; a row with a new `updated_at` reads the discussion tab again.
-  The table keeps the rest of the width and still scrolls to its
-  last column. The panel edge drags to change the width. Escape closes the top layer: an open box,
-  then the panel. The panel reads both tabs when it opens; the tabs of the PR before stay in view,
-  inert, until the new ones are ready, and their boxes close. The header has two lines that do not
+  The dialog has a narrow margin over the blurred table. Maximize fills the window.
+  Restore size brings back the margin. Escape closes the top layer, first an open box,
+  then the dialog. Switching PRs clears both tabs while the new content loads.
+  The arrows or `j` and `k` move through visible rows and keep the selected tab. The header has two lines that do not
   wrap down to the smallest panel width: the title (cut with an ellipsis), a button that edits the
   title if the discussion has `body` (the editor shows in place of the title, and Enter saves), a
   link to GitHub, a button that refreshes the PR and reads both tabs again, and the close button;
@@ -641,7 +651,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     `RIGHT`; in the split view the column gives the side. A range that ends on a removed line starts
     on `LEFT`, so it cannot start on an added line. On `RIGHT` lines, `Suggest` puts a GitHub
     suggestion with the selected lines into the text, in a fence longer than each backtick run in
-    them. Cmd/Ctrl+Enter adds the comment to the pending review. The box follows its lines when the
+    them. Cmd/Ctrl+Enter queues the reply for AI, adds it to the pending review or opens
+    a preview, depending on the destination. The box follows its lines when the
     view scrolls or its size changes. It closes after the comment is sent, at Cancel and Escape (the
     focus goes back to the add button), when its tab hides or the PR changes, and when the rows
     change (a split, a wrap or an expand). A new thread changes only the rows of its lines.
@@ -649,7 +660,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     it until it is sent or empty, for at most 60 days. The verdict of the Review box stays also with
     an empty text. Each change of a draft reads the store again and changes only its key, so two
     tabs keep the drafts of each other; an expired entry or an entry of another form is removed. A
-    draft of a new thread keeps its target (the lines and sides): each line of its range has its add
+    draft of a new thread keeps its head, merge base, lines and sides. If the revision differs
+    or is unknown, the text stays available to copy or delete. On a match, each line has its add
     button marked, in both views and on both sides of a line, and a click on one of them, or
     `Continue`, opens that draft at its lines. While a write runs, the controls of its box are
     disabled, and a second send does nothing. If GitHub refuses the write, the error shows below the
@@ -689,8 +701,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Assignee picker.** The assignees in a table row and in the panel header are a button. It opens
   a box with a text search. The box lists the assigned people, then the people with triage
   permission or more, and then the typed text as a login, so that any user can be assigned. A click
-  on a person only marks the change. A second click on the assignees, or Enter in the empty search
-  field, closes the box and makes the marked changes on GitHub. Enter with text in the field marks
+  on a person marks the change. Apply, a second click on the assignees or Enter in an empty
+  search field sends the changes. Cancel discards them. Enter with text in the field marks
   the first person in the list. The row shows the new assignees at once; if GitHub refuses a
   change, the row goes back to the assignees that the server has and the toolbar shows the error.
   Escape, or a click outside the box, closes it with no change; after Escape the focus goes back to
@@ -698,7 +710,7 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Selection.** The checkbox of a row selects it, and a shift-click selects the range from the
   last row that the user toggled; the rows of the range take the new state of the clicked row. The
   checkbox in the header selects all rows that the table shows, or clears the selection if all are
-  selected. Escape clears the selection, unless the focus is in the side panel or a bulk action
+  selected. Escape clears the selection, unless the focus is in the review dialog or a bulk action
   runs. The selection holds
   over a render and a sync; a row that the table does not show (a filter, a collapsed group) leaves
   it. Selected rows have a pale yellow background.
@@ -722,17 +734,19 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   and its box says so.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
-- **Search and filter.** A text search over number, title, author, labels, summary and next action.
+- **Search and filter.** A text search over number, title, author, labels, summary, next action, notes and findings.
   A PR URL, `owner/repo#N` or `#N` matches only that PR, and finds it through filters and toggles.
   Filters for each discrete column. Toggles for drafts, bots, the PRs of the user, merge queue,
   snoozed and closed PRs; the last three are off by default.
 - **Views.** A named view holds sort, group, filters, search and visible columns. The column
   layout (order and widths) is global and is not part of a view; the server stores it. A column that
   the stored layout does not have goes after the column before it in the column list. The current state
-  is also in the URL. Built-in views: All, Waiting on me, Quick wins, Serious fixes, Long waits,
+  is also in the URL. Built-in views: All, Waiting on me, Quick wins, Ready to queue, Serious fixes, Long waits,
   Waiting on author, Unowned, Drafts, Mine, Needs assessment, Recently closed. Quick wins holds
   PRs of other authors with class `ready` or `mechanical` that wait on a maintainer, with a review
-  effort below `large` and no code change after the assessment.
+  effort below `large` and no code change after the assessment. Ready to queue shows open,
+  non-draft PRs with a configured queue command, green CI, no conflicts, GitHub approval and
+  your approval of the current head. It excludes queued and snoozed PRs.
 - **Row.** The number, and a GitHub icon at the right of the title cell, link to the PR on GitHub
   in a new tab. A click on the title or on the rest of the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
   that have no column, the assessment history, and the user controls (note, overrides, snooze, pin,

@@ -16,6 +16,53 @@ uv run triage serve           # start the UI at http://127.0.0.1:8765
 `triage.toml` holds the repositories and the path rules. The database is `var/triage.db`.
 `uv run triage --help` lists the commands.
 
+## Review a PR with AI
+
+Open **Diff** and select **Start review…**. Choose a model and a thinking level. The first
+review defaults to GPT-6 Astra. All models default to Medium. A review covers the full PR
+even when you have selected a single commit.
+
+**Astra** and **Sol** use the signed-in Codex CLI. **Opus** and **Fable** use the signed-in
+Claude CLI. Each PR gets a workspace under `.worktrees/triage-pr-<number>` in the
+configured checkout. The app creates a colocated jj workspace if the checkout uses jj
+and a detached Git worktree otherwise. Reviews and follow-ups reuse that directory.
+The app stops if it finds local changes there. Each CLI runs commands in its own
+sandbox, which can permit reads outside the workspace.
+
+Select **AI review** in the PR table to return to the conversation. Use the history menu
+to switch between reviews and standalone chat. **New review…** starts a separate review.
+Follow-ups and batches resume the selected review’s CLI session with its model and
+thinking level. Standalone questions share a session for the same PR revision.
+
+**Delete…** asks for confirmation and removes the selected review, its replies and drafts
+from the app. GitHub and the CLI session files stay unchanged.
+
+Each CLI stores its own session history on the server. Stopping a reply can leave the
+question in that session. For reviews created before session
+storage, the first follow-up starts a session with the saved findings and replies. Reviews
+without a recorded model use Astra at Medium.
+
+Open a numbered finding in the diff or read the private threads in **Discussion**.
+Select **Reply…** on a finding, a GitHub comment or a line of code. Drag **+** to select
+several lines. Choose **Queue for AI** to collect replies for the selected conversation.
+You can also select findings with the checkboxes. Add instructions for the whole batch
+and click **Send** or press Cmd/Ctrl+Enter. Enter starts a new line.
+
+The model answers in each thread. Click **Responded to #3** in the chat to open that
+answer. General feedback appears at the top of the AI panel and in **Discussion**.
+
+Select **Draft comments** to request private drafts for the batch. Select **Check drafts**
+to read and edit them. You control how each comment reaches GitHub.
+
+- **Add to review** saves an inline comment in your pending GitHub review or appends
+  a general comment to the local review summary. Select **Review** to check and submit it.
+- **Post comment…** opens a preview. Select **Post comment** to publish that comment.
+  If you change the text, check the new preview before posting.
+
+Expand **Activity** to inspect the prompt, commands and output. Drag the left edge of the
+review panel to resize it. Double-click the edge to reset its width. The app stores the
+transcript in SQLite. The review cannot post to GitHub or push changes.
+
 ## License
 
 MIT, Apache-2.0 or Zlib, at your option. See `LICENSE.MIT`, `LICENSE.APACHE` and `LICENSE.ZLIB`.

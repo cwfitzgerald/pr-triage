@@ -56,7 +56,12 @@ class Fake:
         out = {}
         for alias, conn, id_, cursor, rest in aliases:
             assert ("itemTypes" in rest) == (conn == "timelineItems")
-            out[alias] = {conn: self.follow[id_, conn, cursor]}
+            out[alias] = {
+                "headRefOid": "a" * 40,
+                "baseRefName": "trunk",
+                "updatedAt": "2026-01-02T00:00:00Z",
+                conn: self.follow[id_, conn, cursor],
+            }
         return out
 
 
@@ -149,7 +154,7 @@ def test_delete_old_prunes_diff_ids(repo, conn):
         "VALUES ('o/r', 1, '2026-01-01T00:00:00Z', 'h0', '{}')"
     )
     for repo_slug, head in [("o/r", "h0"), ("o/r", "h1"), ("o/r", "gone"), ("x/y", "gone")]:
-        conn.execute("INSERT INTO diff_ids VALUES (?, ?, 'id')", (repo_slug, head))
+        conn.execute("INSERT INTO diff_ids VALUES (?, 'trunk', ?, 'id')", (repo_slug, head))
     sync.delete_old(conn, repo, 30)
     rows = conn.execute("SELECT repo, head_sha FROM diff_ids ORDER BY repo, head_sha")
     assert [tuple(r) for r in rows] == [("o/r", "h0"), ("o/r", "h1"), ("x/y", "gone")]
@@ -205,6 +210,7 @@ def test_changed(repo):
     f = facts.build(repo, n)
     assert not sync.changed(f, n)
     assert sync.changed(None, n)
+    assert sync.changed({k: v for k, v in f.items() if k != "wait_starts"}, n)
     assert sync.changed(f | {"state": "closed"}, n)
     for k, v in [("updatedAt", "x"), ("headRefOid", "b" * 40), ("baseRefName", "x")]:
         assert sync.changed(f, n | {k: v})
@@ -222,18 +228,18 @@ def test_head_before_holds_the_staleness(repo, conn, tmp_path, monkeypatch):
     store_pr(conn, old, facts.build(repo, old))
     conn.execute(
         "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
-        "VALUES ('o/r', 1, '2026-01-05T00:00:00Z', ?, '{}')",
+        "VALUES ('o/r', 1, '2026-01-05T00:00:00Z', ?, '{\"base_ref\": \"trunk\"}')",
         ("a" * 40,),
     )
-    conn.execute("INSERT INTO diff_ids VALUES ('o/r', ?, 'same')", ("a" * 40,))
+    conn.execute("INSERT INTO diff_ids VALUES ('o/r', 'trunk', ?, 'same')", ("a" * 40,))
     with conn:
         sync.store(conn, repo, [new], [], {1: json.loads(stored_facts(conn))})
     row = db.row(conn, "o/r", 1)
     assert row["head_sha"] == "b" * 40 and row["stale"] == "fresh" and "head_before" not in row
     # The git steps find the same diff id for the new head, and drop the head before.
-    monkeypatch.setattr(sync, "diff_id_todo", lambda *a: ([("base", "b" * 40)], {}))
+    monkeypatch.setattr(sync, "diff_id_todo", lambda *a: ([("trunk", "base", "b" * 40)], {}))
     monkeypatch.setattr(sync, "find_conflicts", lambda *a: ({}, [], None))
-    monkeypatch.setattr(sync, "find_diff_ids", lambda *a: [("o/r", "b" * 40, "same")])
+    monkeypatch.setattr(sync, "find_diff_ids", lambda *a: [("o/r", "trunk", "b" * 40, "same")])
     sync.sync_git(conn, repo, [new])
     assert "head_before" not in json.loads(stored_facts(conn))
     assert db.row(conn, "o/r", 1)["stale"] == "fresh"

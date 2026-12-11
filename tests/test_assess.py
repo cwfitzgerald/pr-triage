@@ -12,6 +12,7 @@ def valid(**over) -> dict:
         "repo": "o/r",
         "number": 1,
         "head_sha": HEAD,
+        "base_ref": "trunk",
         "depth": "deep",
         "classification": "ready",
         "waiting_on": {"kind": "maintainer", "who": ["bob"], "why": "Needs approval."},
@@ -23,7 +24,7 @@ def valid(**over) -> dict:
 
 
 def put_pr(conn):
-    f = {"head_sha": HEAD, "last_human_activity_at": None}
+    f = {"head_sha": HEAD, "base_ref": "trunk", "last_human_activity_at": None}
     conn.execute("INSERT INTO prs VALUES ('o/r', 1, 'id', 'open', NULL, ?)", (json.dumps(f),))
 
 
@@ -81,7 +82,10 @@ def test_submit_warns_on_old_head(conn):
 
 def test_submit_accepts_old_head_with_same_diff_id(conn):
     put_pr(conn)
-    conn.execute("INSERT INTO diff_ids VALUES ('o/r', ?, 'x'), ('o/r', ?, 'x')", (HEAD, "b" * 40))
+    conn.execute(
+        "INSERT INTO diff_ids VALUES ('o/r', 'trunk', ?, 'x'), ('o/r', 'trunk', ?, 'x')",
+        (HEAD, "b" * 40),
+    )
     assert assess.submit(conn, [valid(head_sha="b" * 40)]) == []
     assert db.row(conn, "o/r", 1)["stale"] == "fresh"
 
