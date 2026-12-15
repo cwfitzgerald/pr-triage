@@ -113,8 +113,10 @@ def cmd_fetch(cfg: config.Config, args) -> None:
 def cmd_assess(cfg: config.Config, args) -> None:
     if args.numbers and args.slug is None and len(cfg.repos) > 1:
         raise SystemExit("--pr needs a repository slug")
-    if args.numbers and (args.all or args.stale):
-        raise SystemExit("--pr excludes --all and --stale")
+    if args.numbers and args.all:
+        raise SystemExit("--pr and --all exclude each other")
+    if args.stale and (args.numbers or args.all):
+        raise SystemExit("--stale excludes --pr and --all")
     conn = db.connect(cfg.db_path)
     client = github.Client(github.token(cfg.root))
     codex.configure(cfg.model_processes)
@@ -139,7 +141,7 @@ def cmd_assess(cfg: config.Config, args) -> None:
             f"{report['retried']} retried, {report['cut']} with cut texts"
         )
         print("usage: " + ", ".join(f"{k} {v}" for k, v in sorted(report["usage"].items())))
-        print(f"cost reported by the CLI: ${report['cost_usd']:.2f}")
+        print(f"cost that claude reports: ${report['cost_usd']:.2f}")
         for f in report["flags"]:
             print(f"  {f['repo']}#{f['number']}: {', '.join(f['flags'])}")
         if report["stopped"]:

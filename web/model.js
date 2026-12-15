@@ -338,7 +338,7 @@ export function tokenText(usage) {
   return parts.filter(([k]) => usage?.[k]).map(([k, label]) => `${tokens(usage[k])} ${label}`).join(', ') || 'none';
 }
 
-/** A cost that the CLI reports, such as `~$0.42`. On a plan it is an estimate. */
+/** A cost that claude reports, such as `~$0.42`. With a subscription it is an estimate. */
 export const costText = (usd) => `~$${usd.toFixed(2)}`;
 
 /** A duration such as `42s`, `23m` or `2h 5m`, in the style of the ages. */

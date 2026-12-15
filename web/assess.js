@@ -46,10 +46,20 @@ function swap(el, next) {
   if (next.textContent !== el.textContent) el.replaceChildren(...next.childNodes);
 }
 
+/**
+ * Shows `lines` in the list `el`. If the PRs are the same, it changes only their states, so that
+ * focus stays while the running times change.
+ */
+function swapList(el, lines) {
+  const same = lines.length === el.children.length && lines.every((l, i) => el.children[i].dataset.key === l.dataset.key);
+  if (!same) return el.replaceChildren(...lines);
+  lines.forEach((l, i) => el.children[i].lastChild.replaceWith(l.lastChild));
+}
+
 /** A line of the list: the PR, which opens its row, and a state. */
 function line(key, state, cls) {
   const name = meta.repos.length > 1 ? key : `#${key.split('#')[1]}`;
-  return h('li', null,
+  return h('li', { 'data-key': key },
     h('button', { onclick: () => hooks.reveal(key) }, name),
     h('span', { class: 'assess-title' }, byKey.get(key)?.title ?? ''),
     h('span', { class: cls ?? 'muted', title: state }, state));
@@ -69,15 +79,15 @@ function draw() {
       fact('Phase', PHASES[run.phase] ?? 'Starting'),
       fact('Done', `${run.done} / ${run.total ?? '?'}${run.failed ? `, ${run.failed} failed` : ''}`),
       fact('Elapsed', since(run.started_at)),
-      eta != null && fact('Left', `about ${duration(eta)}`),
+      eta > 0 && fact('Left', `about ${duration(eta)}`),
       fact('Tokens', tokenText(run.usage)),
       run.cost_usd > 0 && fact('Cost', costText(run.cost_usd))));
-    swap(list, h('ul', null, assessItems(run).map((i) => {
+    swapList(list, assessItems(run).map((i) => {
       const state = i.state === 'running' ? `running ${since(i.started_at)}`
         : i.state === 'failed' ? `failed: ${i.reason}`
         : i.state === 'done' ? `done in ${duration((Date.parse(i.finished_at) - Date.parse(i.started_at)) / 1000)}` : 'queued';
       return line(rowKey(i), state, i.state === 'failed' ? 'bad' : i.state === 'running' ? null : 'muted');
-    })));
+    }));
     report.replaceChildren();
     return;
   }
@@ -87,7 +97,7 @@ function draw() {
   start.textContent = `Start ${picked.length}`;
   start.disabled = picked.length === 0;
   swap(facts, h('dl', null, s && fact('Model', `${s.model} · effort ${s.effort} · ${s.processes} at a time`)));
-  swap(list, h('ul', null, picked.map((r) => line(rowKey(r), LABELS.stale[r.stale]))));
+  swapList(list, picked.map((r) => line(rowKey(r), LABELS.stale[r.stale])));
   const last = meta.last_assess;
   if (!last) {
     report.replaceChildren();

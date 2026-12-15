@@ -495,13 +495,14 @@ def assess(
     effort: str,
     cancel: threading.Event,
     started: Callable[[], None] = lambda: None,
-) -> tuple[object, dict, str, float | None]:
-    """Run one triage pass process on `document`. Return `(raw, usage, model_used, cost_usd)`.
+) -> tuple[object, dict, str, float | None, int | None]:
+    """Run one triage pass process on `document`.
 
-    `raw` is the structured output, which the caller validates. `cost_usd` is the cost that the
-    CLI reports, or None. `started` is called when the process starts, after the wait for a model
-    slot. The process runs in an empty directory with the environment `ASSESS_ENV`. Raise
-    `CodexError` if the CLI fails, and `TaskError` if it fails only on this input.
+    Return `(raw, usage, model_used, cost_usd, duration_ms)`. `raw` is the structured output, which
+    the caller validates. `cost_usd` and `duration_ms` are what the CLI reports, or None. `started`
+    is called when the process starts, after the wait for a model slot. The process runs in an
+    empty directory with the environment `ASSESS_ENV`. Raise `CodexError` if the CLI fails, and
+    `TaskError` if it fails only on this input.
     """
     if cancel.is_set():
         raise Cancelled("Assessment cancelled")
@@ -523,8 +524,8 @@ def assess(
             stderr=subprocess.PIPE,
             start_new_session=True,
         )
-        started()
         try:
+            started()
             _read(
                 process,
                 _quiet,
@@ -544,4 +545,6 @@ def assess(
     model_used = next(iter(result.get("modelUsage") or {}), model)
     cost = result.get("total_cost_usd")
     cost = float(cost) if isinstance(cost, int | float) else None
-    return result["structured_output"], usage, model_used, cost
+    duration = result.get("duration_ms")
+    duration = duration if isinstance(duration, int) else None
+    return result["structured_output"], usage, model_used, cost, duration

@@ -140,7 +140,7 @@ div.bar + div.bar { margin-top: 4px; }
 .assess-list button { padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
 .assess-report { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .assess-report:empty { display: none; }
-/* The mark sits in the free space at the left of the right-aligned number. A sticky cell also holds it. */
+/* The mark sits in the free space at the left of the right-aligned number. A sticky cell is also a containing block. */
 :where(td.col-number) { position: relative; }
 .assess-mark { position: absolute; left: 4px; color: var(--accent); font-size: 0.75em; }
 .assess-mark.queued { color: var(--muted); }

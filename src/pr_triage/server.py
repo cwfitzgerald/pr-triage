@@ -596,8 +596,8 @@ def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starle
             return JSONResponse({"error": f"unknown repository {slug}"}, status_code=404)
         if body.get("numbers") and slug is None:
             return JSONResponse({"error": "numbers need a slug"}, status_code=400)
-        if body.get("numbers") and body.get("stale"):
-            return JSONResponse({"error": "numbers and stale exclude each other"}, status_code=400)
+        if body.get("stale") and (body.get("numbers") or body.get("all")):
+            return JSONResponse({"error": "stale excludes numbers and all"}, status_code=400)
         if not syncer.start_assess(body):
             return JSONResponse({"error": "a triage pass is running"}, status_code=409)
         return JSONResponse({"started": True}, status_code=202)

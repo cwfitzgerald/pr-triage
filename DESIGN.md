@@ -28,6 +28,7 @@ long, and give the maintainer a head start on each review.
 | --- | --- | --- |
 | Config | `triage.toml` | Repositories, the user login, maintainers, path rules. |
 | Database | `var/triage.db` (SQLite) | PR facts, assessments, user state, saved views, AI reviews, drafts. |
+| Last pass | `var/last-assess.json` | The report of the last triage pass of the server. |
 | Review builds | `var/review/<owner>-<name>/target` | The cargo target directory of the AI review. |
 | Sync | `src/pr_triage/sync.py` | Reads GitHub with batched GraphQL and writes PR facts. No LLM. |
 | CLI | `uv run triage <command>` | Interface for the user and for the `pr-review` skill. |
@@ -348,21 +349,22 @@ fresh, drafts or queued.
    `PATH`, the run stops, and the PRs that remain do not go on the failure list.
 
 The status of a run gives the phase (`fetch`, `read` or `assess`), and the state of each
-candidate: `queued`, `running` (its process runs: the wait for a model slot is over), `done` or
+candidate: `queued`, `running` (its process started, after the wait for a model slot), `done` or
 `failed` with the reason, each with its start and end times.
 
-The report gives the counts (assessed, failed, retried, with cut texts), the failures with
-reasons, the summed token usage, the summed cost that the CLI reports (`total_cost_usd`, an
-estimate on a plan), the new flags (`trivial`, `serious_fix`, `injection`, `close`), the reason of
-a stop, and the start and end times of the run.
+The report gives the counts (assessed, failed, retried, with cut texts), the failures with reasons,
+the summed token usage, the summed cost that the CLI reports (`total_cost_usd`, an estimate with a
+subscription), the new flags (`trivial`, `serious_fix`, `injection`, `close`), the reason of a stop,
+and the start and end times of the run.
 
 ### Storage
 
-`assessments` has `id`, `uid` (32 random hex digits, the same on each machine), `repo`,
-`number`, `assessed_at` (the time of the read of the conversation), `head_sha` and `data`. `data` holds the validated output, `base_ref`, `model` (the
-model that the CLI reports) and `meta`: `{prompt, diff_complete, diff_error, omitted, retried,
-cuts, usage, cost_usd, duration_ms}`. `cost_usd` is the cost that the CLI reports, or null.
-`duration_ms` is the run time of the process that gave the output. `diff_error` is the reason why the app has no diff, or null. `meta.prompt` is the
+`assessments` has `id`, `uid` (32 random hex digits, the same on each machine), `repo`, `number`,
+`assessed_at` (the time of the read of the conversation), `head_sha` and `data`. `data` holds the
+validated output, `base_ref`, `model` (the model that the CLI reports) and `meta`: `{prompt,
+diff_complete, diff_error, omitted, retried, cuts, usage, cost_usd, duration_ms}`. `cost_usd` and
+`duration_ms` are the cost and the run time that the CLI reports for the process that gave the
+output, or null. `diff_error` is the reason why the app has no diff, or null. `meta.prompt` is the
 first 12 hex digits of the SHA-256 of the prompt and the guidance.
 
 ### Rules for model output
@@ -482,7 +484,7 @@ that machine keeps its database, but until its next cycle the store lacks it.
 | `triage serve [--port N] [--allow-host NAME]...` | Start the server and print the URL. `--allow-host` adds a host name that the server accepts (see "HTTP API"). |
 | `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
 | `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
-| `triage assess [SLUG] [--pr N]... [--all] [--dry-run] [--model ID]` | Run the triage pass on the candidates and print the report. `--pr` assesses only the named open PRs, also a fresh one, a draft or a queued one, and needs `SLUG` when the config has more than one repository; `--all` (not with `--pr`) adds each fresh open PR that is not a draft and not queued. `--stale KIND` (repeatable, not with `--pr`) takes only the PRs with these values of `stale`. `--dry-run` builds the documents, prints the size of each, `diff.complete` and the omitted files, and runs no model. `--model` defaults to `claude-sonnet-5-5`. Ctrl-C stops the run. |
+| `triage assess [SLUG] [--pr N]... [--stale KIND]... [--all] [--dry-run] [--model ID]` | Run the triage pass on the candidates and print the report. `--pr` assesses only the named open PRs, also a fresh one, a draft or a queued one, and needs `SLUG` when the config has more than one repository; `--all` (not with `--pr`) adds each fresh open PR that is not a draft and not queued. `--stale KIND` (not with `--pr` or `--all`) takes only the PRs with these values of `stale`. `--dry-run` builds the documents, prints the size of each, `diff.complete` and the omitted files, and runs no model. `--model` defaults to `claude-sonnet-5-5`. Ctrl-C stops the run. |
 | `triage store` | Run a cycle with the store and print the counts of merged documents, puts, deletes and lost local values. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/bases/<escaped-branch>`, in one `git fetch` that writes no other ref. Verifies the stored commits and prints a diff command with both commit IDs. |
 
@@ -534,11 +536,11 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   repositories. It is a quick sync, or a full sync with `full: true`; a repository with no full
   sync yet gets a full sync, because a quick sync does not read all facts. One sync runs at a time; a
   second request gets 409. `GET /api/meta` reports progress.
-- `POST /api/assess` with `{slug?, numbers?, stale?, all?}` → starts a triage pass in the
-  background (see "Run"); `numbers` needs `slug`. `stale` holds one or more of `new`, `code` and
-  `conversation`, and limits the candidates to them; it excludes `numbers`. One pass runs at a time in the server; a second request gets
-  409. A pass, a sync and a refresh can run at the same time, and a CLI pass runs beside a pass
-  of the server.
+- `POST /api/assess` with `{slug?, numbers?, stale?, all?}` → starts a triage pass in the background
+  (see "Run"); `numbers` needs `slug`. `stale` holds one or more of `new`, `code` and
+  `conversation`, and limits the candidates to them; it excludes `numbers` and `all`. One pass runs
+  at a time in the server; a second request gets 409. A pass, a sync and a refresh can run at the
+  same time, and a CLI pass runs beside a pass of the server.
   `DELETE /api/assess` stops the pass: the running processes stop, and their PRs are not stored.
   The rows of a pass come through `GET /api/rows?after=`; `rows_version` does not change.
 - `POST /api/refresh/{slug}/{number}` with `{}` → `{row, error}`: refreshes the PR (see "GitHub
@@ -959,14 +961,14 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   `Superseded` or `Duplicate` flag. Needs assessment holds the stale PRs that are not drafts. Ready to queue shows open,
   non-draft PRs with a configured queue command, green CI, no conflicts, GitHub approval and
   your approval of the current head. It excludes queued and snoozed PRs.
-- **Row.** The number, and a GitHub icon at the right of the title cell, link to the PR on GitHub
-  in a new tab. A click on the title or on the rest of the row opens the expanded area: the
-  findings (`path:line`, then the text), the flags with their reasons, the injection quote and
-  the close link, the summary; the facts that have no column, with `Diff read` (complete, or the
-  files left out) and `Assessed` (date, model, run time and cost); the user controls (note, waiting override,
+- **Row.** The number, and a GitHub icon at the right of the title cell, link to the PR on GitHub in
+  a new tab. A click on the title or on the rest of the row opens the expanded area: the findings
+  (`path:line`, then the text), the flags with their reasons, the injection quote and the close
+  link, the summary; the facts that have no column, with `Diff read` (complete, or the files left
+  out) and `Assessed` (date, model, run time and cost); the user controls (note, waiting override,
   snooze, pin, `Copy review prompt`, `Assess again`, which runs the pass on this PR); and the
-  history, one line for each assessment (date, model, waiting on, flags) that opens to the
-  summary and the findings. `why` shows only on the Waiting on hover.
+  history, one line for each assessment (date, model, waiting on, flags) that opens to the summary
+  and the findings. `why` shows only on the Waiting on hover.
 - **Assess.** Next to Sync, `Assess N` shows the N candidates of the triage pass. A click opens
   the Assess card below it; a click outside the card, Escape or a second click closes it. While a
   pass runs, the button shows `Assessing D/T` with a fill and `Stop`, and the table loads each new

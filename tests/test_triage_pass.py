@@ -99,7 +99,7 @@ def fake_model(monkeypatch, answers):
             raise codex.Cancelled("stopped")
         if isinstance(answer, Exception):
             raise answer
-        return answer, {"input_tokens": 10, "output_tokens": 2}, model, 0.25
+        return answer, {"input_tokens": 10, "output_tokens": 2}, model, 0.25, 900
 
     monkeypatch.setattr(triage_pass.codex, "assess", assess)
     return calls
@@ -148,7 +148,7 @@ def test_run_assesses_stores_and_reports(setup, conn, monkeypatch):
     assert a["summary"].endswith("…") and a["waiting_on"]["kind"] == "maintainer"
     assert a["meta"]["retried"] is True and a["meta"]["cuts"] == ["summary"]
     assert a["meta"]["diff_complete"] is True and a["meta"]["diff_error"] is None
-    assert a["meta"]["cost_usd"] == 0.25 and a["meta"]["duration_ms"] >= 0
+    assert a["meta"]["cost_usd"] == 0.25 and a["meta"]["duration_ms"] == 900
     assert len(a["meta"]["prompt"]) == 12
     # The fresh PRs are no candidates now; --all and named PRs are.
     assert db.candidates(conn, "o/r") == []

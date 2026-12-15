@@ -675,7 +675,7 @@ async function startAssess(body = {}) {
     return;
   }
   pollShown = ++pollSeq;
-  app.meta.assess = { phase: null, done: 0, total: null, failed: 0, usage: {}, cost_usd: 0, items: [], started_at: new Date().toISOString() };
+  app.meta.assess = { done: 0, total: null, failed: 0, started_at: new Date().toISOString() };
   renderAssess();
   pollMeta();
 }

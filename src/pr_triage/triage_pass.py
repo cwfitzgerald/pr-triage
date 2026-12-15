@@ -11,7 +11,6 @@ import re
 import sqlite3
 import subprocess
 import threading
-import time
 from collections.abc import Callable
 from concurrent import futures
 from pathlib import Path
@@ -278,8 +277,6 @@ class _Tracker:
             }
             for slug, n in keys
         }
-        # The monotonic start of the process of each running item.
-        self.clocks = {}
         self.lock = threading.Lock()
 
     def step(self, phase: str) -> None:
@@ -291,13 +288,7 @@ class _Tracker:
     def start(self, key: tuple) -> None:
         with self.lock:
             self.items[key] |= {"state": "running", "started_at": db.now(), "finished_at": None}
-            self.clocks[key] = time.monotonic()
             self._emit()
-
-    def elapsed(self, key: tuple) -> int:
-        """The run time of the process of a running item, in ms."""
-        with self.lock:
-            return round((time.monotonic() - self.clocks[key]) * 1000)
 
     def finish(self, key: tuple, reason: str | None = None) -> None:
         """Mark the item done, or failed with `reason`."""
@@ -323,7 +314,7 @@ class _Tracker:
         )
 
 
-def _prepare(cfg, conn, client, repo, rows, tracker, cancel) -> list[dict]:
+def _prepare(cfg, conn, client, repo, rows, report, tracker, cancel) -> list[dict]:
     """Fetch the PR heads, read the conversations and build the documents of `rows`."""
     fetch_error = None
     tracker.step("fetch")
@@ -339,7 +330,7 @@ def _prepare(cfg, conn, client, repo, rows, tracker, cancel) -> list[dict]:
     tracker.step("read")
     for i in range(0, len(rows), READ_BATCH):
         if cancel.is_set():
-            tracker.report["stopped"] = "cancelled"
+            report["stopped"] = "cancelled"
             break
         batch = rows[i : i + READ_BATCH]
         try:
@@ -409,7 +400,7 @@ def run(
     items = []
     for repo, rows in selected:
         if rows:
-            items += _prepare(cfg, conn, client, repo, rows, tracker, cancel)
+            items += _prepare(cfg, conn, client, repo, rows, report, tracker, cancel)
     if dry_run:
         report["documents"] = [
             {
@@ -454,7 +445,7 @@ def run(
                     it, key, attempt = pending.pop(future)
                     row = it["row"]
                     try:
-                        raw, usage, model_used, cost = future.result()
+                        raw, usage, model_used, cost, duration = future.result()
                     except codex.Cancelled:
                         continue
                     except FileNotFoundError:
@@ -495,7 +486,7 @@ def run(
                         "cuts": cuts,
                         "usage": usage,
                         "cost_usd": cost,
-                        "duration_ms": tracker.elapsed(key),
+                        "duration_ms": duration,
                     }
                     data = value | {"base_ref": row["base_ref"], "model": model_used, "meta": meta}
                     assess.store(
