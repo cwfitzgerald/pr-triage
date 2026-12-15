@@ -1,4 +1,7 @@
-"""Run review models with read-only tools and retain their public output."""
+"""Run review models with read-only tools and retain their public output.
+
+Also run the triage pass: one Claude process for each PR, with no tools.
+"""
 
 import contextlib
 import json
@@ -36,6 +39,11 @@ SECRETS = (
     "~/.docker/config.json",
     "~/Library/Keychains",
 )
+ASSESS_TIMEOUT = 5 * 60
+# The environment of a pass process: the variables that the CLI login needs, and no tokens.
+ASSESS_ENV = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR", "CLAUDE_CONFIG_DIR")
+# The model processes that run at the same time in this process. `configure` sets the size.
+SLOTS = threading.BoundedSemaphore(2)
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -70,6 +78,10 @@ class CodexError(RuntimeError):
 
 class Cancelled(CodexError):
     """The caller cancelled the review."""
+
+
+class TaskError(CodexError):
+    """The process failed on this input, such as by a timeout. The CLI itself works."""
 
 
 # The line before the text of the user's `CLAUDE.md` in the system prompt.
@@ -239,10 +251,14 @@ def _claude_event(event: dict, emit: Callable[[dict], None], commands: dict) -> 
     kind = event.get("type")
     if kind == "result":
         if event.get("is_error") or event.get("subtype") != "success":
-            raise CodexError("Claude review failed: " + str(event.get("errors", [])))
+            detail = " ".join(str(event.get(k)) for k in ("errors", "result") if event.get(k))
+            # An error result with the subtype `success`, such as a lost login, is a CLI error. A
+            # prompt that is too long is not.
+            task = event.get("subtype") != "success" or "prompt is too long" in detail.lower()
+            raise (TaskError if task else CodexError)("Claude review failed: " + detail)
         result = event.get("structured_output")
         if result is None:
-            raise CodexError("Claude did not return a structured review")
+            raise TaskError("Claude did not return a structured review")
         text = json.dumps(result)
         emit({"kind": "assistant", "text": text})
         return text
@@ -269,6 +285,31 @@ def _claude_event(event: dict, emit: Callable[[dict], None], commands: dict) -> 
                     text = content if isinstance(content, str) else json.dumps(content)
                     emit({"kind": "tool", "title": "Command", "text": f"{command}\n{text}"})
     return None
+
+
+def configure(model_processes: int) -> None:
+    """Set the count of model processes that can run at the same time."""
+    global SLOTS
+    SLOTS = threading.BoundedSemaphore(model_processes)
+
+
+def _quiet(message: dict) -> None:
+    """Drop a status message."""
+
+
+@contextlib.contextmanager
+def _slot(cancel: threading.Event, emit: Callable[[dict], None]):
+    """Hold a model slot. Wait for a free one until `cancel` is set."""
+    slots = SLOTS
+    if not slots.acquire(blocking=False):
+        emit({"kind": "status", "text": "Waiting for a model slot"})
+        while not slots.acquire(timeout=0.1):
+            if cancel.is_set():
+                raise Cancelled("Cancelled")
+    try:
+        yield
+    finally:
+        slots.release()
 
 
 def _stop(process: subprocess.Popen) -> None:
@@ -298,7 +339,7 @@ def run(
     """
     if cancel.is_set():
         raise Cancelled("Review cancelled")
-    with tempfile.TemporaryDirectory(prefix="triage-codex-") as directory:
+    with _slot(cancel, emit), tempfile.TemporaryDirectory(prefix="triage-codex-") as directory:
         schema = Path(directory) / "schema.json"
         schema.write_text(json.dumps(output_schema or SCHEMA))
         # The CLIs get no GitHub tokens in the environment. Their own logins use other variables.
@@ -317,7 +358,8 @@ def run(
                 start_new_session=True,
             )
             try:
-                return _read(process, emit, cancel, model, session_id, output_schema)
+                claude = model in CLAUDE_MODELS
+                return _read(process, emit, cancel, claude, session_id, output_schema, TIMEOUT)
             finally:
                 _stop(process)
                 process.stdout.close()
@@ -328,13 +370,16 @@ def _read(
     process: subprocess.Popen,
     emit: Callable[[dict], None],
     cancel: threading.Event,
-    model: str,
+    claude: bool,
     expected_session: str | None,
-    output_schema: dict | None = None,
+    output_schema: dict | None,
+    timeout: float,
+    check: Callable[[dict], None] = lambda event: None,
 ) -> dict:
-    provider = "Claude" if model in CLAUDE_MODELS else "Codex"
+    """Read the events of the CLI and return its result. `check` sees each event first."""
+    provider = "Claude" if claude else "Codex"
     commands = {}
-    deadline = time.monotonic() + TIMEOUT
+    deadline = time.monotonic() + timeout
     buffer = b""
     stderr = b""
     total = 0
@@ -349,7 +394,7 @@ def _read(
             if cancel.is_set():
                 raise Cancelled("Review cancelled")
             if time.monotonic() >= deadline:
-                raise CodexError(f"{provider} review timed out")
+                raise TaskError(f"{provider} process timed out")
             if exited is None and process.poll() is not None:
                 exited = time.monotonic()
             ready = selector.select(timeout=0.1)
@@ -359,7 +404,7 @@ def _read(
                 data = os.read(key.fd, 65536)
                 total += len(data)
                 if total > MAX_OUTPUT_BYTES:
-                    raise CodexError(f"{provider} output exceeded the size limit")
+                    raise TaskError(f"{provider} output exceeded the size limit")
                 if key.fileobj is process.stderr:
                     stderr = (stderr + data)[-16000:]
                 else:
@@ -376,8 +421,9 @@ def _read(
                             raise CodexError(f"Invalid JSON from {provider}") from error
                         if not isinstance(event, dict):
                             raise CodexError(f"Invalid {provider} event")
+                        check(event)
                         kind = event.get("type")
-                        if model in CLAUDE_MODELS:
+                        if claude:
                             text = _claude_event(event, emit, commands)
                             if kind == "result":
                                 session_id = event.get("session_id")
@@ -387,9 +433,7 @@ def _read(
                                 session_id = event.get("thread_id")
                         if text is not None:
                             final = text
-                        completed |= event.get("type") == (
-                            "result" if model in CLAUDE_MODELS else "turn.completed"
-                        )
+                        completed |= event.get("type") == ("result" if claude else "turn.completed")
                 if not data:
                     selector.unregister(key.fileobj)
     if process.wait() != 0:
@@ -409,3 +453,110 @@ def _read(
     if expected_session and session_id != expected_session:
         raise CodexError(f"{provider} did not resume this review. Start a new review.")
     return result | {"session_id": session_id}
+
+
+def _assess_command(system: str, schema: dict, model: str, effort: str) -> list[str]:
+    """The `claude -p` command of the triage pass: no tools, MCP servers, settings or session."""
+    return [
+        "claude",
+        "--print",
+        "--model",
+        model,
+        "--effort",
+        effort,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--json-schema",
+        json.dumps(schema),
+        "--system-prompt",
+        system,
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--safe-mode",
+        "--restricted",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+    ]
+
+
+def _isolated(event: dict, seen: dict) -> None:
+    """Raise if the CLI offers a tool other than `StructuredOutput` or an MCP server, or calls one.
+
+    Keep the `init` and `result` events in `seen`.
+    """
+    kind = event.get("type")
+    if kind == "system" and event.get("subtype") == "init":
+        tools, servers = event.get("tools"), event.get("mcp_servers")
+        if tools != ["StructuredOutput"] or servers:
+            raise CodexError(f"Claude started with tools {tools} and MCP servers {servers}")
+        seen["init"] = event
+    elif kind == "assistant":
+        message = event.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
+        for block in blocks if isinstance(blocks, list) else []:
+            tool = block.get("name") if isinstance(block, dict) else None
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "tool_use"
+                and tool != "StructuredOutput"
+            ):
+                raise CodexError(f"Claude called the tool {tool}")
+    elif kind == "result":
+        if "init" not in seen:
+            raise CodexError("Claude gave no init event")
+        seen["result"] = event
+
+
+def assess(
+    system: str, document: dict, schema: dict, model: str, effort: str, cancel: threading.Event
+) -> tuple[object, dict, str]:
+    """Run one triage pass process on `document`. Return `(raw, usage, model_used)`.
+
+    `raw` is the structured output, which the caller validates. The process runs in an empty
+    directory with the environment `ASSESS_ENV`. Raise `CodexError` if the CLI fails, and
+    `TaskError` if it fails only on this input.
+    """
+    if cancel.is_set():
+        raise Cancelled("Assessment cancelled")
+    seen = {}
+    env = {k: os.environ[k] for k in ASSESS_ENV if k in os.environ}
+    with (
+        _slot(cancel, _quiet),
+        tempfile.TemporaryDirectory(prefix="triage-pass-") as directory,
+        tempfile.TemporaryFile() as stdin,
+    ):
+        stdin.write(json.dumps(document, ensure_ascii=False).encode())
+        stdin.seek(0)
+        process = subprocess.Popen(
+            _assess_command(system, schema, model, effort),
+            cwd=directory,
+            env=env,
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            _read(
+                process,
+                _quiet,
+                cancel,
+                True,
+                None,
+                {"type": "object"},
+                ASSESS_TIMEOUT,
+                lambda event: _isolated(event, seen),
+            )
+        finally:
+            _stop(process)
+            process.stdout.close()
+            process.stderr.close()
+    result = seen["result"]
+    usage = {k: v for k, v in result.get("usage", {}).items() if isinstance(v, int)}
+    return result["structured_output"], usage, next(iter(result.get("modelUsage") or {}), model)

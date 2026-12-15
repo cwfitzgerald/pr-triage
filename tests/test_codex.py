@@ -151,7 +151,7 @@ def test_cancel_stops_a_silent_process(tmp_path, fake_cli, model):
 def test_timeout_stops_a_silent_process(tmp_path, fake_cli, monkeypatch):
     fake_cli("import time; time.sleep(60)")
     monkeypatch.setattr(codex, "TIMEOUT", 0.1)
-    with pytest.raises(codex.CodexError, match="timed out"):
+    with pytest.raises(codex.TaskError, match="timed out"):
         codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
 
 
@@ -190,14 +190,14 @@ def test_timeout_after_exit_reports_the_timeout(tmp_path, fake_cli, monkeypatch)
     fake_cli("import subprocess; print(flush=True); subprocess.Popen(['sleep', '30'])")
     monkeypatch.setattr(codex, "EXIT_GRACE", 60)
     monkeypatch.setattr(codex, "TIMEOUT", 1)
-    with pytest.raises(codex.CodexError, match="timed out"):
+    with pytest.raises(codex.TaskError, match="timed out"):
         codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
 
 
 def test_output_limit_fails_without_truncating_result(tmp_path, fake_cli, monkeypatch):
     fake_cli("print('x' * 1000)")
     monkeypatch.setattr(codex, "MAX_OUTPUT_BYTES", 100)
-    with pytest.raises(codex.CodexError, match="size limit"):
+    with pytest.raises(codex.TaskError, match="size limit"):
         codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
 
 
@@ -376,3 +376,123 @@ def test_draft_schema_for_native_session(tmp_path, fake_cli, model):
         assert json.loads(args[args.index("--json-schema") + 1]) == DRAFT_SCHEMA
     else:
         assert args[-3:] == ["resume", SESSION, "-"]
+
+
+PASS_OUTPUT = {"need": "review"}
+PASS_SCHEMA = {"type": "object"}
+
+
+def init(tools=("StructuredOutput",), servers=()):
+    return event("system", subtype="init", tools=list(tools), mcp_servers=list(servers))
+
+
+def pass_result(**fields):
+    return event(
+        "result",
+        subtype="success",
+        structured_output=PASS_OUTPUT,
+        session_id=SESSION,
+        usage={"input_tokens": 5, "output_tokens": 7, "service_tier": "standard"},
+        modelUsage={"claude-sonnet-5-5": {}},
+        **fields,
+    )
+
+
+def test_assess_runs_claude_with_no_tools_in_an_empty_directory(fake_cli, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/config")
+    output = init() + pass_result()
+    script = (
+        "import json, os, sys\n"
+        "assert os.listdir('.') == []\n"
+        "assert json.load(sys.stdin) == {'pr': {'number': 1}}\n"
+        f"print({output!r})"
+    )
+    calls = fake_cli(script)
+    raw, usage, model = codex.assess(
+        "rules",
+        {"pr": {"number": 1}},
+        PASS_SCHEMA,
+        "claude-sonnet-5-5",
+        "medium",
+        threading.Event(),
+    )
+    assert raw == PASS_OUTPUT
+    assert usage == {"input_tokens": 5, "output_tokens": 7}
+    assert model == "claude-sonnet-5-5"
+    args, kwargs = calls[0]
+    assert args[args.index("--system-prompt") + 1] == "rules"
+    assert args[args.index("--tools") + 1] == ""
+    assert json.loads(args[args.index("--json-schema") + 1]) == PASS_SCHEMA
+    assert {
+        "--strict-mcp-config",
+        "--safe-mode",
+        "--restricted",
+        "--no-session-persistence",
+    } <= set(args)
+    assert "--mcp-config" not in args and "--settings" not in args
+    assert set(kwargs["env"]) <= set(codex.ASSESS_ENV)
+    assert kwargs["env"]["CLAUDE_CONFIG_DIR"] == "/config"
+
+
+@pytest.mark.parametrize(
+    "output,match",
+    [
+        (init(tools=["StructuredOutput", "Bash"]) + pass_result(), "tools"),
+        (init(servers=[{"name": "github"}]) + pass_result(), "MCP"),
+        (pass_result(), "no init"),
+        (
+            init()
+            + event("assistant", message={"content": [{"type": "tool_use", "name": "Read"}]})
+            + pass_result(),
+            "tool Read",
+        ),
+        (
+            init() + event("result", subtype="success", is_error=True, result="Not logged in"),
+            "Not logged in",
+        ),
+    ],
+)
+def test_assess_refuses_tools_and_cli_errors(fake_cli, output, match):
+    fake_cli(f"print({output!r})")
+    with pytest.raises(codex.CodexError, match=match) as error:
+        codex.assess("s", {}, PASS_SCHEMA, "m", "medium", threading.Event())
+    assert not isinstance(error.value, codex.TaskError)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        init() + event("result", subtype="error_max_turns", is_error=True),
+        init() + event("result", subtype="success", is_error=True, result="Prompt is too long"),
+    ],
+)
+def test_assess_task_errors(fake_cli, output):
+    fake_cli(f"print({output!r})")
+    with pytest.raises(codex.TaskError, match="failed"):
+        codex.assess("s", {}, PASS_SCHEMA, "m", "medium", threading.Event())
+
+
+def test_a_review_waits_for_a_model_slot_and_can_cancel(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex, "SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(codex.subprocess, "Popen", lambda *a, **k: pytest.fail("no slot"))
+    messages, cancel = [], threading.Event()
+    failure = []
+
+    def review():
+        try:
+            codex.run(tmp_path, "prompt", messages.append, cancel)
+        except codex.Cancelled as e:
+            failure.append(e)
+
+    with codex.SLOTS:
+        worker = threading.Thread(target=review)
+        worker.start()
+        deadline = time.monotonic() + 5
+        while not messages and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert messages == [{"kind": "status", "text": "Waiting for a model slot"}]
+        cancel.set()
+        worker.join(5)
+    assert failure

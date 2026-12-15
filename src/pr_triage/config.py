@@ -47,6 +47,8 @@ class Config:
     """Directory of `triage.toml`. Relative paths resolve against it."""
     closed_retention_days: int
     repos: list[Repo]
+    model_processes: int = 2
+    """The model processes (triage pass and AI reviews) that run at the same time in one process."""
 
     @property
     def db_path(self) -> Path:
@@ -95,9 +97,13 @@ def load(path: Path) -> Config:
                 areas=areas,
             )
         )
+    model_processes = raw.get("model_processes", 2)
+    if type(model_processes) is not int or model_processes < 1:
+        raise SystemExit("model_processes must be an integer of at least 1")
     return Config(
         me=raw["me"],
         root=root,
         closed_retention_days=raw.get("closed_retention_days", 30),
         repos=repos,
+        model_processes=model_processes,
     )

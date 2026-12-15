@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import agent, assess, assign, db, diff, github, panel, review, sync
+from . import agent, assess, assign, codex, db, diff, github, panel, review, sync
 from .config import Config
 
 
@@ -357,6 +357,7 @@ class Syncer:
 def app(config: Config, warm: bool = False) -> Starlette:
     """Return the application. `warm` fills the panel store at the start and after each sync."""
     conn = db.connect(config.db_path)
+    codex.configure(config.model_processes)
     reviews = agent.Reviews(config.db_path)
     syncer = Syncer(config, warm)
     syncer.start_warm(config.select(None))
