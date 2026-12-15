@@ -1,4 +1,4 @@
-// The agent's saved review, conversation, and replies to findings.
+// The saved AI review, its conversation, and the replies to its findings.
 
 import { agentThreads, agentSources, noteTarget, sameConversation } from './model.js';
 import { replyEditor, appendReview } from './review.js';
@@ -72,7 +72,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         localStorage.setItem(key, JSON.stringify({ notes: [...notes], message: message.value }));
       } else localStorage.removeItem(key);
     } catch {
-      error = 'Keep this panel open. The browser could not save your agent drafts.';
+      error = 'Keep this panel open. The browser could not save your AI queue.';
     }
   }
   function loadDrafts() {
@@ -92,7 +92,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         if (findings[i]) notes.set(fid(i), { ...findingSource(i), question: replies.get(i) ?? '' });
       }
     } catch {
-      error = 'Could not restore agent drafts.';
+      error = 'Could not restore the AI queue.';
     }
   }
   let turns = [], findings = [], review = null, session = null, loaded = false, busy = false, timer = null;
@@ -119,7 +119,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   const list = h('div', { class: 'agent-findings' });
   const conversation = h('div', { class: 'agent-conversation' });
   const message = h('textarea', {
-    rows: 2, 'aria-label': 'Message to the agent', onkeydown: (e) => {
+    rows: 2, 'aria-label': 'Message to the AI', onkeydown: (e) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
         e.preventDefault();
         send.click();
@@ -128,20 +128,20 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   });
   const send = button('Send', () => submit(replyAction(), message.value.trim()), { class: 'primary' });
   const toggle = button('AI review', () => setRail(rail.hidden), { 'aria-pressed': 'false' });
-  const begin = button('Start review…', configure);
-  const again = button('New review…', configure);
+  const begin = button('Start AI review…', configure);
+  const again = button('New AI review…', configure);
   const models = { 'gpt-6-astra': 'Astra', 'gpt-6-sol': 'Sol', opus: 'Opus', fable: 'Fable' };
   const model = h('select', null, Object.entries(models).map(([value, name]) =>
     h('option', { value }, `${value.startsWith('gpt-') ? 'Codex' : 'Claude'} · ${name}`)));
   const effort = h('select', null, ['Low', 'Medium', 'High', 'XHigh', 'Max'].map((level) =>
     h('option', { value: level.toLowerCase() }, level)));
   const retained = h('p', null, 'This starts a separate session. Your current findings stay in review history.');
-  const confirm = h('section', { class: 'agent-pop', popover: 'auto', 'aria-label': 'New review' },
-    h('div', { class: 'agent-heading' }, h('strong', null, 'Review full PR')),
+  const confirm = h('section', { class: 'agent-pop', popover: 'auto', 'aria-label': 'New AI review' },
+    h('div', { class: 'agent-heading' }, h('strong', null, 'AI review of the full PR')),
     h('div', { class: 'agent-settings' }, h('label', null, 'Model ', model), h('label', null, 'Thinking ', effort)),
     retained,
     h('div', { class: 'agent-actions' }, button('Cancel', hide, { autofocus: true }),
-      button('Start review', () => { hide(); setRail(true); submit('start', ''); }, { class: 'primary' })));
+      button('Start AI review', () => { hide(); setRail(true); submit('start', ''); }, { class: 'primary' })));
 
   function configure(event) {
     hide();
@@ -165,8 +165,8 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     }
   }, { class: 'bad' });
   const reviewBar = h('div', { class: 'agent-reviews' }, reviews, remove);
-  const cancel = button('Stop review', () => submit('cancel', ''), { hidden: true });
-  const batch = button('Batch · 0', () => {
+  const cancel = button('Stop AI review', () => submit('cancel', ''), { hidden: true });
+  const batch = button('AI queue · 0', () => {
     hide();
     setRail(true);
     message.focus();
@@ -184,8 +184,8 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     h('div', { class: 'agent-actions' }, draftSelected, send));
   const rail = h('aside', { class: 'agent-rail', 'aria-label': 'AI review', hidden: true }, resizeHandle(),
     h('div', { class: 'agent-heading' }, h('strong', null, 'AI review'), state, again,
-      button('↻', () => poll(), { 'aria-label': 'Refresh agent conversation' }),
-      button('×', () => setRail(false), { 'aria-label': 'Hide agent review' })),
+      button('↻', () => poll(), { 'aria-label': 'Reload AI conversation' }),
+      button('×', () => setRail(false), { 'aria-label': 'Hide AI review' })),
     reviewBar, nextDraft, scroll, compose);
   const popup = h('section', { class: 'agent-pop agent-comment', popover: 'auto', 'aria-label': 'Private thread' });
   const popups = [popup, confirm];
@@ -253,11 +253,11 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     message.disabled = !loaded || busy || !writable();
     batch.hidden = !count;
     batch.disabled = busy;
-    batch.textContent = 'Batch · ' + count;
+    batch.textContent = 'AI queue · ' + count;
     draftSelected.hidden = !count;
     draftSelected.disabled = !canReply() || !writable();
     recipient.textContent = count ? 'Queued for ' + destination() + ' · ' + count : 'Private chat · ' + destination();
-    context.textContent = count && !hasText ? 'Add a message for the selection or request drafts.' : '';
+    context.textContent = count && !hasText ? 'Add a message for the queue or request drafts.' : '';
     send.textContent = 'Send to ' + modelName(review);
     compose.hidden = !loaded || !writable();
     message.placeholder = count ? 'Instructions for all queued items…' : 'Write a message…';
@@ -289,14 +289,14 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         const finding = findings[i];
         el.append(h('span', null, `${i + 1}. ${finding.title}`),
           h('small', { class: 'muted' }, `${finding.severity} · ${location(finding)}`));
-        const check = h('input', { type: 'checkbox', 'aria-label': `Include finding ${i+1} in batch`, onchange: () => {
+        const check = h('input', { type: 'checkbox', 'aria-label': `Add finding ${i + 1} to the AI queue`, onchange: () => {
           if (!check.checked && notes.get(fid(i))?.question && !window.confirm('Remove the queued reply?')) check.checked = true;
           else ask(findingSource(i), '', check.checked ? 'batch' : 'remove');
         } });
         return h('div', { class: 'agent-choice' }, check, el);
       }),
       !findings.length && h('p', { class: 'muted agent-caption' }, !review ? (session ? '' : 'Ask a question below or start a full review.')
-        : review.status === 'running' ? 'The agent is reviewing this diff.'
+        : review.status === 'running' ? 'The AI is reviewing this diff.'
           : review.status === 'done' ? 'No findings.' : 'No findings are available.')].filter(Boolean));
   }
 
@@ -582,7 +582,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
       const revision = { head: data.head, merge_base: data.merge_base };
       return { info: () => revision, send: body => rv.post('thread', { ...revision, ...source.target, body }) };
     }
-    return { send: body => appendReview(rv, body), post: body => rv.post('comment', { body }) };
+    return { send: body => appendReview(rv, body), post: body => rv.post('comment', { body }), label: 'Add to review summary' };
   }
 
   function card(t, floating = false, attached = false) {
@@ -639,7 +639,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
             refreshComments();
           }, { class: 'link' }),
           button('Edit', () => edit(entry, box)),
-          route.send && button('Add to review', () => edit(entry, box)?.addToReview()),
+          route.send && button(route.label ?? 'Add to review', () => edit(entry, box)?.addToReview()),
           route.send && button('Post comment…', () => edit(entry, box)?.previewPost())));
       return box;
     }
@@ -746,7 +746,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
       return findings.flatMap((finding, i) => hasLine(finding) && finding.path === path && finding.line === line ? [button(String(i + 1), (event) => {
         event.stopPropagation();
         openThread(fid(i), event.currentTarget);
-      }, { class: 'agent-mark', 'data-agent-mark': i, title: finding.title, 'aria-label': `Open agent finding ${i + 1}` })] : []);
+      }, { class: 'agent-mark', 'data-agent-mark': i, title: finding.title, 'aria-label': `Open AI finding ${i + 1}` })] : []);
     },
   };
 }

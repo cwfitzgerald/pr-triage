@@ -314,7 +314,7 @@ export function replyEditor(rv, key, source, opts) {
     if (to.value === 'post') result = await post(body);
     else if (to.value === 'github') result = await opts.send(body);
     else {
-      if (!rv.agent) throw new Error('The reviewer is not ready. Try again in a moment.');
+      if (!rv.agent) throw new Error('The AI is not ready. Try again in a moment.');
       result = await rv.agent.ask(source, body, 'batch');
     }
     await opts.onSuccess?.(to.value === 'post' ? 'posted' : to.value === 'github' ? 'review' : 'queued', body, result);

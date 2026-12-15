@@ -18,7 +18,7 @@ uv run triage serve           # start the UI at http://127.0.0.1:8765
 
 ## Review a PR with AI
 
-Open **Diff** and select **Start review…**. Choose a model and a thinking level. The first
+Open **Diff** and select **Start AI review…**. Choose a model and a thinking level. The first
 review defaults to GPT-6 Astra. All models default to Medium. A review covers the full PR
 even when you have selected a single commit.
 
@@ -32,8 +32,8 @@ sandbox, which can permit reads outside the workspace. The review prompt include
 review rules.
 
 Select **AI review** in the PR table to return to the conversation. Use the history menu
-to switch between reviews and standalone chat. **New review…** starts a separate review.
-Follow-ups and batches resume the selected review’s CLI session with its model and
+to switch between reviews and standalone chat. **New AI review…** starts a separate review.
+Follow-ups and queued replies resume the selected review’s CLI session with its model and
 thinking level. Standalone questions share a session for the same PR revision.
 
 **Delete…** asks for confirmation and removes the selected review, its replies and drafts
@@ -49,7 +49,7 @@ Select **Reply…** on a finding or a GitHub comment, **+** on a line of code, o
 on a line that has no **+**. Drag **+** to select several lines. Comments go to your GitHub
 review by default. Choose **Queue for AI** to collect replies for the selected conversation.
 A reply to an AI thread or a finding, and **Ask AI…**, start with the AI queue.
-You can also select findings with the checkboxes. Add instructions for the whole batch
+You can also select findings with the checkboxes. Add instructions for the whole queue
 and click **Send** or press Cmd/Ctrl+Enter. Enter starts a new line.
 A sent message leaves the composer. If the turn fails or you stop it, select
 **Restore to composer** to put its message and queue back.
@@ -57,11 +57,12 @@ A sent message leaves the composer. If the turn fails or you stop it, select
 The model answers in each thread. Click **Responded to #3** in the chat to open that
 answer. General feedback appears at the top of the AI panel and in **Discussion**.
 
-Select **Draft comments** to request private drafts for the batch. Select **Check drafts**
+Select **Draft comments** to request private drafts for the queue. Select **Check drafts**
 to read and edit them. You control how each comment reaches GitHub.
 
-- **Add to review** saves an inline comment in your pending GitHub review or appends
-  a general comment to the local review summary. Select **Review** to check and submit it.
+- **Add to review** saves an inline comment in your pending GitHub review. **Add to review
+  summary** appends a general comment to the local review summary. Select **Review** to check
+  and submit them.
 - **Post comment…** opens a preview. Select **Post comment** to publish that comment.
   If you change the text, check the new preview before posting.
 
