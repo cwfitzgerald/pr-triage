@@ -105,7 +105,7 @@ def test_command_disables_external_tools_and_writes(tmp_path):
     assert "skills.include_instructions=false" in config
     assert 'shell_environment_policy.inherit="none"' in config
     assert "allow_login_shell=false" in config
-    assert f'projects.{json.dumps(str(tmp_path))}.trust_level="untrusted"' in config
+    assert f'projects={{{json.dumps(str(tmp_path))}={{trust_level="untrusted"}}}}' in config
     assert args[-1] == "-"
 
 
@@ -233,6 +233,8 @@ def test_claude_command_sandboxes_git(tmp_path, model):
     assert sandbox["enabled"] and sandbox["failIfUnavailable"]
     assert not sandbox["allowUnsandboxedCommands"]
     assert sandbox["filesystem"]["denyWrite"] == ["/" + str(tmp_path)]
+    assert {"~/.config/gh", "~/Library/Keychains"} <= set(sandbox["filesystem"]["denyRead"])
+    assert sandbox["network"] == {"allowedDomains": [], "strictAllowlist": True}
     assert {
         "--safe-mode",
         "--restricted",

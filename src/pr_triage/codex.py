@@ -25,6 +25,17 @@ TIMEOUT = 20 * 60
 # A command that the CLI starts can keep its pipes open after the CLI exits.
 EXIT_GRACE = 2
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
+# Credentials that sandboxed commands must not read. The keychain holds the git token of github.com.
+SECRETS = (
+    "~/.ssh",
+    "~/.config/gh",
+    "~/.config/op",
+    "~/.codex/auth.json",
+    "~/.aws",
+    "~/.cargo/credentials.toml",
+    "~/.docker/config.json",
+    "~/Library/Keychains",
+)
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -93,8 +104,9 @@ def _command(
                 "failIfUnavailable": True,
                 "allowUnsandboxedCommands": False,
                 # Claude uses // for an absolute path.
-                "filesystem": {"denyWrite": ["/" + str(checkout)]},
-                "network": {"allowedDomains": []},
+                "filesystem": {"denyWrite": ["/" + str(checkout)], "denyRead": list(SECRETS)},
+                # Without strictAllowlist, auto mode approves the domains that the model asks for.
+                "network": {"allowedDomains": [], "strictAllowlist": True},
             },
         }
         return [
@@ -147,7 +159,8 @@ def _command(
         f'shell_environment_policy.set={{PATH="{SHELL_PATH}"}}',
         "hide_agent_reasoning=true",
         "show_raw_agent_reasoning=false",
-        f'projects.{json.dumps(str(checkout))}.trust_level="untrusted"',
+        # Codex splits a dotted key at each dot, also in quotes, so the path goes in a table.
+        f'projects={{{json.dumps(str(checkout))}={{trust_level="untrusted"}}}}',
     ]
     disabled = [
         "plugins",
