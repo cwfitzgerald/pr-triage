@@ -124,7 +124,8 @@ export function age(iso, now) {
 export function avatar(login, url) {
   const img = h('img', {
     class: 'av', src: url ?? `https://github.com/${encodeURIComponent(login)}.png?size=40`, alt: '',
-    loading: 'lazy', width: 20, height: 20,
+    // A sync decode shows a cached picture in the first frame of a new element, so a render does not flicker.
+    loading: 'lazy', decoding: 'sync', width: 20, height: 20,
     onerror: () => img.replaceWith(h('span', { class: 'av av-ph', 'aria-hidden': 'true' }, (login[0] ?? '?').toUpperCase())),
   });
   return img;
