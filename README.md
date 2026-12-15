@@ -16,6 +16,29 @@ uv run triage serve           # start the UI at http://127.0.0.1:8765
 `triage.toml` holds the repositories and the path rules. The database is `var/triage.db`.
 `uv run triage --help` lists the commands.
 
+## Sync between machines
+
+Your notes, snoozes, views, assessments, AI reviews and drafts can go to a private DigitalOcean
+Space, so that each of your machines shows them. The machines can run at the same time, for
+example a server that runs all the time and a work machine. GitHub facts stay on each machine:
+each one runs its own sync.
+
+1. Make the Space `cwfitzgerald-pr-triage-database` in `nyc1`, as `triage.local.toml.tpl` names
+   it. Turn on its versioning with a full-access key, then delete that key.
+2. Make a key with read, write and delete access to this bucket only. Put its two parts in
+   1Password, as `triage.local.toml.tpl` names them.
+3. With the 1Password CLI signed in:
+
+   ```sh
+   op inject -i triage.local.toml.tpl -o triage.local.toml
+   chmod 600 triage.local.toml
+   uv run triage store           # merge with the store and put the local data
+   ```
+
+The server then merges with the store and puts your changes at its start, before and after each
+sync, and each minute. A local value that loses to a newer one from another machine goes to
+`var/store-lost.jsonl`. Without `triage.local.toml`, nothing goes to the store.
+
 ## Triage pass
 
 `uv run triage assess`, or **Assess** in the UI, asks Claude for a short assessment of each open

@@ -6,7 +6,7 @@ in step with it.
 
 ## Checks
 
-- Tests: `uv run pytest`. They use fixtures and do not touch the network.
+- Tests: `uv run pytest`. They use fixtures and do not touch the network or the store.
 - Frontend tests: `node web/dev/test.mjs`.
 - Lint: `uv run ruff check`.
 - Format: `uv run ruff format`. CI-style check: `uv run ruff format --check`.
@@ -34,3 +34,5 @@ in step with it.
   makes a jj workspace under `.worktrees/`. Do not write anything else to it. The prompt of the
   AI review tells it not to edit its workspace; its builds go to `var/review/`. Before each review
   the server resets the workspace to the PR head and removes its untracked files.
+- `triage.local.toml` holds the key of the store. Do not read, print or commit it. Tests and checks
+  must not reach the store.
