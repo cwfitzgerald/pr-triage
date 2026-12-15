@@ -214,6 +214,9 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     }
   }
 
+  /** True if the source has a queued question and the user keeps it. Each removal of text asks first. */
+  const keepQueued = (id) => !!notes.get(id)?.question && !window.confirm('Remove the queued reply?');
+
   function hide() {
     const open = popups.filter((el) => el.matches(':popover-open'));
     if (open.length) navigation++;
@@ -290,7 +293,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         el.append(h('span', null, `${i + 1}. ${finding.title}`),
           h('small', { class: 'muted' }, `${finding.severity} · ${location(finding)}`));
         const check = h('input', { type: 'checkbox', 'aria-label': `Add finding ${i + 1} to the AI queue`, onchange: () => {
-          if (!check.checked && notes.get(fid(i))?.question && !window.confirm('Remove the queued reply?')) check.checked = true;
+          if (!check.checked && keepQueued(fid(i))) check.checked = true;
           else ask(findingSource(i), '', check.checked ? 'batch' : 'remove');
         } });
         return h('div', { class: 'agent-choice' }, check, el);
@@ -635,6 +638,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         !done && !route.send && h('p', { class: 'muted' }, 'This thread has no current GitHub target.'),
         !done && writable() && h('div', { class: 'agent-actions' },
           button('Discard', () => {
+            if (!window.confirm('Discard this private draft?')) return;
             rv.setDraft(entry.key, saved?.text ?? entry.body, { disposition: 'Discarded' });
             refreshComments();
           }, { class: 'link' }),
@@ -656,7 +660,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
       actions.replaceChildren(...[queued && h('p', null, 'Queued · ', queued.question || 'Attached to message'),
         button(queued ? 'Edit queued reply' : 'Reply…', () => edit(), { class: 'reply-btn' }),
         !queued && !entries.some(e => e.key && !rv.draft(e.key)?.disposition) && button('Queue draft request', () => ask(source, 'Draft a comment for the author.', 'batch'), { class: 'link' }),
-        queued && button('Remove', () => ask(source, '', 'remove'), { class: 'link' })].filter(Boolean));
+        queued && button('Remove', () => keepQueued(id) || ask(source, '', 'remove'), { class: 'link' })].filter(Boolean));
       return actions;
     }
     // A rebuild keeps a reply that did not send open, as the reply fields of the discussion do.
@@ -729,7 +733,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     for (const [key, note] of notes) {
       tray.append(h('div', { class: 'agent-source' },
         button(note.label, () => openThread(key), { class: 'link', title: note.label }),
-        button('×', () => ask(note, '', 'remove'), { 'aria-label': 'Remove ' + note.label }),
+        button('×', () => keepQueued(key) || ask(note, '', 'remove'), { 'aria-label': 'Remove ' + note.label }),
         h('span', null, note.question)));
     }
   }
@@ -737,7 +741,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   update();
   return {
     bar: [toggle, begin, cancel, batch], rail, popups, hide, ask, destination, annotations,
-    refreshComments, attach,
+    refreshComments, attach, keepQueued,
     question: (key) => notes.get(key)?.question,
     queued: (key) => notes.has(key),
     start(open) { if (open) setRail(true); poll(); },

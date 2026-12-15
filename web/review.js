@@ -332,7 +332,7 @@ export function replyEditor(rv, key, source, opts) {
   let initial = opts.initial ?? '';
   let previewText = null;
   const preview = h('div', { class: 'comment-preview', hidden: true });
-  const remove = h('button', { onclick: () => ed.run(() => rv.agent.ask(source, '', 'remove'), true) }, 'Remove from queue');
+  const remove = h('button', { onclick: () => rv.agent.keepQueued(id) || ed.run(() => rv.agent.ask(source, '', 'remove'), true) }, 'Remove from queue');
   const submit = ed.querySelector('.primary');
   const quote = opts.quote && h('details', null, h('summary', null, 'Includes the quoted comment'), h('pre', null, opts.quote));
   const showPreview = () => {

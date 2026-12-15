@@ -59,6 +59,7 @@ answer. General feedback appears at the top of the AI panel and in **Discussion*
 
 Select **Draft comments** to request private drafts for the queue. Select **Check drafts**
 to read and edit them. You control how each comment reaches GitHub.
+**Discard** on a draft and the removal of a queued reply with text ask for confirmation.
 
 - **Add to review** saves an inline comment in your pending GitHub review. **Add to review
   summary** appends a general comment to the local review summary. Select **Review** to check
