@@ -463,7 +463,7 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   private answer per ID with an optional draft. The summary contains general feedback. These
   actions do not write to GitHub. The first prompt of a CLI session includes `AGENTS.md`, or else
   `CLAUDE.md`, from the merge base, cut to 32K characters. The CLIs do not load the instruction
-  files of the workspace.
+  files of the workspace. Claude gets the user's `CLAUDE.md` with `--append-system-prompt`.
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review
   of the user, then the stored row (with the verdict that the write stored) and the discussion
   read again from GitHub (and stored). With `?discussion=0` the server does not read the

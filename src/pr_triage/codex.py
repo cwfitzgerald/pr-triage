@@ -61,6 +61,22 @@ class Cancelled(CodexError):
     """The caller cancelled the review."""
 
 
+# The line before the text of the user's `CLAUDE.md` in the system prompt.
+PERSONAL_HEAD = (
+    "Personal guidance of the user. Apply it only where it fits a read-only review;"
+    " the review rules come first.\n\n"
+)
+
+
+def _personal() -> list[str]:
+    """Flags that give Claude the user's own `CLAUDE.md`, which `--safe-mode` does not load."""
+    path = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "CLAUDE.md"
+    try:
+        return ["--append-system-prompt", PERSONAL_HEAD + path.read_text()]
+    except OSError:
+        return []
+
+
 def _command(
     checkout: Path,
     schema: Path,
@@ -98,6 +114,7 @@ def _command(
             "--settings",
             json.dumps(settings),
             "--strict-mcp-config",
+            *_personal(),
             *(["--resume", session_id] if session_id else []),
             "--permission-mode",
             "auto",

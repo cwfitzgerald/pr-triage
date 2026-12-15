@@ -30,7 +30,8 @@ and a detached Git worktree otherwise. Reviews and follow-ups reuse that directo
 The app stops if it finds local changes there. Each CLI runs commands in its own
 sandbox, which can permit reads outside the workspace. The review prompt includes the
 `AGENTS.md` (or else `CLAUDE.md`) of the base branch, so a PR cannot change its own
-review rules.
+review rules. Claude also gets your own `~/.claude/CLAUDE.md`; Codex loads
+`~/.codex/AGENTS.md` itself.
 
 A failed or stopped review shows a line at the top of the AI panel with **Start again**.
 Select **AI review** in the PR table to return to the conversation. Use the history menu

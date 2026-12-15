@@ -241,6 +241,16 @@ def test_claude_command_sandboxes_git(tmp_path, model):
     assert json.loads(args[args.index("--json-schema") + 1]) == codex.SCHEMA
 
 
+def test_claude_gets_the_personal_claude_md(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert "--append-system-prompt" not in codex._command(tmp_path, tmp_path / "s.json", "opus")
+    (tmp_path / "CLAUDE.md").write_text("Use jj.")
+    args = codex._command(tmp_path, tmp_path / "s.json", "opus")
+    assert args[args.index("--append-system-prompt") + 1] == codex.PERSONAL_HEAD + "Use jj."
+    assert codex.PERSONAL_HEAD.startswith("Personal guidance of the user.")
+    assert "--append-system-prompt" not in codex._command(tmp_path, tmp_path / "s.json")
+
+
 @pytest.mark.parametrize("model", ["opus", "fable"])
 def test_claude_result_and_public_stream(tmp_path, fake_cli, model):
     output = (
