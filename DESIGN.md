@@ -592,7 +592,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   tab again; a row with a new `updated_at` reads the discussion tab again.
   The dialog has a narrow margin over the blurred table. Maximize fills the window.
   Restore size brings back the margin. Escape closes the top layer, first an open box,
-  then the dialog. Switching PRs clears both tabs while the new content loads.
+  then the dialog; in a field of the dialog, the first Escape leaves the field.
+  Switching PRs clears both tabs while the new content loads.
   The arrows or `j` and `k` move through visible rows and keep the selected tab. The header has two lines that do not
   wrap down to the smallest panel width: the title (cut with an ellipsis), a button that edits the
   title if the discussion has `body` (the editor shows in place of the title, and Enter saves), a

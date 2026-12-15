@@ -898,7 +898,11 @@ function wireToolbar() {
       // A box that closes at Escape cancels the event. The browser closes an open `auto` popover itself.
       const menus = document.querySelectorAll('details.menu[open]');
       if (document.querySelector('[popover=auto]:popover-open')) return;
-      if (panelKey()) {
+      // In the dialog, the first Escape leaves a field. The default action would close the dialog.
+      if (panelKey() && (text || e.target.matches('select'))) {
+        e.preventDefault();
+        e.target.blur();
+      } else if (panelKey()) {
         e.preventDefault();
         escapePanel();
       } else if (menus.length) for (const d of menus) d.open = false;
