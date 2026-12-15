@@ -688,7 +688,7 @@ export function diffTab(data, row, rv, state) {
   const prev = h('button', { title: 'Previous commit', 'aria-label': 'Previous commit', onclick: () => step(-1) }, '←');
   const next = h('button', { title: 'Next commit', 'aria-label': 'Next commit', onclick: () => step(1) }, '→');
   let pane;
-  const agent = makeAgent(row, data, jump, redraw, rv);
+  const agent = makeAgent(row, data, jump, redraw, rv, state);
   rv.agent = agent;
   const extras = { decorate, annotations: agent.annotations, ready: (view) => { pane = view; } };
   const bar = h('div', { class: 'dbar dcommits' }, prev, picker, next, agent.bar);

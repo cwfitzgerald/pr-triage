@@ -54,8 +54,11 @@ function resizeHandle() {
   return grip;
 }
 
-/** Builds the agent rail. `jump` finds a finding's line; `redraw` updates its diff markers. */
-export function makeAgent(row, data, jump, redraw, rv) {
+/**
+ * Builds the agent rail. `jump` finds a finding's line; `redraw` updates its diff markers. `record`
+ * is the panel record, whose `showAgent` keeps the rail open over a diff read.
+ */
+export function makeAgent(row, data, jump, redraw, rv, record) {
   const url = `api/agent/${row.repo}/${row.number}`;
   const button = (text, onclick, attrs = {}) => h('button', { type: 'button', onclick, ...attrs }, text);
   const notes = new Map();
@@ -220,6 +223,7 @@ export function makeAgent(row, data, jump, redraw, rv) {
 
   function setRail(show) {
     rail.hidden = !show;
+    record.showAgent = show;
     toggle.setAttribute('aria-pressed', String(show));
     if (!show) { navigation++; hide(); }
   }
@@ -382,7 +386,7 @@ export function makeAgent(row, data, jump, redraw, rv) {
     }
     const currentReview = sessions.findLast((t) => t.action === 'start' && t.status === 'done' && !stale(t));
     const attempt = latest();
-    rv.ctx.agentChanged(row, attempt?.action === 'start' && ['failed', 'cancelled'].includes(attempt.status) && currentReview ? currentReview : attempt);
+    rv.ctx.agentChanged(row, ['failed', 'cancelled'].includes(attempt?.status) && currentReview ? currentReview : attempt);
     if (wasStarting && currentReview && ['cancelled', 'failed'].includes(sessions.find((t) => t.id === previous)?.status)) {
       picked = currentReview.id;
       rv.ctx.flash(`Review #${previous} stopped. See review history for details.`);
