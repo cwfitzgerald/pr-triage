@@ -25,5 +25,9 @@ skill (`.claude/skills/triage-update/`). Keep the three in step with it.
   Tests and checks must not run these writes against GitHub. `triage sync` prints the query cost;
   keep it low.
 - The checkout in `triage.toml` is a working repository of the user. `triage fetch`, the sync and
-  the diff of the server write only `refs/triage/*` there, and the `pr-review` skill makes a jj
-  workspace under `.worktrees/`. Do not write anything else to it.
+  the diff of the server write only `refs/triage/*` and git objects there. The AI review of the
+  server makes one workspace for each PR at `.worktrees/triage-pr-<n>`: a git worktree, or a
+  colocated jj workspace if the checkout uses jj. Git keeps its admin directory in
+  `.git/worktrees/`, and the server writes the marker `triage-head` there; jj records the
+  workspace and its working-copy commit in the jj repo of the checkout. The `pr-review` skill
+  makes a jj workspace under `.worktrees/`. Do not write anything else to it.

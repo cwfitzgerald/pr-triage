@@ -63,7 +63,10 @@ to read and edit them. You control how each comment reaches GitHub.
 
 Expand **Activity** to inspect the prompt, commands and output. Drag the left edge of the
 review panel to resize it. Double-click the edge to reset its width. The app stores the
-transcript in SQLite. The review cannot post to GitHub or push changes.
+transcript in SQLite. The CLIs get no GitHub token from the app. The sandbox of each CLI is
+the boundary: it blocks the network and writes to the checkout. With Opus and Fable, Claude's
+`auto` mode can approve commands outside its allowlist, and they run in the sandbox. A command
+can read files outside the workspace, and the review can show what it reads.
 
 ## License
 
