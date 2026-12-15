@@ -170,7 +170,6 @@ def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[in
                 "failed_checks": (failed := failed_checks(pr))[:FAILED_CHECK_LIMIT],
                 "failed_checks_total": len(failed),
                 "user_note": row["user"]["note"],
-                "assessment": row["assessment"],
             }
         )
     return out

@@ -598,8 +598,8 @@ def test_rows_detect_external_assessments(client, tmp_path):
     assert "rows" not in client.get(url).json()
     with db.connect(tmp_path / "var/triage.db") as writer:
         writer.execute(
-            """INSERT INTO assessments(repo, number, assessed_at, data)
-               VALUES ('o/r', 1, '2026-01-01', '{"summary":"new"}')"""
+            """INSERT INTO assessments(repo, number, assessed_at, head_sha, data)
+               VALUES ('o/r', 1, '2026-01-01', 'h', '{"summary":"new"}')"""
         )
     assert client.get(url).json()["rows"][0]["assessment"]["summary"] == "new"
 

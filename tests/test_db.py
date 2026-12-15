@@ -1,9 +1,8 @@
-"""Tests of staleness, tier, user state and snooze clearing."""
+"""Tests of staleness, the triage pass candidates, user state, snooze clearing and migrations."""
 
 import json
 import sqlite3
-
-import pytest
+from contextlib import closing
 
 from pr_triage import db
 
@@ -60,39 +59,19 @@ def test_stale_conversation_skips_pushes():
     assert db.stale(f, {"head_sha": HEAD, "assessed_at": "2026-01-06T00:00:00Z"}, {}) == "fresh"
 
 
-def test_stale_imported_uses_push_time():
-    f = facts()
-    imported = {"head_sha": None}
-    assert db.stale(f, imported | {"assessed_at": "2026-01-06T00:00:00Z"}, {}) == "fresh"
-    assert db.stale(f, imported | {"assessed_at": "2026-01-04T12:00:00Z"}, {}) == "conversation"
-    assert db.stale(f, imported | {"assessed_at": "2026-01-03T00:00:00Z"}, {}) == "code"
-
-
-def test_tier():
-    def t(**over):
-        user = {"deep_requested": over.pop("deep_requested", False)}
-        return db.tier(facts(**over) | {"user": user})
-
-    assert t() == "deep"
-    assert t(mech_waiting="author") == "light"
-    assert t(is_draft=True) == "status"
-    assert t(author_is_bot=True) == "status"
-    assert t(is_draft=True, deep_requested=True) == "deep"
-
-
 def test_rows_use_newest_assessment(conn):
     put_pr(conn)
     for at, cls in [("2026-01-06T00:00:00Z", "ready"), ("2026-01-03T00:00:00Z", "close")]:
         conn.execute(
             "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
             "VALUES ('o/r', 1, ?, ?, ?)",
-            (at, HEAD, json.dumps({"classification": cls})),
+            (at, HEAD, json.dumps({"summary": cls})),
         )
     row = db.row(conn, "o/r", 1)
-    assert row["assessment"]["classification"] == "ready"
+    assert row["assessment"]["summary"] == "ready"
     assert row["stale"] == "fresh"
     assert row["user"] == db.USER_DEFAULTS
-    assert [a["classification"] for a in db.history(conn, "o/r", 1)] == ["ready", "close"]
+    assert [a["summary"] for a in db.history(conn, "o/r", 1)] == ["ready", "close"]
 
 
 def test_snooze_by_date(conn):
@@ -133,36 +112,6 @@ def test_override_waiting_on_round_trip(conn):
     assert user["pinned"] is True
 
 
-def put_assessment(conn, depth, at="2026-01-04T12:00:00Z"):
-    conn.execute(
-        "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
-        "VALUES ('o/r', 1, ?, ?, ?)",
-        (at, HEAD, json.dumps({"depth": depth})),
-    )
-
-
-@pytest.mark.parametrize("depth", ["reviewed", "deep"])
-def test_worklist_conversation_only(conn, depth):
-    put_pr(conn, state="open", merge_queue=False, title="t", author="a", areas=[], loc={})
-    put_assessment(conn, depth)
-    [item] = db.worklist(conn, "o/r")
-    assert item["stale"] == "conversation" and item["conversation_only"] is True
-    db.update_user_state(conn, "o/r", 1, {"deep_requested": True})
-    [item] = db.worklist(conn, "o/r")
-    assert item["tier"] == "deep" and item["conversation_only"] is False
-
-
-def test_worklist_skips_queue_closed_and_fresh(conn):
-    put_pr(conn, state="open", merge_queue=True, title="t", author="a", areas=[], loc={})
-    assert db.worklist(conn, "o/r") == []
-    put_pr(conn, state="open", merge_queue=False, title="t", author="a", areas=[], loc={})
-    put_assessment(conn, "light", at="2026-01-06T00:00:00Z")
-    assert db.worklist(conn, "o/r") == []
-    assert len(db.worklist(conn, "o/r", include_fresh=True)) == 1
-    put_pr(conn, state="closed", merge_queue=False, title="t", author="a", areas=[], loc={})
-    assert db.worklist(conn, "o/r", include_fresh=True) == []
-
-
 def test_connect_adds_the_full_sync_time_to_an_older_database(tmp_path):
     path = tmp_path / "triage.db"
     old = sqlite3.connect(path)
@@ -172,3 +121,63 @@ def test_connect_adds_the_full_sync_time_to_an_older_database(tmp_path):
     old.close()
     assert db.last_full_sync(db.connect(path), "o/r") is None
     assert db.last_full_sync(db.connect(path), "o/x") is None
+
+
+def test_candidates(conn):
+    def put(number, at=None, **over):
+        put_pr(conn, number, **{"state": "open", "merge_queue": False} | over)
+        if at:
+            conn.execute(
+                "INSERT INTO assessments (repo, number, assessed_at, head_sha, data) "
+                "VALUES ('o/r', ?, ?, ?, '{}')",
+                (number, at, HEAD),
+            )
+
+    put(1)
+    put(2, at="2026-01-06T00:00:00Z")
+    put(3, at="2026-01-04T12:00:00Z")
+    put(4, is_draft=True)
+    put(5, merge_queue=True)
+    put(6, state="closed")
+    numbers = lambda **kw: [r["number"] for r in db.candidates(conn, "o/r", **kw)]  # noqa: E731
+    assert numbers() == [1, 3]
+    assert numbers(everything=True) == [1, 2, 3]
+    assert numbers(numbers={2, 4, 6}) == [2, 4]
+
+
+def test_connect_deletes_skill_assessments_and_user_state_fields(tmp_path):
+    path = tmp_path / "triage.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """CREATE TABLE assessments (id INTEGER PRIMARY KEY, repo TEXT NOT NULL,
+        number INTEGER NOT NULL, assessed_at TEXT NOT NULL, head_sha TEXT,
+        imported INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
+        INSERT INTO assessments VALUES (1, 'o/r', 1, 't', NULL, 1, '{}');
+        CREATE TABLE user_state (repo TEXT NOT NULL, number INTEGER NOT NULL,
+        note TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0,
+        override_classification TEXT, override_waiting_on TEXT, snoozed_until TEXT,
+        snooze_until_change INTEGER NOT NULL DEFAULT 0, deep_requested INTEGER NOT NULL DEFAULT 0,
+        snooze_head_sha TEXT, snooze_activity_at TEXT, PRIMARY KEY (repo, number));
+        INSERT INTO user_state (repo, number, note, override_classification, deep_requested)
+        VALUES ('o/r', 1, 'keep', 'ready', 1);
+        INSERT INTO user_state (repo, number, override_waiting_on)
+        VALUES ('o/r', 2, '{"kind": "ci", "who": []}');"""
+    )
+    old.close()
+    conn = db.connect(path)
+    assert conn.execute("SELECT count(*) FROM assessments").fetchone()[0] == 0
+    [backup] = tmp_path.glob("triage.db.bak-*")
+    with closing(sqlite3.connect(backup)) as copy:
+        assert copy.execute("SELECT imported FROM assessments").fetchall() == [(1,)]
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(assessments)")}
+    assert columns == {"id", "repo", "number", "assessed_at", "head_sha", "data"}
+    put_pr(conn)
+    assert db.row(conn, "o/r", 1)["user"] == db.USER_DEFAULTS | {"note": "keep"}
+    put_pr(conn, number=2)
+    assert db.row(conn, "o/r", 2)["user"]["override_waiting_on"] is None
+    db.update_user_state(conn, "o/r", 1, {"pinned": True})
+    assert db.row(conn, "o/r", 1)["user"]["pinned"] is True
+    conn.close()
+    conn = db.connect(path)
+    assert conn.execute("SELECT note FROM user_state WHERE number = 1").fetchone()[0] == "keep"
+    assert len(list(tmp_path.glob("triage.db.bak-*"))) == 1

@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,8 +17,26 @@ CREATE TABLE IF NOT EXISTS diff_ids (
 );
 """
 
+ASSESSMENTS = """
+-- The assessments of the triage pass. `assessed_at` is the read time of the conversation, and
+-- `data` holds the validated output, `base_ref`, `model` and `meta`.
+CREATE TABLE IF NOT EXISTS assessments (
+    id INTEGER PRIMARY KEY,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    assessed_at TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+"""
+ASSESSMENTS_PR = """
+CREATE INDEX IF NOT EXISTS assessments_pr ON assessments (repo, number, assessed_at);
+"""
+
 SCHEMA = (
     DIFF_IDS
+    + ASSESSMENTS
+    + ASSESSMENTS_PR
     + """
 CREATE TABLE IF NOT EXISTS repos (
     slug TEXT PRIMARY KEY,
@@ -33,16 +52,6 @@ CREATE TABLE IF NOT EXISTS prs (
     facts TEXT NOT NULL,
     PRIMARY KEY (repo, number)
 );
-CREATE TABLE IF NOT EXISTS assessments (
-    id INTEGER PRIMARY KEY,
-    repo TEXT NOT NULL,
-    number INTEGER NOT NULL,
-    assessed_at TEXT NOT NULL,
-    head_sha TEXT,
-    imported INTEGER NOT NULL DEFAULT 0,
-    data TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS assessments_pr ON assessments (repo, number, assessed_at);
 CREATE TABLE IF NOT EXISTS agent_turns (
     id INTEGER PRIMARY KEY,
     repo TEXT NOT NULL,
@@ -77,11 +86,9 @@ CREATE TABLE IF NOT EXISTS user_state (
     number INTEGER NOT NULL,
     note TEXT NOT NULL DEFAULT '',
     pinned INTEGER NOT NULL DEFAULT 0,
-    override_classification TEXT,
     override_waiting_on TEXT,
     snoozed_until TEXT,
     snooze_until_change INTEGER NOT NULL DEFAULT 0,
-    deep_requested INTEGER NOT NULL DEFAULT 0,
     -- Head and last human activity when the snooze was set, for snooze_until_change.
     snooze_head_sha TEXT,
     snooze_activity_at TEXT,
@@ -127,11 +134,9 @@ CREATE TABLE IF NOT EXISTS panel_cache (
 USER_DEFAULTS = {
     "note": "",
     "pinned": False,
-    "override_classification": None,
     "override_waiting_on": None,
     "snoozed_until": None,
     "snooze_until_change": False,
-    "deep_requested": False,
 }
 
 
@@ -145,6 +150,30 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+    # A table with the column `imported` holds assessments of an older format. Copy the database,
+    # then drop the table; each open PR is then `new`.
+    if "imported" in {r["name"] for r in conn.execute("PRAGMA table_info(assessments)")}:
+        # A second connection reads the last commit. A backup through `conn`, which holds the
+        # write lock, does not end.
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        with (
+            closing(sqlite3.connect(path)) as source,
+            closing(sqlite3.connect(path.with_name(f"{path.name}.bak-{stamp}"))) as copy,
+        ):
+            source.backup(copy)
+        conn.execute("DROP TABLE assessments")
+        # `execute` and not `executescript`, which commits first.
+        conn.execute(ASSESSMENTS)
+        conn.execute(ASSESSMENTS_PR)
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(user_state)")}
+    if "deep_requested" in columns:
+        conn.execute(
+            "UPDATE user_state SET override_waiting_on = NULL"
+            " WHERE json_extract(override_waiting_on, '$.kind') = 'ci'"
+        )
+    for column in ("override_classification", "deep_requested"):
+        if column in columns:
+            conn.execute(f"ALTER TABLE user_state DROP COLUMN {column}")
     conn.execute(
         "INSERT INTO agent_sequence VALUES (1, (SELECT coalesce(max(id), 0) FROM agent_turns))"
         " ON CONFLICT(id) DO UPDATE SET value=max(value, excluded.value)"
@@ -192,7 +221,7 @@ def user_state(row: sqlite3.Row | None) -> dict:
     if row is None:
         return dict(USER_DEFAULTS)
     out = {k: row[k] for k in USER_DEFAULTS}
-    for k in ("pinned", "snooze_until_change", "deep_requested"):
+    for k in ("pinned", "snooze_until_change"):
         out[k] = bool(out[k])
     if out["override_waiting_on"] is not None:
         out["override_waiting_on"] = json.loads(out["override_waiting_on"])
@@ -206,7 +235,6 @@ def assessment(row: sqlite3.Row) -> dict:
         **json.loads(row["data"]),
         "head_sha": row["head_sha"],
         "assessed_at": row["assessed_at"],
-        "imported": bool(row["imported"]),
     }
 
 
@@ -238,54 +266,31 @@ def stale(facts: dict, current: dict | None, ids: dict[str, str]) -> str:
     head = facts["head_sha"]
     if head not in ids:
         head = facts.get("head_before", head)
-    if current["head_sha"] is None:
-        if (facts.get("last_push_at") or "") > at:
-            return "code"
-    elif not same_code(ids, current["head_sha"], head):
+    if not same_code(ids, current["head_sha"], head):
         return "code"
     if (facts.get("last_conversation_at") or "") > at:
         return "conversation"
     return "fresh"
 
 
-def tier(row: dict) -> str:
-    if row["user"]["deep_requested"]:
-        return "deep"
-    if row["is_draft"] or row["author_is_bot"]:
-        return "status"
-    if row["mech_waiting"] == "maintainer":
-        return "deep"
-    return "light"
+def candidates(
+    conn: sqlite3.Connection, repo: str, numbers: set[int] = frozenset(), everything: bool = False
+) -> list[dict]:
+    """Return the rows of the open PRs that the triage pass assesses (see DESIGN.md, Triage pass).
 
-
-def worklist(conn: sqlite3.Connection, repo: str, include_fresh: bool = False) -> list[dict]:
-    """Return the open PRs to assess, with their tier. PRs in the merge queue are left out."""
-    out = []
-    for row in rows(conn, repo):
-        if row["state"] != "open" or row["merge_queue"]:
-            continue
-        if row["stale"] == "fresh" and not include_fresh and not row["user"]["deep_requested"]:
-            continue
-        a = row["assessment"]
-        out.append(
-            {
-                "repo": repo,
-                "number": row["number"],
-                "title": row["title"],
-                "author": row["author"],
-                "areas": row["areas"],
-                "tier": tier(row),
-                "stale": row["stale"],
-                # A requested deep pass reviews the code again.
-                "conversation_only": row["stale"] == "conversation"
-                and a is not None
-                and a["depth"] in ("reviewed", "deep")
-                and not row["user"]["deep_requested"],
-                "loc": row["loc"],
-                "head_sha": row["head_sha"],
-            }
-        )
-    return out
+    These are the open PRs in `numbers` if it is not empty. Else they are the stale PRs that are
+    not drafts and not queued, or all of these with `everything`.
+    """
+    if numbers:
+        return [r for r in rows(conn, repo) if r["state"] == "open" and r["number"] in numbers]
+    return [
+        r
+        for r in rows(conn, repo)
+        if r["state"] == "open"
+        and not r["is_draft"]
+        and not r["merge_queue"]
+        and (everything or r["stale"] != "fresh")
+    ]
 
 
 def rows(
@@ -367,17 +372,17 @@ def update_user_state(conn: sqlite3.Connection, repo: str, number: int, patch: d
         basis = (facts["head_sha"], facts["last_human_activity_at"])
     waiting = state["override_waiting_on"]
     conn.execute(
-        """INSERT OR REPLACE INTO user_state VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        """INSERT OR REPLACE INTO user_state (repo, number, note, pinned, override_waiting_on,
+        snoozed_until, snooze_until_change, snooze_head_sha, snooze_activity_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             repo,
             number,
             state["note"],
             state["pinned"],
-            state["override_classification"],
             json.dumps(waiting) if waiting is not None else None,
             state["snoozed_until"],
             state["snooze_until_change"],
-            state["deep_requested"],
             *basis,
         ),
     )

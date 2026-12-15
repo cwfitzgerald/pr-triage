@@ -230,66 +230,11 @@ the next sync does not try again. A repository with no checkout has no ids.
 
 ## Assessments
 
-An assessment is the judgment of the LLM on one PR at one time. `triage submit FILE...` reads JSON
-files, each an array of assessments, and validates each against the schema. A file with an invalid
-assessment is rejected as a whole, with a message for each error. `triage schema` prints the JSON Schema.
-
-```json
-{
-  "repo": "gfx-rs/wgpu",
-  "number": 11205,
-  "head_sha": "0123abcd...",
-  "base_ref": "trunk",
-  "depth": "deep",
-  "classification": "ready",
-  "waiting_on": {"kind": "maintainer", "who": ["cwfitzgerald"], "why": "Needs a member approval."},
-  "impact": "medium",
-  "serious_fix": false,
-  "review_effort": "small",
-  "next_action": "Approve and queue.",
-  "summary": "Two to four sentences on what the PR does and why.",
-  "discussion": "Markdown. Free form.",
-  "findings": [
-    {"severity": "medium", "path": "wgpu-hal/src/gles/queue.rs", "line": 412, "text": "...", "basis": "code"}
-  ],
-  "related": [{"number": 11051, "relation": "competes", "note": "Both add layer tracking."}],
-  "model": "opus"
-}
-```
-
-| Field | Values |
-| --- | --- |
-| `depth` | `reviewed` (adversarial review of one PR, which can build and run code), `deep` (code review with findings), `light` (diff and conversation read, no line findings), `status` (state only) |
-| `classification` | `ready`, `mechanical`, `minor_work`, `major_work`, `needs_decision`, `close`, `status_only` |
-| `waiting_on.kind` | `maintainer`, `author`, `ci`, `external`, `nobody` |
-| `waiting_on.who` | GitHub logins. Required for `maintainer` if a person is known. |
-| `impact` | `high`, `medium`, `low`, or null |
-| `review_effort` | `small`, `medium`, `large`, or null |
-| `findings[].severity` | `high`, `medium`, `low` |
-| `findings[].basis` | `code` (reasoned from code), `ci` (seen in a CI log), `conversation` |
-| `related[].relation` | `duplicates`, `competes`, `depends_on`, `blocks`, `related` |
-| `model` | `opus`, `sonnet`, `haiku`, `other`; optional |
-
-Required: `repo`, `number`, `head_sha`, `base_ref`, `depth`, `classification`, `waiting_on`, `next_action`,
-`summary`; `summary` and `next_action` are not empty. If `serious_fix` is true, `impact` is `high`.
-`head_sha` must be the head that the assessment read; submit rejects an unknown PR.
-`read_at` is optional: the `read_at` of the context that the assessment read. Submit stores it as
-`assessed_at`, so that activity between the read and the submit makes the assessment stale; with
-no `read_at`, `assessed_at` is the time of the submit.
-Submit stores an assessment that is not of the code of the stored head (see "Staleness"), with a
-warning; that assessment is `code`-stale at once.
-
-The display names of the classes are:
-
-- `ready`: Ready
-- `mechanical`: Mechanical
-- `minor_work`: Light
-- `major_work`: Heavy
-- `needs_decision`: Decide
-- `close`: Close
-- `status_only`: Unreviewed
-
-The frontend owns all display labels.
+An assessment is the judgment of the LLM on one PR at one time. Each one is a row of
+`assessments`; a new one adds a row, and the history is kept. `assessed_at` is the time of the
+read of the conversation that the assessment is of. `db.connect()` drops an `assessments` table
+that has the column `imported`, so each open PR is `new`. Before the drop it copies the database
+to `var/triage.db.bak-<UTC time>` with the SQLite backup API.
 
 ### Staleness
 
@@ -302,22 +247,6 @@ The current assessment of a PR is the newest one. `stale` is one of:
   pushes are not conversation.
 - `fresh`: none of the above.
 
-An assessment with `imported` set came from a one-time import of an older triage file and has no
-`head_sha`. For it, `code` is true if `last_push_at` is after the assessment time, so a merge of the
-base branch does not make it stale.
-
-### Tier
-
-`triage worklist` gives the depth that each stale open PR needs. It also includes fresh PRs with a deep request. It skips PRs in the merge queue.
-
-- `status`: drafts and bot PRs.
-- `deep`: ready PRs with `mech_waiting = maintainer`, and PRs for which the user requested a deep pass.
-- `light`: other ready PRs.
-
-A PR with `stale = conversation` and a current `reviewed` or `deep` assessment keeps its findings;
-the worklist marks it `conversation_only` so the skill updates the status fields and does not
-review the code again.
-
 ### Review
 
 The triage pass reads many PRs and does not run code. For one PR that needs more, the expanded row
@@ -328,12 +257,11 @@ can build and run its code in a workspace of its own, and submits an assessment 
 
 ## User state
 
-One row for each PR: `note`, `pinned`, `override_classification`, `override_waiting_on` (same shape
-as `waiting_on`), `snoozed_until` (date), `snooze_until_change` (bool), `deep_requested` (bool).
+One row for each PR: `note`, `pinned`, `override_waiting_on` (same shape as `waiting_on`, with
+`kind`, `who` and `why`), `snoozed_until` (date), `snooze_until_change` (bool).
 A PR is snoozed until the end of the `snoozed_until` date in local time. Sync clears a snooze when
 that date has passed on the local clock, as the UI computes it, or when `snooze_until_change` is set and the head or `last_human_activity_at` differs from
-its value when the snooze was set. A deep request ends when a fresh `deep` or `reviewed`
-assessment becomes current. Manual overrides take priority. On an open, non-draft PR, a direct
+its value when the snooze was set. Manual overrides take priority. On an open, non-draft PR, a direct
 review request takes priority over the assessment for Waiting on me. Without an assessment,
 assignment counts when the event history points to a maintainer.
 
@@ -343,11 +271,8 @@ assignment counts when the event history points to a maintainer.
 | --- | --- |
 | `triage serve [--port N]` | Start the server and print the URL. |
 | `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
-| `triage worklist [SLUG] [--all]` | JSON list of PRs to assess: number, title, author, areas, tier, stale reason, `conversation_only`, LOC, head SHA. `--all` includes fresh PRs. |
-| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, current assessment, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
+| `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/bases/<escaped-branch>`, in one `git fetch` that writes no other ref. Verifies the stored commits and prints a diff command with both commit IDs. |
-| `triage submit FILE...` | Validate and store assessments. |
-| `triage schema` | Print the assessment JSON Schema. |
 
 ## HTTP API
 
@@ -554,15 +479,15 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   "agent_disclosure": "assisted",
   "wait_since": "...", "wait_rule": "author_acted", "mech_waiting": "maintainer",
   "stale": "fresh",
-  "assessment": { "...the current Assessment, plus": "", "assessed_at": "...", "imported": false },
-  "user": {"note": "", "pinned": false, "override_classification": null, "override_waiting_on": null,
-           "snoozed_until": null, "snooze_until_change": false, "deep_requested": false}
+  "assessment": { "...the current Assessment, plus": "", "assessed_at": "..." },
+  "user": {"note": "", "pinned": false, "override_waiting_on": null,
+           "snoozed_until": null, "snooze_until_change": false}
 }
 ```
 
 Times are ISO 8601 in UTC. `mergeable` is `mergeable`, `conflicting` or `unknown`. `assessment` is
-null for a PR with none. An Assessment in a Row or in the history holds all submitted fields, with
-`head_sha` (null if imported), `assessed_at` and `imported`.
+null for a PR with none. An Assessment in a Row or in the history holds all stored fields, with
+`head_sha` and `assessed_at`.
 
 ## Frontend
 

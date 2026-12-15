@@ -6,17 +6,21 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import node
-from test_assess import valid
 from test_sync import pr, store_pr, stored_facts
 
 from pr_triage import assess, checkout, cli, context, db, facts, sync
 from pr_triage.config import Repo
 
 
+def assessed(conn, head="a" * 40):
+    """Store a current assessment of PR 1 of `o/r` at `head`."""
+    assess.store(conn, "o/r", 1, db.now(), head, {"base_ref": "trunk"})
+
+
 def test_retarget_stales_assessment_with_same_head(conn, repo):
     original = pr(1)
     store_pr(conn, original, facts.build(repo, original))
-    assess.submit(conn, [valid()])
+    assessed(conn)
     changed = original | {"baseRefName": "release"}
     sync.store(conn, repo, [changed], [], {1: facts.build(repo, original)})
     assert db.row(conn, repo.slug, 1)["stale"] == "code"
@@ -55,33 +59,6 @@ def test_old_database_keeps_assessments_and_invalidates_unscoped_diff_ids(tmp_pa
         assert db.diff_ids(conn, "o/r", "trunk") == {}
     with db.connect(path) as conn:
         assert db.row(conn, "o/r", 1)["assessment"]["base_ref"] == "trunk"
-
-
-@pytest.mark.parametrize("change", [{"head_sha": "c" * 40}, {"base_ref": "release"}])
-def test_stale_deep_result_keeps_request(conn, repo, change):
-    n = pr(1)
-    store_pr(conn, n, facts.build(repo, n))
-    db.update_user_state(conn, repo.slug, 1, {"deep_requested": True})
-    assess.submit(conn, [valid(**change)])
-    assert db.row(conn, repo.slug, 1)["user"]["deep_requested"]
-
-
-def test_old_conversation_keeps_deep_request(conn, repo):
-    n = pr(1)
-    store_pr(conn, n, facts.build(repo, n) | {"last_conversation_at": "2026-02-01T00:00:00Z"})
-    db.update_user_state(conn, repo.slug, 1, {"deep_requested": True})
-    assess.submit(conn, [valid(read_at="2026-01-01T00:00:00Z")])
-    assert db.row(conn, repo.slug, 1)["user"]["deep_requested"]
-
-
-def test_fresh_deep_request_is_work(conn, repo):
-    n = pr(1)
-    store_pr(conn, n, facts.build(repo, n))
-    assess.submit(conn, [valid()])
-    assert db.worklist(conn, repo.slug) == []
-    db.update_user_state(conn, repo.slug, 1, {"deep_requested": True})
-    [item] = db.worklist(conn, repo.slug)
-    assert item["tier"] == "deep" and not item["conversation_only"]
 
 
 @pytest.mark.parametrize("change", [{"baseRefName": "release"}, {"headRefOid": "c" * 40}])
@@ -141,7 +118,7 @@ def test_sync_rejects_pages_from_another_revision(repo):
 def test_base_tip_advance_preserves_assessment(conn, repo):
     n = pr(1)
     store_pr(conn, n, facts.build(repo, n))
-    assess.submit(conn, [valid()])
+    assessed(conn)
     changed = n | {"baseRef": {"target": {"oid": "d" * 40}}}
     sync.store(conn, repo, [], [changed], {1: facts.build(repo, n)})
     row = db.row(conn, repo.slug, 1)
