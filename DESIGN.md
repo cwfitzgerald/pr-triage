@@ -661,8 +661,12 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     `RIGHT`; in the split view the column gives the side. A range that ends on a removed line starts
     on `LEFT`, so it cannot start on an added line. On `RIGHT` lines, `Suggest` puts a GitHub
     suggestion with the selected lines into the text, in a fence longer than each backtick run in
-    them. Cmd/Ctrl+Enter queues the reply for AI, adds it to the pending review or opens
-    a preview, depending on the destination. The box follows its lines when the
+    them. This editor and the reply fields of the discussion have a destination. The default is
+    the review of the user: a pending comment, or the review summary for a reply to a PR comment.
+    The AI queue is the default in a reply editor of an AI thread or a finding, in the editor of
+    `Ask AI…`, and for a source that is in the AI queue. `Ask AI…` shows on hover only on a line
+    with no add button. Cmd/Ctrl+Enter queues the reply for AI, adds it to the pending review or
+    opens a preview, depending on the destination. The box follows its lines when the
     view scrolls or its size changes. It closes after the comment is sent, at Cancel and Escape (the
     focus goes back to the add button), when its tab hides or the PR changes, and when the rows
     change (a split, a wrap or an expand). A new thread changes only the rows of its lines.

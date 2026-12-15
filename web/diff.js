@@ -178,7 +178,7 @@ function fileSection(file, env) {
     const drafted = at && s.drafted.has(`${at.place.side}${at.place.line}`);
     const add = at && h('button', {
       class: drafted ? 'cadd drafted' : 'cadd', 'aria-label': `Comment on ${at.place.side === 'LEFT' ? 'old' : 'new'} line ${at.place.line}`,
-      title: drafted ? 'You have an unsent comment here. Click to open it.' : 'Reply to the model or GitHub. Drag, or shift-click another line, for more lines.',
+      title: drafted ? 'You have an unsent comment here. Click to open it.' : 'Add a review comment. Drag, or shift-click another line, for more lines.',
     }, '+');
     const keys = side === 'both' ? rowKeys(item) : [side === 'old' ? 'LEFT' + old : 'RIGHT' + neu];
     const edits = annotations.size ? [...new Set(keys.flatMap((k) => annotations.get(k) ?? []))] : [];
@@ -471,7 +471,7 @@ export function renderDiff(data, row, rv, view = null, extras = {}) {
     const label = `${path} · ${where} · ${(data.commit ?? data.head).slice(0, 7)}`;
     const source = { id: rv.agent?.queued(label) ? label : key, target, label, text: text.join('\n') };
     const ed = replyEditor(rv, key, source, {
-      label: 'Add to GitHub review', info: () => info,
+      info: () => info,
       close: () => composing === key && close(), back: () => addButton(from)?.focus(),
       send: (text) => rv.post('thread', { ...revision, ...target, body: text }),
       // The selected lines must be the lines of the target, which a commit can lack.
@@ -700,11 +700,11 @@ export function diffTab(data, row, rv, state) {
     const path = old && file.old_path || file.path;
     const revision = state.commit ? state.commit + (old ? '^' : '') : old ? data.merge_base : data.head;
     const label = `${path}:${line} · ${old ? 'old' : 'new'} · ${revision.slice(0, 7)}${revision.endsWith('^') ? '^' : ''}`;
-    const ask = h('span', { class: 'line-ask' }, h('button', {
-      title: 'Reply on ' + label,
-      'aria-label': 'Reply on ' + label,
+    // A line with an add button has no Ask button: the editor of the add button can queue for AI.
+    const ask = h('span', { class: 'line-ask' }, !add && h('button', {
+      title: 'Ask AI about ' + label,
+      'aria-label': 'Ask AI about ' + label,
       onclick: (e) => {
-        if (add) return add.click();
         const anchor = e.currentTarget;
         const ed = replyEditor(rv, `code:${label}`, {
           label, text: lineText(item),
@@ -719,7 +719,7 @@ export function diffTab(data, row, rv, state) {
         placeBox(box, anchor, { width: 500, align: 'right' });
         ed.area.focus();
       },
-    }, add ? 'Reply…' : 'Ask AI…'));
+    }, 'Ask AI…'));
     if (old || state.commit) return ask;
     code.dataset.reviewLine = line;
     return [ask, agent.markers(path, line)];

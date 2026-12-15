@@ -45,8 +45,10 @@ created before session storage, the first follow-up starts a session with the sa
 and replies. Reviews without a recorded model use Astra at Medium.
 
 Open a numbered finding in the diff or read the private threads in **Discussion**.
-Select **Reply…** on a finding, a GitHub comment or a line of code. Drag **+** to select
-several lines. Choose **Queue for AI** to collect replies for the selected conversation.
+Select **Reply…** on a finding or a GitHub comment, **+** on a line of code, or **Ask AI…**
+on a line that has no **+**. Drag **+** to select several lines. Comments go to your GitHub
+review by default. Choose **Queue for AI** to collect replies for the selected conversation.
+A reply to an AI thread or a finding, and **Ask AI…**, start with the AI queue.
 You can also select findings with the checkboxes. Add instructions for the whole batch
 and click **Send** or press Cmd/Ctrl+Enter. Enter starts a new line.
 

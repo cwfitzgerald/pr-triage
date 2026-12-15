@@ -178,7 +178,6 @@ function replyField(item, rv, thread = null) {
       ? { path: thread.path, side: thread.side, line: thread.line } : null;
     const ed = replyEditor(rv, key, { id: item.id ?? item.url, label, text, target, thread: thread?.id }, {
       quote, recipient: thread ? 'GitHub review' : `GitHub · @${item.author}`,
-      label: thread ? 'Add to GitHub review' : 'Post on GitHub',
       send: thread ? thread.can_reply && ((body) => rv.post('reply', { thread: thread.id, body }))
         : (reply) => appendReview(rv, `${quote}\n\n${reply}`),
       post: !thread ? (reply) => rv.post('comment', { body: `${quote}\n\n${reply}` }) : undefined,

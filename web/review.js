@@ -277,7 +277,11 @@ export function appendReview(rv, body) {
 // The same draft can open in Discussion and the diff while a write is in progress.
 const posting = new Set();
 
-/** Route a draft to the AI queue, the review, or an explicit standalone post. */
+/**
+ * Route a draft to the AI queue, the review, or an explicit standalone post. The review is the
+ * default when `send` is given, unless `ai` is true or the source is in the AI queue. `label` names
+ * the review route.
+ */
 export function replyEditor(rv, key, source, opts) {
   const id = source.id ?? source.label;
   const queued = () => rv.agent?.queued(id);
@@ -289,10 +293,10 @@ export function replyEditor(rv, key, source, opts) {
     })));
   const to = h('select', { class: 'reply-route', 'aria-label': 'Destination' },
     opts.ai !== false && h('option', { value: 'batch' }, 'Queue for AI'),
-    opts.send && h('option', { value: 'github' }, 'Add to review'),
+    opts.send && h('option', { value: 'github' }, opts.label ?? 'Add to review'),
     post && h('option', { value: 'post' }, 'Post comment'));
   const draft = rv.draft(key);
-  to.value = draft?.route === 'codex' ? 'batch' : draft?.route ?? (opts.ai === false ? 'github' : 'batch');
+  to.value = draft?.route === 'codex' ? 'batch' : draft?.route ?? (opts.ai !== true && opts.send && !queued() ? 'github' : 'batch');
   if (!to.value) to.selectedIndex = 0;
   const send = async (body) => {
     if (!to.value) throw new Error('This thread has no GitHub destination.');
@@ -369,7 +373,7 @@ export function replyEditor(rv, key, source, opts) {
     ed.area.placeholder = to.value === 'batch' ? 'Optional note…' : 'Write a reply…';
     if (quote) quote.hidden = to.value === 'batch';
     submit.textContent = to.value === 'post' ? (previewText === ed.area.value ? 'Post comment' : 'Preview comment…') : to.value === 'github'
-      ? 'Add to review' : queued() ? 'Update AI queue' : 'Queue for AI';
+      ? opts.label ?? 'Add to review' : queued() ? 'Update AI queue' : 'Queue for AI';
   };
   to.onchange = () => {
     ed.error.textContent = '';
