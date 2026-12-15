@@ -68,9 +68,9 @@ def test_stream_preserves_public_output_and_excludes_reasoning(tmp_path, fake_cl
     )
     fake_cli(f"import sys; assert sys.stdin.read() == 'full prompt'; print({text!r}, end='')")
     messages = []
-    assert codex.run(tmp_path, "full prompt", messages.append, threading.Event()) == RESULT | {
-        "session_id": SESSION
-    }
+    assert codex.run(
+        tmp_path, "full prompt", messages.append, threading.Event(), work=tmp_path
+    ) == RESULT | {"session_id": SESSION}
     assert {"kind": "assistant", "text": json.dumps(RESULT)} in messages
     assert {"kind": "assistant", "text": "Checking the diff."} in messages
     assert {
@@ -84,12 +84,13 @@ def test_stream_preserves_public_output_and_excludes_reasoning(tmp_path, fake_cl
 def test_cli_gets_no_github_credentials(tmp_path, fake_cli, monkeypatch):
     monkeypatch.setenv("GH_TOKEN", "secret")
     monkeypatch.setenv("GITHUB_TOKEN", "secret")
+    monkeypatch.setenv("CARGO_REGISTRY_TOKEN", "secret")
     monkeypatch.setenv("CODEX_HOME", "kept")
     output = event("thread.started", thread_id=SESSION) + answer() + event("turn.completed")
     calls = fake_cli(f"print({output!r})")
-    codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+    codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path)
     env = calls[0][1]["env"]
-    assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
+    assert not {"GH_TOKEN", "GITHUB_TOKEN", "CARGO_REGISTRY_TOKEN"} & set(env)
     assert env["CODEX_HOME"] == "kept"
 
 
@@ -126,13 +127,13 @@ def test_command_disables_external_tools_and_writes(tmp_path):
 def test_bad_output_fails_closed(tmp_path, fake_cli, output, match):
     fake_cli(f"print({output!r})")
     with pytest.raises(codex.CodexError, match=match):
-        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path)
 
 
 def test_nonzero_exit_preserves_diagnostics(tmp_path, fake_cli):
     fake_cli("import sys; print('not signed in', file=sys.stderr); sys.exit(3)")
     with pytest.raises(codex.CodexError, match="code 3: not signed in"):
-        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path)
 
 
 @pytest.mark.parametrize("model", ["gpt-6-astra", "opus"])
@@ -143,7 +144,7 @@ def test_cancel_stops_a_silent_process(tmp_path, fake_cli, model):
     timer.start()
     try:
         with pytest.raises(codex.Cancelled):
-            codex.run(tmp_path, "prompt", lambda _: None, cancel, model)
+            codex.run(tmp_path, "prompt", lambda _: None, cancel, model, work=tmp_path)
     finally:
         timer.cancel()
 
@@ -152,15 +153,15 @@ def test_timeout_stops_a_silent_process(tmp_path, fake_cli, monkeypatch):
     fake_cli("import time; time.sleep(60)")
     monkeypatch.setattr(codex, "TIMEOUT", 0.1)
     with pytest.raises(codex.TaskError, match="timed out"):
-        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path)
 
 
 def test_large_stderr_does_not_block_stdout(tmp_path, fake_cli):
     output = event("thread.started", thread_id=SESSION) + answer() + event("turn.completed")
     fake_cli(f"import sys; sys.stderr.write('x' * 200000); print({output!r})")
-    assert codex.run(tmp_path, "prompt", lambda _: None, threading.Event()) == RESULT | {
-        "session_id": SESSION
-    }
+    assert codex.run(
+        tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path
+    ) == RESULT | {"session_id": SESSION}
 
 
 def test_exit_does_not_wait_for_a_command_that_holds_stdout(tmp_path, fake_cli, monkeypatch):
@@ -174,9 +175,9 @@ def test_exit_does_not_wait_for_a_command_that_holds_stdout(tmp_path, fake_cli, 
     monkeypatch.setattr(codex, "EXIT_GRACE", 0.2)
     monkeypatch.setattr(codex, "TIMEOUT", 10)
     start = time.monotonic()
-    assert codex.run(tmp_path, "prompt", lambda _: None, threading.Event()) == RESULT | {
-        "session_id": SESSION
-    }
+    assert codex.run(
+        tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path
+    ) == RESULT | {"session_id": SESSION}
     assert time.monotonic() - start < 5
     # The stop of the process group also stops the command.
     with pytest.raises(ProcessLookupError):
@@ -191,14 +192,14 @@ def test_timeout_after_exit_reports_the_timeout(tmp_path, fake_cli, monkeypatch)
     monkeypatch.setattr(codex, "EXIT_GRACE", 60)
     monkeypatch.setattr(codex, "TIMEOUT", 1)
     with pytest.raises(codex.TaskError, match="timed out"):
-        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path)
 
 
 def test_output_limit_fails_without_truncating_result(tmp_path, fake_cli, monkeypatch):
     fake_cli("print('x' * 1000)")
     monkeypatch.setattr(codex, "MAX_OUTPUT_BYTES", 100)
     with pytest.raises(codex.TaskError, match="size limit"):
-        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), work=tmp_path)
 
 
 def test_already_cancelled_does_not_start_process(tmp_path, fake_cli):
@@ -206,7 +207,7 @@ def test_already_cancelled_does_not_start_process(tmp_path, fake_cli):
     cancel = threading.Event()
     cancel.set()
     with pytest.raises(codex.Cancelled):
-        codex.run(tmp_path, "prompt", lambda _: None, cancel)
+        codex.run(tmp_path, "prompt", lambda _: None, cancel, work=tmp_path)
     assert not calls
 
 
@@ -218,29 +219,30 @@ def test_explicit_model_and_effort(tmp_path, model):
 
 
 @pytest.mark.parametrize("model", ["opus", "fable"])
-def test_claude_command_sandboxes_git(tmp_path, model):
+def test_claude_command_has_full_access(tmp_path, model):
     args = codex._command(tmp_path, tmp_path / "schema.json", model, "high")
     assert args[0] == "claude"
     assert "--no-session-persistence" not in args
     assert args[args.index("--model") + 1] == model
     assert args[args.index("--effort") + 1] == "high"
-    assert args[args.index("--tools") + 1] == "Bash,Read,Grep,Glob"
     assert args[args.index("--permission-mode") + 1] == "auto"
-    assert {"Bash(git show *)", "Bash(git diff *)", "Bash(git grep *)"} <= set(args)
-    settings = json.loads(args[args.index("--settings") + 1])
-    assert settings["disableAllHooks"]
-    sandbox = settings["sandbox"]
-    assert sandbox["enabled"] and sandbox["failIfUnavailable"]
-    assert not sandbox["allowUnsandboxedCommands"]
-    assert sandbox["filesystem"]["denyWrite"] == ["/" + str(tmp_path)]
-    assert {"~/.config/gh", "~/Library/Keychains"} <= set(sandbox["filesystem"]["denyRead"])
-    assert sandbox["network"] == {"allowedDomains": [], "strictAllowlist": True}
-    assert {
-        "--safe-mode",
-        "--restricted",
-        "--strict-mcp-config",
-    } <= set(args)
+    assert args[args.index("--permission-prompts") + 1] == "none"
+    assert {"--safe-mode", "--strict-mcp-config"} <= set(args)
+    assert not {"--restricted", "--settings", "--tools", "--allowedTools"} & set(args)
     assert json.loads(args[args.index("--json-schema") + 1]) == codex.SCHEMA
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "opus"])
+def test_builds_use_the_target_directory(tmp_path, fake_cli, model):
+    output = (
+        event("result", subtype="success", session_id=SESSION, structured_output=RESULT)
+        if model == "opus"
+        else event("thread.started", thread_id=SESSION) + answer() + event("turn.completed")
+    )
+    calls = fake_cli(f"print({output!r})")
+    work = tmp_path / "work"
+    codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), model, work=work)
+    assert calls[0][1]["env"]["CARGO_TARGET_DIR"] == str(work / "target")
 
 
 def test_claude_gets_the_personal_claude_md(tmp_path, monkeypatch):
@@ -292,7 +294,7 @@ def test_claude_result_and_public_stream(tmp_path, fake_cli, model):
     calls = fake_cli(f"print({output!r})")
     messages = []
     assert codex.run(
-        tmp_path, "diff", messages.append, threading.Event(), model, "low"
+        tmp_path, "diff", messages.append, threading.Event(), model, "low", work=tmp_path
     ) == RESULT | {"session_id": SESSION}
     assert calls[0][0][0] == "claude"
     assert calls[0][1]["cwd"] == tmp_path
@@ -319,7 +321,7 @@ def test_claude_result_and_public_stream(tmp_path, fake_cli, model):
 def test_claude_bad_output_fails_closed(tmp_path, fake_cli, output, match):
     fake_cli(f"print({output!r})")
     with pytest.raises(codex.CodexError, match=match):
-        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), "opus")
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event(), "opus", work=tmp_path)
 
 
 @pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6-sol", "opus", "fable"])
@@ -332,7 +334,14 @@ def test_resume_explicit_session(tmp_path, fake_cli, model):
     )
     calls = fake_cli(f"print({output!r})")
     result = codex.run(
-        tmp_path, "follow-up", lambda _: None, threading.Event(), model, "medium", SESSION
+        tmp_path,
+        "follow-up",
+        lambda _: None,
+        threading.Event(),
+        model,
+        "medium",
+        SESSION,
+        work=tmp_path,
     )
     assert result["session_id"] == SESSION
     args = calls[0][0]
@@ -347,6 +356,7 @@ def test_resume_explicit_session(tmp_path, fake_cli, model):
             model,
             "medium",
             "00000000-0000-0000-0000-000000000000",
+            work=tmp_path,
         )
 
 
@@ -370,6 +380,7 @@ def test_draft_schema_for_native_session(tmp_path, fake_cli, model):
         model,
         session_id=SESSION,
         output_schema=DRAFT_SCHEMA,
+        work=tmp_path,
     ) == result | {"session_id": SESSION}
     args = calls[0][0]
     if model == "opus":
@@ -482,7 +493,7 @@ def test_a_review_waits_for_a_model_slot_and_can_cancel(tmp_path, monkeypatch):
 
     def review():
         try:
-            codex.run(tmp_path, "prompt", messages.append, cancel)
+            codex.run(tmp_path, "prompt", messages.append, cancel, work=tmp_path)
         except codex.Cancelled as e:
             failure.append(e)
 

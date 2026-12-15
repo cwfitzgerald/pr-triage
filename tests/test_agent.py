@@ -69,7 +69,7 @@ def api(tmp_path, repo, monkeypatch):
             "INSERT INTO panel_cache VALUES ('discussion','o/r',1,'5 t',?)",
             (gzip.compress(b'{"body":"PR description"}'),),
         )
-    monkeypatch.setattr(codex, "run", lambda *args: pytest.fail("unexpected agent call"))
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: pytest.fail("unexpected agent call"))
     with TestClient(server.app(cfg), base_url="http://127.0.0.1") as client:
         yield client, dict(action="start", head=head, merge_base=base, turn=None), cfg
     conn.close()
@@ -87,7 +87,8 @@ def wait(client):
 def test_conversation(api, monkeypatch):
     client, body, cfg = api
 
-    def run(path, prompt, emit, cancel, model, effort, session_id):
+    def run(path, prompt, emit, cancel, model, effort, session_id, work):
+        assert work == cfg.root / "var" / "review" / "o-r"
         assert diff.git(path, "show", "HEAD:a.txt") == "after"
         assert (path / "a.txt").read_text() == "after"
         assert diff.git(path, "show", body["merge_base"] + ":a.txt") == "before"
@@ -128,7 +129,7 @@ def test_conversation(api, monkeypatch):
 def test_tool_text_is_cut_and_sent_on_request(api, monkeypatch):
     client, body, _ = api
 
-    def run(path, prompt, emit, cancel, model, effort, session_id):
+    def run(path, prompt, emit, cancel, model, effort, session_id, work):
         emit({"kind": "tool", "title": "Command", "text": "git show\n" + "x" * 100_000})
         emit({"kind": "assistant", "text": "Checking.\nMore."})
         return RESULT
@@ -167,7 +168,7 @@ def test_guidance_reads_agents_md_then_claude_md(api, monkeypatch):
     found = agent.guidance(source, commit("AGENTS.md", "x" * (agent.GUIDANCE_LIMIT + 1)))
     assert "AGENTS.md of the base branch" in found and "[The file is cut here.]" in found
     monkeypatch.setattr(agent, "guidance", lambda checkout, base: f"Guidance at {base}\n")
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     assert f"Guidance at {body['merge_base']}" in wait(client)["prompt"]
 
@@ -176,7 +177,7 @@ def test_cancel(api, monkeypatch):
     client, body, _ = api
     entered = threading.Event()
 
-    def run(path, prompt, emit, cancel, model, effort, session_id):
+    def run(path, prompt, emit, cancel, model, effort, session_id, work):
         emit({"kind": "status", "text": "Reading"})
         entered.set()
         assert cancel.wait(3)
@@ -211,7 +212,7 @@ def test_reject_invalid_and_stale(api):
 def test_failure_and_restart(api, monkeypatch):
     client, body, cfg = api
 
-    def run(*args):
+    def run(*args, **kwargs):
         raise RuntimeError("Unavailable")
 
     monkeypatch.setattr(codex, "run", run)
@@ -228,11 +229,11 @@ def test_failure_and_restart(api, monkeypatch):
 
 def test_failed_save_does_not_leave_the_turn_running(api, monkeypatch):
     client, body, _ = api
-    monkeypatch.setattr(codex, "run", lambda *args: {"summary": {}, "findings": []})
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: {"summary": {}, "findings": []})
     assert client.post(URL, json=body).is_success
     turn = wait(client)
     assert turn["status"] == "failed" and "not saved" in turn["error"]
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body | {"turn": turn["id"]}).is_success
     assert wait(client)["status"] == "done"
 
@@ -242,7 +243,7 @@ def test_shutdown_stops_worker(api, monkeypatch):
     entered = threading.Event()
     stopped = threading.Event()
 
-    def run(path, prompt, emit, cancel, model, effort, session_id):
+    def run(path, prompt, emit, cancel, model, effort, session_id, work):
         entered.set()
         if cancel.wait(3):
             stopped.set()
@@ -258,7 +259,7 @@ def test_shutdown_stops_worker(api, monkeypatch):
 @pytest.mark.parametrize("status", ["failed", "cancelled"])
 def test_failed_rerun_keeps_review(api, monkeypatch, status):
     client, body, cfg = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     assert client.post(URL, json=body | {"turn": first["id"]}).is_success
@@ -289,7 +290,7 @@ def test_reply_selects_review_and_its_history(api, monkeypatch):
             {"summary": "Selected reply", "findings": []},
         ]
     )
-    monkeypatch.setattr(codex, "run", lambda *args: next(results))
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: next(results))
     assert client.post(URL, json=body).is_success
     first = wait(client)
     body.update(action="reply", turn=first["id"], message="First question")
@@ -325,14 +326,14 @@ def test_reply_selects_review_and_its_history(api, monkeypatch):
 def test_standalone_questions_exclude_reviews(api, monkeypatch):
     client, body, _ = api
     monkeypatch.setattr(
-        codex, "run", lambda *args: {"summary": "Standalone answer", "findings": []}
+        codex, "run", lambda *args, **kwargs: {"summary": "Standalone answer", "findings": []}
     )
     body.update(action="ask", message="What changed?")
     assert client.post(URL, json=body).is_success
     first = wait(client)
     assert first["status"] == "done" and first["review_id"] is None
     assert agent.REVIEW not in first["prompt"]
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body | {"action": "start", "turn": first["id"]}).is_success
     review = wait(client)
     assert "Standalone answer" not in review["prompt"]
@@ -376,7 +377,7 @@ def test_review_links_migrate(tmp_path):
 @pytest.mark.parametrize("field", ["head", "merge_base"])
 def test_reply_rejects_other_revision(api, monkeypatch, field):
     client, body, cfg = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     review = wait(client)
     with db.connect(cfg.db_path) as conn:
@@ -391,7 +392,7 @@ def test_review_model_and_effort(api, monkeypatch, model):
     client, body, _ = api
     calls = []
 
-    def run(path, prompt, emit, cancel, model, effort, session_id):
+    def run(path, prompt, emit, cancel, model, effort, session_id, work):
         assert diff.git(path, "show", "HEAD:a.txt") == "after"
         assert (path / "a.txt").read_text() == "after"
         assert diff.git(path, "show", body["merge_base"] + ":a.txt") == "before"
@@ -519,7 +520,7 @@ def test_native_session_per_review_and_revision(api, monkeypatch):
     sessions = iter(["review-1", "review-2", "questions"])
     calls = []
 
-    def run(path, prompt, emit, cancel, model, effort, session_id):
+    def run(path, prompt, emit, cancel, model, effort, session_id, work):
         calls.append((session_id, prompt))
         return RESULT | {"session_id": session_id or next(sessions)}
 
@@ -546,13 +547,13 @@ def test_native_session_per_review_and_revision(api, monkeypatch):
 @pytest.mark.parametrize("session", [None, "review-session"])
 def test_draft_uses_selected_review_and_survives_restart(api, monkeypatch, session):
     client, body, cfg = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT | {"session_id": session})
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT | {"session_id": session})
     assert client.post(URL, json=body | {"model": "opus", "effort": "high"}).is_success
     first = wait(client)
     monkeypatch.setattr(
         codex,
         "run",
-        lambda *args: {
+        lambda *args, **kwargs: {
             "summary": "Private correction",
             "findings": [],
             "session_id": session,
@@ -571,7 +572,7 @@ def test_draft_uses_selected_review_and_survives_restart(api, monkeypatch, sessi
     calls = []
     drafts = [{"finding": 1, "body": "Please add an empty-input test."}]
 
-    def run(path, prompt, emit, cancel, model, effort, session_id, output_schema):
+    def run(path, prompt, emit, cancel, model, effort, session_id, output_schema, work):
         calls.append(prompt)
         assert (model, effort, session_id) == ("opus", "high", session)
         assert output_schema == agent.DRAFT_SCHEMA
@@ -599,7 +600,7 @@ def test_draft_uses_selected_review_and_survives_restart(api, monkeypatch, sessi
     assert len(calls) == 1
     with TestClient(server.app(cfg), base_url="http://127.0.0.1") as reopened:
         assert reopened.get(URL).json()["turns"][-1] == draft
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(
         URL,
         json=body
@@ -616,7 +617,7 @@ def test_draft_uses_selected_review_and_survives_restart(api, monkeypatch, sessi
 
 def test_draft_rejects_invalid_selection(api, monkeypatch):
     client, body, _ = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     body |= {"action": "draft", "turn": first["id"], "review_id": first["id"]}
@@ -639,7 +640,7 @@ def test_draft_rejects_invalid_selection(api, monkeypatch):
 )
 def test_draft_bad_result_saves_no_drafts(api, monkeypatch, drafts):
     client, body, _ = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     monkeypatch.setattr(codex, "run", lambda *args, **kwargs: {"drafts": drafts})
@@ -660,11 +661,11 @@ def test_draft_bad_result_saves_no_drafts(api, monkeypatch, drafts):
 
 def test_reply_after_a_cancel_ignores_the_cancelled_request(api, monkeypatch):
     client, body, _ = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT | {"session_id": "s"})
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT | {"session_id": "s"})
     assert client.post(URL, json=body).is_success
     first = wait(client)
 
-    def run(path, prompt, emit, cancel, model, effort, session_id):
+    def run(path, prompt, emit, cancel, model, effort, session_id, work):
         assert cancel.wait(3)
         return RESULT | {"session_id": "s"}
 
@@ -675,14 +676,14 @@ def test_reply_after_a_cancel_ignores_the_cancelled_request(api, monkeypatch):
     assert not current["prompt"].startswith(agent.STOPPED)
     assert client.post(URL, json=body | {"action": "cancel", "turn": current["id"]}).is_success
     wait(client)
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT | {"session_id": "s"})
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT | {"session_id": "s"})
     assert client.post(URL, json=body | {"message": "Second", "turn": current["id"]}).is_success
     assert wait(client)["prompt"].startswith(agent.STOPPED)
 
 
 def test_cancel_draft_keeps_review(api, monkeypatch):
     client, body, _ = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     entered = threading.Event()
@@ -752,7 +753,7 @@ def test_delete_review_keeps_other_conversations(api, monkeypatch):
 
 def test_delete_latest_review_does_not_reuse_ids(api, monkeypatch):
     client, body, cfg = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     assert client.post(URL, json=body | {"turn": first["id"]}).is_success
@@ -771,7 +772,7 @@ def test_delete_latest_review_does_not_reuse_ids(api, monkeypatch):
 
 def test_delete_old_review_without_checkout(api, monkeypatch):
     client, body, cfg = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     with db.connect(cfg.db_path) as conn:
@@ -783,7 +784,7 @@ def test_delete_old_review_without_checkout(api, monkeypatch):
 
 def test_delete_rejects_invalid_and_stale_selection(api, monkeypatch):
     client, body, _ = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     assert client.post(
@@ -803,12 +804,12 @@ def test_delete_rejects_invalid_and_stale_selection(api, monkeypatch):
 
 def test_delete_rejects_running_turn(api, monkeypatch):
     client, body, _ = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT)
     assert client.post(URL, json=body).is_success
     first = wait(client)
     entered = threading.Event()
 
-    def run(path, prompt, emit, cancel, *args):
+    def run(path, prompt, emit, cancel, *args, **kwargs):
         entered.set()
         assert cancel.wait(3)
         return RESULT
@@ -844,7 +845,7 @@ def test_turn_sequence_migrates_existing_ids(tmp_path):
 @pytest.mark.parametrize("session", [None, "thread-session"])
 def test_thread_responses_resume_and_persist(api, monkeypatch, action, session):
     client, body, cfg = api
-    monkeypatch.setattr(codex, "run", lambda *args: RESULT | {"session_id": session})
+    monkeypatch.setattr(codex, "run", lambda *args, **kwargs: RESULT | {"session_id": session})
     if action == "reply":
         assert client.post(URL, json=body).is_success
         body |= {"turn": wait(client)["id"]}
@@ -870,7 +871,7 @@ def test_thread_responses_resume_and_persist(api, monkeypatch, action, session):
     ]
     calls = []
 
-    def run(path, prompt, emit, cancel, model, effort, session_id, output_schema):
+    def run(path, prompt, emit, cancel, model, effort, session_id, output_schema, work):
         calls.append((prompt, session_id))
         assert output_schema == agent.RESPONSE_SCHEMA
         assert all(t["question"] in prompt for t in threads)

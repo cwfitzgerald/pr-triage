@@ -1,4 +1,4 @@
-"""Run review models with read-only tools and retain their public output.
+"""Run the review CLIs and retain their public output.
 
 Also run the triage pass: one Claude process for each PR, with no tools.
 """
@@ -28,17 +28,6 @@ TIMEOUT = 20 * 60
 # A command that the CLI starts can keep its pipes open after the CLI exits.
 EXIT_GRACE = 2
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
-# Credentials that sandboxed commands must not read. The keychain holds the git token of github.com.
-SECRETS = (
-    "~/.ssh",
-    "~/.config/gh",
-    "~/.config/op",
-    "~/.codex/auth.json",
-    "~/.aws",
-    "~/.cargo/credentials.toml",
-    "~/.docker/config.json",
-    "~/Library/Keychains",
-)
 ASSESS_TIMEOUT = 5 * 60
 # The environment of a pass process: the variables that the CLI login needs, and no tokens.
 ASSESS_ENV = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR", "CLAUDE_CONFIG_DIR")
@@ -86,7 +75,7 @@ class TaskError(CodexError):
 
 # The line before the text of the user's `CLAUDE.md` in the system prompt.
 PERSONAL_HEAD = (
-    "Personal guidance of the user. Apply it only where it fits a read-only review;"
+    "Personal guidance of the user. Apply it only where it fits a review;"
     " the review rules come first.\n\n"
 )
 
@@ -109,18 +98,6 @@ def _command(
     output_schema: dict | None = None,
 ) -> list[str]:
     if model in CLAUDE_MODELS:
-        settings = {
-            "disableAllHooks": True,
-            "sandbox": {
-                "enabled": True,
-                "failIfUnavailable": True,
-                "allowUnsandboxedCommands": False,
-                # Claude uses // for an absolute path.
-                "filesystem": {"denyWrite": ["/" + str(checkout)], "denyRead": list(SECRETS)},
-                # Without strictAllowlist, auto mode approves the domains that the model asks for.
-                "network": {"allowedDomains": [], "strictAllowlist": True},
-            },
-        }
         return [
             "claude",
             "--print",
@@ -133,10 +110,8 @@ def _command(
             "--verbose",
             "--json-schema",
             json.dumps(output_schema or SCHEMA),
+            # No hooks, plugins, MCP servers or CLAUDE.md of the user or the PR; see `_personal`.
             "--safe-mode",
-            "--restricted",
-            "--settings",
-            json.dumps(settings),
             "--strict-mcp-config",
             *_personal(),
             *(["--resume", session_id] if session_id else []),
@@ -144,16 +119,6 @@ def _command(
             "auto",
             "--permission-prompts",
             "none",
-            "--tools",
-            "Bash,Read,Grep,Glob",
-            "--allowedTools",
-            "Read",
-            "Grep",
-            "Glob",
-            "Bash(git diff *)",
-            "Bash(git show *)",
-            "Bash(git grep *)",
-            "Bash(git ls-tree *)",
         ]
     config = [
         f"model_reasoning_effort={json.dumps(effort)}",
@@ -332,19 +297,24 @@ def run(
     effort: str = "medium",
     session_id: str | None = None,
     output_schema: dict | None = None,
+    *,
+    work: Path,
 ) -> dict:
     """Review the PR in its workspace.
 
-    Each CLI uses its own sandbox and authentication. Both can read outside the repository.
+    Each CLI uses its own authentication. Claude runs commands with no sandbox; Codex uses its
+    read-only sandbox. `work` is the directory of the repository in `var/`; builds go to
+    `work/target`.
     """
     if cancel.is_set():
         raise Cancelled("Review cancelled")
     with _slot(cancel, emit), tempfile.TemporaryDirectory(prefix="triage-codex-") as directory:
         schema = Path(directory) / "schema.json"
         schema.write_text(json.dumps(output_schema or SCHEMA))
-        # The CLIs get no GitHub tokens in the environment. Their own logins use other variables.
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GITHUB_"))}
-        env["PATH"] = SHELL_PATH + os.pathsep + os.environ["PATH"]
+        # The CLIs get no GitHub or registry tokens. Their own logins use other variables.
+        tokens = ("GH_", "GITHUB_", "CARGO_REGISTRY_", "CARGO_REGISTRIES_")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(tokens)}
+        env["CARGO_TARGET_DIR"] = str(work / "target")
         with tempfile.TemporaryFile() as stdin:
             stdin.write(prompt.encode())
             stdin.seek(0)

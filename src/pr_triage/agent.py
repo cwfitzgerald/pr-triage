@@ -433,6 +433,7 @@ class Reviews:
                     args=(
                         turn,
                         repo.checkout,
+                        self.path.parent / "review" / f"{repo.owner}-{repo.name}",
                         number,
                         head,
                         text,
@@ -452,6 +453,7 @@ class Reviews:
         self,
         turn,
         source,
+        work,
         number,
         head,
         text,
@@ -482,7 +484,9 @@ class Reviews:
                 options = {"output_schema": DRAFT_SCHEMA} if finding_numbers else {}
                 if threads and not finding_numbers:
                     options = {"output_schema": RESPONSE_SCHEMA}
-                result = codex.run(path, text, emit, cancel, model, effort, session_id, **options)
+                result = codex.run(
+                    path, text, emit, cancel, model, effort, session_id, work=work, **options
+                )
                 if finding_numbers:
                     drafts = result["drafts"]
                     if (
