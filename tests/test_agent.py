@@ -179,6 +179,17 @@ def test_failure_and_restart(api, monkeypatch):
     conn.close()
 
 
+def test_failed_save_does_not_leave_the_turn_running(api, monkeypatch):
+    client, body, _ = api
+    monkeypatch.setattr(codex, "run", lambda *args: {"summary": {}, "findings": []})
+    assert client.post(URL, json=body).is_success
+    turn = wait(client)
+    assert turn["status"] == "failed" and "not saved" in turn["error"]
+    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    assert client.post(URL, json=body | {"turn": turn["id"]}).is_success
+    assert wait(client)["status"] == "done"
+
+
 def test_shutdown_stops_worker(api, monkeypatch):
     _, body, cfg = api
     entered = threading.Event()

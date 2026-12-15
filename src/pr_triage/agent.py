@@ -438,18 +438,25 @@ class Reviews:
                     status = "failed" if error else "done"
                 if error:
                     result = {}
-                conn.execute(
-                    "UPDATE agent_turns SET status=?,summary=?,findings=?,drafts=?,"
-                    "responses=?,error=?,session_id=?"
-                    " WHERE id=?",
-                    (
-                        status,
-                        result.get("summary", ""),
-                        json.dumps(result.get("findings", [])),
-                        json.dumps(result.get("drafts", [])),
-                        json.dumps(result.get("responses", [])),
-                        error,
-                        result.get("session_id"),
-                        turn,
-                    ),
-                )
+                try:
+                    conn.execute(
+                        "UPDATE agent_turns SET status=?,summary=?,findings=?,drafts=?,"
+                        "responses=?,error=?,session_id=?"
+                        " WHERE id=?",
+                        (
+                            status,
+                            result.get("summary", ""),
+                            json.dumps(result.get("findings", [])),
+                            json.dumps(result.get("drafts", [])),
+                            json.dumps(result.get("responses", [])),
+                            error,
+                            result.get("session_id"),
+                            turn,
+                        ),
+                    )
+                except Exception as exc:
+                    # A turn that is not in `active` must not stay running.
+                    conn.execute(
+                        "UPDATE agent_turns SET status='failed',error=? WHERE id=?",
+                        (f"The result was not saved: {exc}", turn),
+                    )
