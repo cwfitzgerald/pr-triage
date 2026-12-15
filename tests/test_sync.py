@@ -275,10 +275,12 @@ def test_sync_git_keeps_a_newer_head(repo, conn, monkeypatch):
     assert "conflict_files" not in f and f["head_before"] == "x"
 
 
-def test_refresh_pr(repo, conn):
+def test_refresh_pr(repo, conn, monkeypatch):
     n = pr(1)
     store_pr(conn, n, facts.build(repo, n) | {"title": "old"})
-    fake = Fake({}, {}, {}, full={"PR_1": n | {"title": "new"}})
+    # An unknown `mergeable` is not asked again, so the refresh does not wait.
+    monkeypatch.setattr(sync.time, "sleep", lambda s: pytest.fail("refresh waited"))
+    fake = Fake({}, {}, {}, full={"PR_1": n | {"title": "new", "mergeable": "UNKNOWN"}})
     assert sync.refresh_pr(fake, conn, repo, 1) is None
     assert stored(conn)[1][2]["title"] == "new"
     # A merged PR keeps its facts, with the new state, and no head before.

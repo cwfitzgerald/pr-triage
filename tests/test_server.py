@@ -751,6 +751,18 @@ def test_assess_runs_in_the_background_and_stops(client, monkeypatch, tmp_path):
     assert server.Syncer(cfg, False).last_assess == report
 
 
+def test_server_stop_stops_a_pass(client, monkeypatch, tmp_path):
+    def run(cfg, conn, gh, selection, cancel, progress):
+        return {"assessed": 0, "failed": [], "stopped": "cancelled" if cancel.wait(5) else None}
+
+    monkeypatch.setattr(server.triage_pass, "run", run)
+    cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[Repo(slug="o/r")])
+    with TestClient(server.app(cfg), base_url="http://127.0.0.1") as c:
+        assert c.post("/api/assess", json={"slug": "o/r", "numbers": [1]}).status_code == 202
+    report = json.loads((tmp_path / "var" / "last-assess.json").read_text())
+    assert report["stopped"] == "cancelled"
+
+
 def test_store_cycles_at_start_around_a_sync_and_at_stop(client, monkeypatch, tmp_path, s3):
     monkeypatch.setattr(store, "client", lambda _: s3)
     cfg = Config("me", tmp_path, 30, [Repo(slug="o/r")], store=Store("e", "r", "b", "a", "s"))

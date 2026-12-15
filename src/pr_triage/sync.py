@@ -633,7 +633,7 @@ def refresh_pr(client: Client, conn: sqlite3.Connection, repo: Repo, number: int
             )
         return None
     complete_pages(client, [n])
-    requery_mergeable(client, [n])
+    # No second ask for `mergeable`: its wait of 3 s would slow each open of a PR after a push.
     read_first_pr_counts(client, [n])
     with conn:
         store(conn, repo, [n], [], {number: f})

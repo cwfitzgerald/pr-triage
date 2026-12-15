@@ -77,7 +77,7 @@ requests, changed files, reviews, comments, the check rollup of the head commit,
 items that the wait rules need. Reviews come from the `reviews` connection, because the timeline
 leaves out reviews that only reply to a thread. A PR with more nested items than one page holds
 gets follow-up pages, batched as aliases. GitHub computes `mergeable` lazily, so sync asks once
-more for the PRs where it is unknown. PRs that are in the database as open but absent from the
+more, 3 s later, for the PRs where it is unknown; a refresh of one PR does not ask again. PRs that are in the database as open but absent from the
 result are read by node ID in one query and marked merged or closed. Closed PRs are deleted
 `closed_retention_days` after they close. All data of a PR goes with it: assessments, user state,
 conflicts, AI reviews and drafts. Data of a PR that is not in the database goes too; nothing

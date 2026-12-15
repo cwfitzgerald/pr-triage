@@ -391,6 +391,12 @@ class Syncer:
         threading.Thread(target=self.run_assess, args=(selection,), daemon=True).start()
         return True
 
+    def stop_assess(self) -> None:
+        """Stop a running triage pass, and wait up to 30 s for it to stop its model processes."""
+        self.assess_cancel.set()
+        if self.assess_lock.acquire(timeout=30):
+            self.assess_lock.release()
+
     def run_assess(self, selection: dict) -> None:
         started_at = self.assess_progress["started_at"]
 
@@ -498,6 +504,7 @@ def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starle
         try:
             yield
         finally:
+            await run_in_threadpool(syncer.stop_assess)
             await run_in_threadpool(reviews.close)
             stop.set()
             # The turns that `close` stopped go up too.
