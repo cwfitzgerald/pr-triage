@@ -343,6 +343,8 @@ export function makeAgent(row, data, jump, redraw, rv) {
           receipt(fid(d.finding - 1), 'Drafted comment for #' + d.finding, turn.id, true)),
         messages, turn.summary && h('div', { class: 'agent-answer' }, markdown(turn.summary)),
         turn.error && h('p', { class: 'bad' }, turn.error),
+        ['failed', 'cancelled'].includes(turn.status) && (turn.message || turn.threads?.length) && writable()
+          && button('Restore to composer', () => restore(turn)),
         activity.length > 0 && fold(String(turn.id), label, activity,
           (e) => e.target.open && turnsUrl() !== requested && poll()));
     }));
@@ -353,6 +355,17 @@ export function makeAgent(row, data, jump, redraw, rv) {
     if (atBottom && !rail.hidden) {
       scroll.scrollTop = latest()?.action === 'start' && !running() ? 0 : scroll.scrollHeight;
     }
+  }
+
+  /** Puts the message and the queue of a turn that did not finish back in the composer. */
+  function restore(turn) {
+    for (const t of turn.threads ?? []) if (!notes.has(t.id)) notes.set(t.id, t);
+    if (!message.value.includes(turn.message)) message.value = [message.value.trim(), turn.message].filter(Boolean).join('\n\n');
+    saveDrafts();
+    refreshComments();
+    renderTray();
+    update();
+    message.focus();
   }
 
   function apply(out) {
