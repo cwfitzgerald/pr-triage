@@ -56,6 +56,8 @@ def test_views_with_encoded_names(client):
     assert client.get("/api/views").json() == {"views": [{"name": "a/b c", "state": {"x": 1}}]}
     assert client.delete("/api/views/a%2Fb%20c").is_success
     assert client.get("/api/views").json() == {"views": []}
+    assert client.put("/api/views/a%2Fb%20c", json={"state": {"x": 2}}).is_success
+    assert client.get("/api/views").json() == {"views": [{"name": "a/b c", "state": {"x": 2}}]}
 
 
 def test_sync_rejects_unknown_repo(client):

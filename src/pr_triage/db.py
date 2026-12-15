@@ -19,9 +19,11 @@ CREATE TABLE IF NOT EXISTS diff_ids (
 
 ASSESSMENTS = """
 -- The assessments of the triage pass. `assessed_at` is the read time of the conversation, and
--- `data` holds the validated output, `base_ref`, `model` and `meta`.
+-- `data` holds the validated output, `base_ref`, `model` and `meta`. `uid` is the same on each
+-- machine (see DESIGN.md, Store).
 CREATE TABLE IF NOT EXISTS assessments (
     id INTEGER PRIMARY KEY,
+    uid TEXT,
     repo TEXT NOT NULL,
     number INTEGER NOT NULL,
     assessed_at TEXT NOT NULL,
@@ -54,6 +56,7 @@ CREATE TABLE IF NOT EXISTS prs (
 );
 CREATE TABLE IF NOT EXISTS agent_turns (
     id INTEGER PRIMARY KEY,
+    uid TEXT,
     repo TEXT NOT NULL,
     number INTEGER NOT NULL,
     head TEXT NOT NULL,
@@ -92,6 +95,8 @@ CREATE TABLE IF NOT EXISTS user_state (
     -- Head and last human activity when the snooze was set, for snooze_until_change.
     snooze_head_sha TEXT,
     snooze_activity_at TEXT,
+    -- The time of the last edit by the user.
+    updated_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (repo, number)
 );
 -- Permission level of each collaborator of a repository, from the last sync that could read it.
@@ -115,9 +120,25 @@ CREATE TABLE IF NOT EXISTS layout (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     value TEXT NOT NULL
 );
+-- A deleted view stays as a tombstone with `deleted` set.
 CREATE TABLE IF NOT EXISTS views (
     name TEXT PRIMARY KEY,
-    state TEXT NOT NULL
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+-- The uids of the deleted AI reviews, so that the store does not bring them back.
+CREATE TABLE IF NOT EXISTS deleted_reviews (
+    uid TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL
+);
+-- The objects of the store that this machine read or wrote: the ETag, and the SHA-256 of the
+-- document at that ETag.
+CREATE TABLE IF NOT EXISTS store_objects (
+    key TEXT PRIMARY KEY,
+    etag TEXT NOT NULL,
+    digest TEXT NOT NULL
 );
 -- Responses of the side panel as gzip JSON. `stamp` names the PR state that the body is for.
 CREATE TABLE IF NOT EXISTS panel_cache (
@@ -138,6 +159,10 @@ USER_DEFAULTS = {
     "snoozed_until": None,
     "snooze_until_change": False,
 }
+
+
+# The SQL expression of a new uid.
+UID = "lower(hex(randomblob(16)))"
 
 
 def now() -> str:
@@ -192,6 +217,18 @@ def connect(path: Path) -> sqlite3.Connection:
             WHERE review.repo = reply.repo AND review.number = reply.number
             AND review.id < reply.id AND review.action = 'start'
         ) WHERE reply.action = 'reply'""")
+    for table in ("assessments", "agent_turns"):
+        if "uid" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN uid TEXT")
+            conn.execute(f"UPDATE {table} SET uid = {UID}")
+        conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_uid ON {table} (uid)")
+    for table, column, sql in (
+        ("user_state", "updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ("views", "updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ("views", "deleted", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql}")
     # A database of an earlier version has no time of the last full sync.
     if "last_full_sync_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(repos)")}:
         conn.execute("ALTER TABLE repos ADD COLUMN last_full_sync_at TEXT")
@@ -382,8 +419,8 @@ def update_user_state(conn: sqlite3.Connection, repo: str, number: int, patch: d
     waiting = state["override_waiting_on"]
     conn.execute(
         """INSERT OR REPLACE INTO user_state (repo, number, note, pinned, override_waiting_on,
-        snoozed_until, snooze_until_change, snooze_head_sha, snooze_activity_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        snoozed_until, snooze_until_change, snooze_head_sha, snooze_activity_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             repo,
             number,
@@ -393,6 +430,7 @@ def update_user_state(conn: sqlite3.Connection, repo: str, number: int, patch: d
             state["snoozed_until"],
             state["snooze_until_change"],
             *basis,
+            now(),
         ),
     )
     conn.commit()

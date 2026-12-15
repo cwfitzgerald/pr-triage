@@ -170,7 +170,7 @@ def test_connect_deletes_skill_assessments_and_user_state_fields(tmp_path):
     with closing(sqlite3.connect(backup)) as copy:
         assert copy.execute("SELECT imported FROM assessments").fetchall() == [(1,)]
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(assessments)")}
-    assert columns == {"id", "repo", "number", "assessed_at", "head_sha", "data"}
+    assert columns == {"id", "uid", "repo", "number", "assessed_at", "head_sha", "data"}
     put_pr(conn)
     assert db.row(conn, "o/r", 1)["user"] == db.USER_DEFAULTS | {"note": "keep"}
     put_pr(conn, number=2)
@@ -181,3 +181,30 @@ def test_connect_deletes_skill_assessments_and_user_state_fields(tmp_path):
     conn = db.connect(path)
     assert conn.execute("SELECT note FROM user_state WHERE number = 1").fetchone()[0] == "keep"
     assert len(list(tmp_path.glob("triage.db.bak-*"))) == 1
+
+
+def test_connect_adds_uids_and_edit_times(tmp_path):
+    path = tmp_path / "triage.db"
+    with closing(db.connect(path)) as conn:
+        for table in ("assessments", "agent_turns"):
+            conn.execute(f"DROP INDEX {table}_uid")
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN uid")
+        conn.execute("ALTER TABLE views DROP COLUMN deleted")
+        conn.execute("ALTER TABLE views DROP COLUMN updated_at")
+        conn.execute("ALTER TABLE user_state DROP COLUMN updated_at")
+        conn.executemany(
+            "INSERT INTO assessments (repo, number, assessed_at, head_sha, data)"
+            " VALUES ('o/r', 1, 't', 'h', '{}')",
+            [()] * 2,
+        )
+        conn.execute("INSERT INTO views VALUES ('v', '{}')")
+        conn.execute("INSERT INTO user_state (repo, number) VALUES ('o/r', 1)")
+        conn.commit()
+    with closing(db.connect(path)) as conn:
+        uids = [r[0] for r in conn.execute("SELECT uid FROM assessments")]
+        assert len(set(uids)) == 2 and all(len(u) == 32 for u in uids)
+        assert tuple(conn.execute("SELECT updated_at, deleted FROM views").fetchone()) == ("", 0)
+        assert conn.execute("SELECT updated_at FROM user_state").fetchone()[0] == ""
+        put_pr(conn)
+        db.update_user_state(conn, "o/r", 1, {"pinned": True})
+        assert conn.execute("SELECT updated_at FROM user_state").fetchone()[0] > ""

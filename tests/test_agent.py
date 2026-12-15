@@ -779,6 +779,8 @@ def test_delete_review_keeps_other_conversations(api, monkeypatch):
     assert path.read_text() == "Keep workspace edits"
     with db.connect(cfg.db_path) as conn:
         assert agent.turns(conn, ("other/repo", 1)) == other
+        deleted = conn.execute("SELECT * FROM deleted_reviews").fetchall()
+        assert [tuple(r) for r in deleted] == [(first["uid"], "o/r", 1)]
     assert client.get("/api/rows?after=0").json()["agents"]["o/r#1"]["status"] == "done"
 
 

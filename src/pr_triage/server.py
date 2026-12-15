@@ -529,19 +529,22 @@ def app(config: Config, warm: bool = False) -> Starlette:
         return JSONResponse({"row": db.row(conn, repo.slug, row["number"]), "error": error})
 
     async def views(request: Request) -> JSONResponse:
-        cur = conn.execute("SELECT name, state FROM views ORDER BY name")
+        cur = conn.execute("SELECT name, state FROM views WHERE NOT deleted ORDER BY name")
         return JSONResponse({"views": [{"name": n, "state": json.loads(s)} for n, s in cur]})
 
     async def view(request: Request) -> JSONResponse:
         name = request.path_params["name"]
         if request.method == "DELETE":
-            conn.execute("DELETE FROM views WHERE name = ?", (name,))
+            conn.execute(
+                "UPDATE views SET deleted = 1, updated_at = ? WHERE name = ?", (db.now(), name)
+            )
         else:
             body = await json_body(request)
             if not isinstance(body, dict) or "state" not in body:
                 return JSONResponse({"error": "body must be {state}"}, status_code=400)
             conn.execute(
-                "INSERT OR REPLACE INTO views VALUES (?, ?)", (name, json.dumps(body["state"]))
+                "INSERT OR REPLACE INTO views (name, state, updated_at) VALUES (?, ?, ?)",
+                (name, json.dumps(body["state"]), db.now()),
             )
         conn.commit()
         return JSONResponse({"name": name})

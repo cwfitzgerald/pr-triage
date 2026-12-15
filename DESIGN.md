@@ -75,7 +75,7 @@ leaves out reviews that only reply to a thread. A PR with more nested items than
 gets follow-up pages, batched as aliases. GitHub computes `mergeable` lazily, so sync asks once
 more for the PRs where it is unknown. PRs that are in the database as open but absent from the
 result are read by node ID in one query and marked merged or closed. Closed PRs are deleted, with
-their assessments and user state, `closed_retention_days` after they close. `triage sync` prints
+their assessments, user state and AI reviews, `closed_retention_days` after they close. `triage sync` prints
 the GraphQL cost.
 
 A sync has two phases. First it reads GitHub and writes the facts of each PR. Then it runs the git
@@ -348,8 +348,8 @@ and the reason of a stop.
 
 ### Storage
 
-`assessments` has `id`, `repo`, `number`, `assessed_at` (the time of the read of the
-conversation), `head_sha` and `data`. `data` holds the validated output, `base_ref`, `model` (the
+`assessments` has `id`, `uid` (32 random hex digits, the same on each machine), `repo`,
+`number`, `assessed_at` (the time of the read of the conversation), `head_sha` and `data`. `data` holds the validated output, `base_ref`, `model` (the
 model that the CLI reports) and `meta`: `{prompt, diff_complete, diff_error, omitted, retried,
 cuts, usage}`. `diff_error` is the reason why the app has no diff, or null. `meta.prompt` is the
 first 12 hex digits of the SHA-256 of the prompt and the guidance.
@@ -392,7 +392,8 @@ session. It writes no assessment, and it gets no assessment as input.
 ## User state
 
 One row for each PR: `note`, `pinned`, `override_waiting_on` (same shape as `waiting_on`, with
-`kind`, `who` and `why`), `snoozed_until` (date), `snooze_until_change` (bool).
+`kind`, `who` and `why`), `snoozed_until` (date), `snooze_until_change` (bool), and `updated_at`,
+the time of the last edit by the user. The clear of a snooze by sync does not set `updated_at`.
 A PR is snoozed until the end of the `snoozed_until` date in local time. Sync clears a snooze when
 that date has passed on the local clock, as the UI computes it, or when `snooze_until_change` is set and the head or `last_human_activity_at` differs from
 its value when the snooze was set. Manual overrides take priority. On an open, non-draft PR, a direct
@@ -457,7 +458,8 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
 - `POST /api/refresh/{slug}/{number}` with `{}` → `{row, error}`: refreshes the PR (see "GitHub
   facts"). `row` is the new `Row`; `error` is the error of the git fetch, or null. It gets 409
   while a sync runs, and 502 if the refresh fails.
-- `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server.
+- `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server. A delete
+keeps the row as a tombstone that the list does not show; a PUT of the name clears it.
 - `GET /api/layout` → `{layout}`, the global column layout, or null; `PUT /api/layout` with
   `{layout}` → `{layout}`. `layout` is an object that is opaque to the server.
 - `GET /api/diff/{slug}/{number}` → `{head, merge_base, commits, files: [File]}`: the diff from the
@@ -525,7 +527,8 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   the PR on GitHub, or removes the user, and stores the assignees that GitHub returns. It gives 422
   if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
   user that it cannot assign to the PR).
-- `GET /api/agent/{slug}/{number}` returns the saved turns for a PR. The server cuts the text of
+- `GET /api/agent/{slug}/{number}` returns the saved turns for a PR. Each turn has its local `id`
+  and a `uid`, 32 random hex digits that are the same on each machine. The server cuts the text of
   each `tool` event to 64K characters and marks the cut. A `tool` event has only the first line of
   its text (the command), except in the turns that `?events=ID,...` names; the UI names the turns
   whose Activity is open. A POST to the same endpoint starts a review, asks a question, replies,

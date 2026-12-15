@@ -369,6 +369,11 @@ class Reviews:
                     if not any(t["id"] == review_id and t["action"] == "start" for t in history):
                         raise Conflict("Choose a review in this PR.")
                     conn.execute(
+                        "INSERT INTO deleted_reviews SELECT uid, repo, number FROM agent_turns"
+                        " WHERE id=?",
+                        (review_id,),
+                    )
+                    conn.execute(
                         "DELETE FROM agent_turns WHERE repo=? AND number=?"
                         " AND (id=? OR review_id=?)",
                         (*key, review_id, review_id),
@@ -443,9 +448,9 @@ class Reviews:
                 turn = db.next_turn_id(conn)
                 conn.execute(
                     "INSERT INTO agent_turns"
-                    " (id,repo,number,head,merge_base,created_at,action,message,prompt,"
+                    " (id,uid,repo,number,head,merge_base,created_at,action,message,prompt,"
                     "review_id,model,effort,threads,status)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'running')",
+                    f" VALUES (?,{db.UID},?,?,?,?,?,?,?,?,?,?,?,?,'running')",
                     (
                         turn,
                         *key,

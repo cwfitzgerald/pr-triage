@@ -11,6 +11,8 @@ import unicodedata
 
 import jsonschema
 
+from . import db
+
 # The user override of `waiting_on`.
 WAITING_ON = {
     "type": "object",
@@ -238,7 +240,7 @@ def store(
 ) -> None:
     """Add an assessment. The newest one of a PR is its current assessment."""
     conn.execute(
-        """INSERT INTO assessments (repo, number, assessed_at, head_sha, data)
-        VALUES (?, ?, ?, ?, ?)""",
+        f"""INSERT INTO assessments (uid, repo, number, assessed_at, head_sha, data)
+        VALUES ({db.UID}, ?, ?, ?, ?, ?)""",
         (repo, number, assessed_at, head_sha, json.dumps(data)),
     )

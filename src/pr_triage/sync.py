@@ -251,7 +251,8 @@ def delete_old(conn: sqlite3.Connection, repo: Repo, retention_days: int) -> int
         "SELECT number FROM prs WHERE repo = ? AND state != 'open' AND closed_at < ?",
         (repo.slug, cutoff),
     ).fetchall()
-    for table in ("prs", "assessments", "user_state", "conflicts"):
+    tables = ("prs", "assessments", "user_state", "conflicts", "agent_turns", "deleted_reviews")
+    for table in tables:
         conn.executemany(
             f"DELETE FROM {table} WHERE repo = ? AND number = ?",
             [(repo.slug, o["number"]) for o in old],
