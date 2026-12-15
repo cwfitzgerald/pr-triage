@@ -4,6 +4,9 @@ import { agentThreads, agentSources, noteTarget, plural, sameConversation } from
 import { replyEditor, appendReview } from './review.js';
 import { h, markdown, placeBox, postJson, stamp } from './dom.js';
 
+/** The words of a turn status that is not `done`. */
+const STATUS = { running: 'Running', failed: 'Failed', cancelled: 'Stopped' };
+
 /** Drag the left edge of the panel. The width limit follows the review dialog. */
 function resizeHandle() {
   const key = 'pr-triage.codex-width';
@@ -115,7 +118,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   const hasLine = (finding) => finding.path && Number.isInteger(finding.line) && finding.line > 0;
   const state = h('span', { class: 'muted', role: 'status' });
   const failure = h('p', { class: 'bad agent-error', role: 'alert', hidden: true });
-  const retry = button('Try again', () => poll(), { hidden: true });
+  const retry = button('Reload conversation', () => poll(), { hidden: true });
   const list = h('div', { class: 'agent-findings' });
   const conversation = h('div', { class: 'agent-conversation' });
   const message = h('textarea', {
@@ -172,7 +175,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     message.focus();
   }, { class: 'primary', hidden: true });
   const tray = h('div', { class: 'agent-tray' });
-  const draftSelected = button('Draft comments', () => {
+  const draftSelected = button('Send and draft comments', () => {
     const instruction = 'Draft one concise GitHub comment for the author per thread. Use our discussion and omit private notes.';
     submit(replyAction(), [instruction, message.value.trim()].filter(Boolean).join('\n'));
   }, { title: 'Ask for editable drafts. Nothing is posted.' });
@@ -182,11 +185,13 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   const scroll = h('div', { class: 'agent-scroll' }, failure, retry, list, conversation);
   const compose = h('div', { class: 'agent-compose' }, recipient, context, tray, message,
     h('div', { class: 'agent-actions' }, draftSelected, send));
+  const closed = h('p', { class: 'muted agent-caption', hidden: true },
+    'This conversation is about an older diff. Select the current diff in the history, or start a new AI review.');
   const rail = h('aside', { class: 'agent-rail', 'aria-label': 'AI review', hidden: true }, resizeHandle(),
     h('div', { class: 'agent-heading' }, h('strong', null, 'AI review'), state, again,
       button('↻', () => poll(), { 'aria-label': 'Reload AI conversation' }),
       button('×', () => setRail(false), { 'aria-label': 'Hide AI review' })),
-    reviewBar, nextDraft, scroll, compose);
+    reviewBar, nextDraft, scroll, compose, closed);
   const popup = h('section', { class: 'agent-pop agent-comment', popover: 'auto', 'aria-label': 'Private thread' });
   const popups = [popup, confirm];
   const modelName = (turn) => models[turn?.model] ?? 'Astra';
@@ -253,6 +258,8 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     const count = notes.size;
     const hasText = message.value.trim() || (count && [...notes.values()].every(n => n.question?.trim()));
     send.disabled = !canReply() || !writable() || !hasText;
+    send.title = !loaded ? 'Loading…' : busy ? 'Saving…' : running() ? 'Wait for the run to end.'
+      : !hasText ? 'Write a message, or a question for each queued item.' : 'Ctrl/⌘ + Enter';
     message.disabled = !loaded || busy || !writable();
     batch.hidden = !count;
     batch.disabled = busy;
@@ -263,6 +270,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     context.textContent = count && !hasText ? 'Add a message for the queue or request drafts.' : '';
     send.textContent = 'Send to ' + modelName(review);
     compose.hidden = !loaded || !writable();
+    closed.hidden = !loaded || !stale(session);
     message.placeholder = count ? 'Instructions for all queued items…' : 'Write a message…';
     message.title = 'Ctrl/⌘ + Enter to send';
     toggle.textContent = `AI review${active ? ' · Running' : findings.length ? ` · ${findings.length}` : ''}`;
@@ -279,13 +287,16 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   }
 
   function renderFindings() {
+    const stopped = ['failed', 'cancelled'].includes(review?.status);
     const general = turns.findLast(t => inSession(t) && t.status === 'done' && t.summary);
     list.replaceChildren(...[general && h('div', { class: 'agent-caption' },
         button('General feedback ↗', () => openThread('general:' + general.id), { class: 'link' }),
         h('div', { class: 'agent-overview' }, general.summary)),
       review && h('div', { class: 'agent-section-title' },
         `Findings · ${findings.length}`),
-      stale(review) && h('p', { class: 'muted agent-caption' }, 'These findings are from an older diff. Run the review again.'),
+      stopped && h('div', { class: 'bad agent-caption' },
+        review.status === 'failed' ? `Review failed${review.error ? ': ' + review.error.split('\n', 1)[0] : ''} ` : 'Review stopped ',
+        button('Start again', configure)),
       ...findings.map((finding, i) => button('', () => openThread(fid(i)), {
         class: 'agent-finding', 'data-finding': i, title: location(finding),
       })).map((el, i) => {
@@ -298,9 +309,8 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         } });
         return h('div', { class: 'agent-choice' }, check, el);
       }),
-      !findings.length && h('p', { class: 'muted agent-caption' }, !review ? (session ? '' : 'Ask a question below or start a full review.')
-        : review.status === 'running' ? 'The AI is reviewing this diff.'
-          : review.status === 'done' ? 'No findings.' : 'No findings are available.')].filter(Boolean));
+      !findings.length && !stopped && h('p', { class: 'muted agent-caption' }, !review ? (session ? '' : 'Ask a question below or start a full review.')
+        : review.status === 'running' ? 'The AI is reviewing this diff.' : 'No findings.')].filter(Boolean));
   }
 
   function renderConversation() {
@@ -342,7 +352,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         h('div', { class: 'agent-turn-heading' },
           h('strong', null, turn.action === 'start' ? `${modelName(turn)} · PR review` : modelName(turn)),
           h('span', { class: 'muted', title: stamp(turn.created_at) },
-            turn.status === 'running' ? work(turn) : turn.status !== 'done' ? turn.status : turn.action === 'start' ? `${turn.effort ?? ''} · ${turn.head.slice(0, 7)}` : '')),
+            turn.status === 'running' ? work(turn) : turn.status !== 'done' ? STATUS[turn.status] : turn.action === 'start' ? `${turn.effort ?? ''} · ${turn.head.slice(0, 7)}` : '')),
         turn.status === 'done' && (turn.responses ?? []).map(r => [
           receipt(r.id, 'Responded to ' + shortLabel(r.id), turn.id),
           r.draft?.trim() && receipt(r.id, 'Drafted comment for ' + shortLabel(r.id), turn.id, true)]),
@@ -401,7 +411,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     loaded = true;
     findings = review?.findings ?? [];
     reviews.replaceChildren(...sessions.map((t) => h('option', { value: t.id },
-      (t.action === 'ask' ? 'Chat · Astra' : `Review #${t.id} · ${modelName(t)}${t.status === 'done' ? '' : ' · ' + t.status}`)
+      (t.action === 'ask' ? 'Chat · Astra' : `Review #${t.id} · ${modelName(t)}${t.status === 'done' ? '' : ' · ' + STATUS[t.status].toLowerCase()}`)
       + (stale(t) ? ' · older diff' : '') + (t.id ? ' · ' + stamp(t.created_at) : ' · current diff'))));
     if (session) {
       reviews.value = String(session.id);
@@ -652,7 +662,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
       else el.append(h('div', { class: 'dc-reply', 'data-response': !entry.mine && entry.turn.id },
         h('div', { class: 'dc-head' }, h('b', null, entry.mine ? 'You' : modelName(entry.turn)),
           h('span', { class: 'muted' }, stamp(entry.turn.created_at)),
-          entry.mine && entry.turn.status !== 'done' && entry.turn.status),
+          entry.mine && entry.turn.status !== 'done' && STATUS[entry.turn.status]),
         entry.title && h('strong', null, entry.title), markdown(entry.body)));
     }
     function controls() {

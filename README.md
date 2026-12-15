@@ -31,6 +31,7 @@ sandbox, which can permit reads outside the workspace. The review prompt include
 `AGENTS.md` (or else `CLAUDE.md`) of the base branch, so a PR cannot change its own
 review rules.
 
+A failed or stopped review shows a line at the top of the AI panel with **Start again**.
 Select **AI review** in the PR table to return to the conversation. Use the history menu
 to switch between reviews and standalone chat. **New AI review…** starts a separate review.
 Follow-ups and queued replies resume the selected review’s CLI session with its model and
@@ -58,8 +59,8 @@ The model answers in each thread. Click **Responded to #3** in the chat to open 
 answer. General feedback appears at the top of the AI panel and in the **AI review** (or
 **AI chat**) card of **Discussion**, which starts closed.
 
-Select **Draft comments** to request private drafts for the queue. Select **Check drafts**
-to read and edit them. You control how each comment reaches GitHub.
+Select **Send and draft comments** to send the queue and request private drafts. Select
+**Check drafts** to read and edit them. You control how each comment reaches GitHub.
 **Discard** on a draft and the removal of a queued reply with text ask for confirmation.
 
 - **Add to review** saves an inline comment in your pending GitHub review. **Add to review
