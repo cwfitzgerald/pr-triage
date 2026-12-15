@@ -2,7 +2,7 @@
 // and the drafts of new threads of the user.
 
 import { h, extLink, githubHtml, avatar, age, stamp, placeBox } from './dom.js';
-import { plural, nestThreads, draftMatches } from './model.js';
+import { plural, nestThreads, draftMatches, latest } from './model.js';
 import { appendReview, editor, replyEditor } from './review.js';
 
 const REVIEW = { approved: 'approved', changes_requested: 'requested changes', commented: 'reviewed', dismissed: 'review dismissed', pending: 'started a review' };
@@ -361,5 +361,16 @@ export function renderDiscussion(data, rv, state = null) {
   const count = (kind) => data.items.filter((i) => i.kind === kind).length;
   return [h('div', { class: 'dbar' }, h('label', null, option(THREADS_KEY, true, (on) => list.classList.toggle('no-threads', !on)), ` Inline comments (${count('thread') + drafts.length})`),
     h('label', null, option(EVENTS_KEY, false, (on) => list.classList.toggle('with-events', on)), ` Timeline events (${count('event')})`), h('span', { class: 'spacer' }),
-    h('span', { class: 'muted', title: stamp(data.read_at) }, `Read from GitHub ${age(data.read_at, now)} ago`)), list];
+    freshness(data, rv)), list];
+}
+
+/**
+ * The age of the last change of the PR on GitHub, and of the newest check that it is current: the
+ * read of the discussion, the last sync of the repository or a refresh of the PR.
+ */
+export function freshness(data, rv) {
+  const now = Date.now();
+  const checked = latest(data.read_at, rv.ctx.checkedAt(rv.row));
+  return h('span', { class: 'muted disc-age', title: `Last change on GitHub: ${stamp(rv.row.updated_at)}\nChecked: ${stamp(checked)}\nDiscussion read: ${stamp(data.read_at)}` },
+    `Last change ${age(rv.row.updated_at, now)} ago, as of ${age(checked, now)} ago`);
 }

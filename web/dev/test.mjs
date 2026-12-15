@@ -7,7 +7,7 @@ import {
   assessButton, assessCandidate, assessEta, assessItems, assessMarks, tokenText, costText, authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
   hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, draftMatches, targetLines, liveDrafts, legacyDrafts, myApproval, nestThreads,
-  skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget, rangeHeld,
+  skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget, rangeHeld, latest,
 } from '../model.js';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
@@ -712,6 +712,12 @@ test('500 rows filter and sort quickly', () => {
   const ms = (performance.now() - t) / 20;
   console.log(`     ${ms.toFixed(2)} ms per filter, sort and group of 500 rows`);
   assert.ok(ms < 20);
+});
+
+test('latest gives the newest time and skips missing ones', () => {
+  assert.equal(latest(null, '2026-12-01T00:00:00Z', undefined, '2026-11-30T23:00:00Z'), '2026-12-01T00:00:00Z');
+  assert.equal(latest(undefined, '2026-12-02T00:00:00Z'), '2026-12-02T00:00:00Z');
+  assert.equal(latest(null, undefined), null);
 });
 
 if (failed) {

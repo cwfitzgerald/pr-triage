@@ -3,7 +3,7 @@
 import {
   COLUMNS, COL, LABELS, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
   filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed, clickSelect, selectAll,
-  assessButton, assessCandidate, assessMarks, legacyDrafts,
+  assessButton, assessCandidate, assessMarks, legacyDrafts, latest,
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
@@ -59,6 +59,8 @@ const app = {
   /** Keys of the rows whose refresh runs, and the time of the last refresh of each row. */
   refreshing: new Set(),
   refreshedAt: new Map(),
+  /** The time of the last good refresh of each row, as ISO text. */
+  checkedAt: new Map(),
   /** The state of each row that the triage pass has queued or running, by row key. */
   assessMarks: new Map(),
 };
@@ -92,6 +94,7 @@ const ctx = () => ({
   refresh: refreshRow, refreshing: (row) => app.refreshing.has(rowKey(row)),
   queueCommand: (slug) => app.meta?.repos.find((r) => r.slug === slug)?.queue_command,
   rowsByKey: app.byKey, reveal,
+  checkedAt: (row) => latest(app.checkedAt.get(rowKey(row)), app.meta?.repos.find((r) => r.slug === row.repo)?.last_sync_at),
   assessState: (row) => app.assessMarks.get(rowKey(row)),
 });
 
@@ -148,6 +151,7 @@ async function refreshRow(row, auto = false) {
   render();
   try {
     const out = await postJson(`api/refresh/${rowPath(row)}`, {});
+    app.checkedAt.set(key, new Date().toISOString());
     replaceRow(out.row);
     if (out.error) flash(`Refresh of #${row.number}: ${out.error}`);
     return out.row;

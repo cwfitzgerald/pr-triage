@@ -1009,3 +1009,6 @@ export function noteTarget(label) {
   return { path, side: side(end), line: Number(last),
     ...(start && { start_side: side(start), start_line: Number(first) }) };
 }
+
+/** The newest of the ISO times; missing ones are skipped. */
+export const latest = (...times) => times.filter(Boolean).reduce((a, b) => (a && Date.parse(a) >= Date.parse(b) ? a : b), null);

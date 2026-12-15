@@ -5,7 +5,7 @@ import { rowKey } from './model.js';
 import { closeAssign } from './assign.js';
 import { assigneesButton } from './cells.js';
 import { diffTab } from './diff.js';
-import { renderDiscussion, readerState, restoreScroll, editButton } from './discussion.js';
+import { renderDiscussion, readerState, restoreScroll, editButton, freshness } from './discussion.js';
 import { makeReview, reviewButtons, closePanelBox } from './review.js';
 
 const TABS = [{ id: 'discussion', label: 'Discussion' }, { id: 'diff', label: 'Diff' }];
@@ -167,6 +167,7 @@ export function updatePanel(row, ctx) {
   showTitle(current.title, row);
   panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
   current.rv.refresh();
+  if (current.rv.data) panel.querySelector('.disc-age')?.replaceWith(freshness(current.rv.data, current.rv));
   const mine = current;
   mine.rv.loaded.then(() => current === mine && load(false, read));
 }

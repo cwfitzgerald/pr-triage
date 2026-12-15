@@ -808,8 +808,10 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     with a field for a comment on the PR, which GitHub publishes at once. Resolved and outdated threads
     and bot comments start closed. Minimized comments do not show. A checkbox shows the inline
     threads (on by default), and a checkbox adds the other timeline events; the browser keeps
-    both. A thread has a reply field. A pending comment, and the pending review, have a `pending`
-    mark; the user can delete a pending comment of the user. Each text with `body` has an edit
+    both. Next to them, `Last change X ago, as of Y ago` gives the age of `updated_at` and of the
+    newest check that it is current: the read of the discussion, the last sync of the repository,
+    or a refresh of the PR in this page. A thread has a reply field. A pending comment, and the
+    pending review, have a `pending` mark; the user can delete a pending comment of the user. Each text with `body` has an edit
     button in its head, at the left of the reactions (it shows on hover and on focus), with a name
     that tells which text it edits. It opens an editor with the markdown in place of the text, with
     a row for each line, from 4 to 20; a draft of an edit keeps the markdown that it
