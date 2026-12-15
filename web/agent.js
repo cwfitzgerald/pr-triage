@@ -593,8 +593,9 @@ export function makeAgent(row, data, jump, redraw, rv) {
     }
     const route = routes(source);
     const actions = h('div', { class: 'dc-answer' });
-    function edit(entry, host = actions) {
-      const key = entry?.key ?? 'ai:' + (session?.id ?? data.head) + ':reply:' + encodeURIComponent(id);
+    const replyKey = 'ai:' + (session?.id ?? data.head) + ':reply:' + encodeURIComponent(id);
+    function edit(entry, host = actions, focus = true) {
+      const key = entry?.key ?? replyKey;
 
       if (entry && rv.draft(key)?.disposition) {
         refreshComments();
@@ -617,7 +618,7 @@ export function makeAgent(row, data, jump, redraw, rv) {
         },
       });
       host.replaceChildren(ed);
-      ed.area.focus();
+      if (focus) ed.area.focus();
       return ed;
     }
     function proposal(entry) {
@@ -654,7 +655,12 @@ export function makeAgent(row, data, jump, redraw, rv) {
         queued && button('Remove', () => ask(source, '', 'remove'), { class: 'link' })].filter(Boolean));
       return actions;
     }
-    if (writable()) el.append(controls());
+    // A rebuild keeps a reply that did not send open, as the reply fields of the discussion do.
+    if (writable()) {
+      if (rv.draft(replyKey)) edit(undefined, actions, false);
+      else controls();
+      el.append(actions);
+    }
     return el;
   }
 
