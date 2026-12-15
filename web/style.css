@@ -767,7 +767,8 @@ button.primary.danger { background: var(--red); border-color: var(--red); color:
  */
 
 .tab-discussion { display: flex; flex-direction: column; }
-.disc { flex: 1; overflow: auto; padding: 0 16px 24px; font-size: 13.5px; background: var(--detail); }
+/* The side padding centers the reading column in a wide panel. */
+.disc { flex: 1; overflow: auto; padding: 0 max(16px, calc((100% - 92ch) / 2)) 24px; font-size: 13.5px; background: var(--detail); }
 .disc > * { max-width: 92ch; }
 .dc { margin-top: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow: hidden; }
 .dc-head { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: var(--bar); }
