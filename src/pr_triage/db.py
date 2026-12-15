@@ -276,7 +276,7 @@ def stale(facts: dict, current: dict | None, ids: dict[str, str]) -> str:
 def candidates(
     conn: sqlite3.Connection, repo: str, numbers: set[int] = frozenset(), everything: bool = False
 ) -> list[dict]:
-    """Return the rows of the open PRs that the triage pass assesses (see DESIGN.md, Triage pass).
+    """Return the rows of the open PRs that the triage pass assesses (see DESIGN.md, Assessments).
 
     These are the open PRs in `numbers` if it is not empty. Else they are the stale PRs that are
     not drafts and not queued, or all of these with `everything`.

@@ -27,7 +27,8 @@ long, and give the maintainer a head start on each review.
 | Config | `triage.toml` | Repositories, the user login, maintainers, path rules. |
 | Database | `var/triage.db` (SQLite) | PR facts, assessments, user state, saved views. |
 | Sync | `src/pr_triage/sync.py` | Reads GitHub with batched GraphQL and writes PR facts. No LLM. |
-| CLI | `uv run triage <command>` | Interface for the user and for the LLM skill. |
+| CLI | `uv run triage <command>` | Interface for the user and for the `pr-review` skill. |
+| Triage pass | `src/pr_triage/triage_pass.py`, `guidance/` | Runs one `claude -p` process for each PR and stores the assessments. |
 | Server | `src/pr_triage/server.py` | JSON API and static files. |
 | Frontend | `web/` | The table UI. |
 | Skill | `.claude/skills/triage-update/` | Procedure and guidance for the LLM pass. |
@@ -36,7 +37,7 @@ Three sources write to the database, and each owns its tables:
 
 - **Sync** owns `prs`, `conflicts` and `diff_ids`. It replaces the facts of a PR at each sync, and
   at each refresh of the PR.
-- **The skill** owns `assessments`, through `triage submit` only. Each submit adds a row; history is kept.
+- **The triage pass** owns `assessments`. Each assessment adds a row; history is kept.
 - **The user** owns `user_state` and `views`, through the UI.
 
 ## Config
@@ -50,7 +51,7 @@ model_processes = 2             # model processes that run at the same time in o
 slug = "gfx-rs/wgpu"
 checkout = "../wgpu"            # local clone, used to fetch PR heads for review
 remote = "upstream"             # remote of the checkout that points at the slug
-guidance = "gfx-rs-wgpu.md"     # file in the skill's repos/ directory
+guidance = "gfx-rs-wgpu.md"     # file in guidance/, which the triage pass reads
 extra_maintainers = ["andyleiserson", "Vecvec"]   # maintainers that GitHub reports as CONTRIBUTOR
 bots = ["renovate", "mergify"]
 queue_label = "queue: queued"   # optional; the label that the merge queue sets on a queued PR
@@ -230,11 +231,142 @@ the next sync does not try again. A repository with no checkout has no ids.
 
 ## Assessments
 
-An assessment is the judgment of the LLM on one PR at one time. Each one is a row of
-`assessments`; a new one adds a row, and the history is kept. `assessed_at` is the time of the
-read of the conversation that the assessment is of. `db.connect()` drops an `assessments` table
-that has the column `imported`, so each open PR is `new`. Before the drop it copies the database
-to `var/triage.db.bak-<UTC time>` with the SQLite backup API.
+An assessment is the judgment of the LLM on one PR at one time. The triage pass makes it: one
+`claude -p` process for each PR, with no tools, on an input document that the app builds. The app
+validates the output and stores it. Each assessment is a row of `assessments`; a new one adds a
+row, and the history is kept. `db.connect()` drops an `assessments` table that has the column
+`imported`, so each open PR is `new`. Before the drop it copies the database to
+`var/triage.db.bak-<UTC time>` with the SQLite backup API.
+
+### Output
+
+| Field | Content | Cap |
+| --- | --- | --- |
+| `waiting_on.need` | `review`, `rereview`, `decision`, `merge`, `changes`, `answer`, `external` or `none` | — |
+| `waiting_on.kind` | Set by the app from `need`: `maintainer` for the first four, `author` for `changes` and `answer`, `external`, and `nobody` for `none` | — |
+| `waiting_on.who` | The login that must act | 1 login |
+| `waiting_on.why` | The facts that show the need | 300 characters |
+| `findings[]` | `{path, line, text}`: problems in the diff that block the merge | 3 items; `text` 160 characters |
+| `injection` | `{verdict, quote}`: a PR text holds instructions aimed at an AI model or agent | `quote` 160 characters |
+| `trivial` | `{verdict, reason}`: a reviewer can confirm the change at a glance | `reason` 100 characters |
+| `serious_fix` | `{verdict, reason}`: the PR fixes a problem of a kind that the guidance lists | `reason` 100 characters |
+| `close` | `{kind, by, reason}`: `none`, or `superseded` or `duplicate` by PR `by` | `reason` 100 characters |
+| `summary` | What the PR changes, one sentence | 140 characters |
+
+`need` values: `review`: no maintainer did a full review of the current code. `rereview`: the
+author acted on review feedback after the last review. `decision`: a design or policy question
+that only a maintainer can settle. `merge`: approved, only the land or queue step is left.
+`changes`: a reviewer asked for code changes that the author did not make. `answer`: a reviewer
+asked a question that the author did not answer. `external`: another PR, an upstream release or
+an outside party. `none`: nothing is open.
+
+### Input
+
+The system prompt is `src/pr_triage/triage_prompt.md`, then `## Repository guidance` and the
+`guidance` file of the repository, then, if the PR has a note, `## Note from the maintainer about
+this PR. Follow it.` and the note. The user message is one JSON document; the model sees nothing
+else, no earlier assessment and no other PR:
+
+- `pr`: facts from the row: number, title, author, `author_role` (`maintainer`, `reviewer`, `bot`
+  or `other`), draft, base branch, creation time, labels, areas, LOC, CI state with at most 10
+  failed check names, merge state (the first 50 `conflict_files`, and `conflict_file_count`),
+  review decision, approvals (`login`, `counts`), change requests, review requests, assignees,
+  and `events_wait` (`mech_waiting`, `wait_rule`, and the start of that party in `wait_starts`).
+- `body`: the description with no HTML comments, at most 6,000 characters.
+- `conversation`: the output of `triage context`, cut: a comment or review body at most 2,000
+  characters, a bot comment at most 300, a comment of an open thread at most 1,000; a resolved or
+  outdated thread is one line (`path`, `resolved`, `outdated`, `comment_count`, `last_author`). Over
+  30,000 characters in all, the oldest timeline items go first, then the oldest comments of open
+  threads; `omitted` counts them.
+- `diff`: `git diff --no-color --no-ext-diff --no-textconv --submodule=short -M --function-context
+  BASE...HEAD` in the checkout at the synced commits, split into files and classed (see "Lines of
+  code"). Source files come first, then test and generated files, by path in each class. The app
+  adds whole files while the patch text is at most 60,000 characters; a file that does not fit,
+  a binary file and a file whose headers do not parse go to `omitted` with their line counts and
+  the reason (`budget`, `binary` or `unparsed`), and later files that fit are still added. The
+  document holds the first 50 entries of `omitted`, and `omitted_count`. Git puts a path with a
+  quote, a backslash or a control character in C-style quotes; the app decodes them. `complete`
+  is true only if `omitted` is empty. No checkout, a failed fetch or a failed diff gives
+  `{"complete": false, "error"}`.
+
+### Validation
+
+1. The output must match the schema of the pass (types, enums, required keys, no other keys),
+   after the app lowers the case of each enum value.
+2. The app puts each text on one line with single spaces, changes each Unicode control character
+   (category Cc) to a space, removes each format character (category Cf, such as bidi controls),
+   and cuts it at its cap with `…`. A `summary` that is then
+   empty makes the output invalid. It keeps the first 3 findings. `meta.cuts` names each cut.
+3. The app sets `kind` from `need`.
+4. Rules against the input: `trivial` becomes false if `diff.complete` is false or a finding
+   exists. `trivial` and `serious_fix` become false if `injection` is true. `who` becomes the PR
+   author if `kind` is `author`, and empty if `kind` is `nobody`; else it keeps only the first
+   login that is a requested reviewer, an assignee or an author of the conversation. A finding
+   `path` that is not a file of `diff.files` becomes null, with its `line`. `close` becomes `none`
+   unless `by` is a stored PR of the repository, not this PR, and `#by` or its URL is in the body
+   or in a timeline item of the PR author or a maintainer.
+
+Invalid output gets one new run with the same input. A second invalid output, or a CLI error,
+puts the PR on the failure list of the run, with no new assessment. The reason of invalid output
+holds at most 300 characters of the schema errors.
+
+### Run
+
+A run starts only when the user starts it (`triage assess`). The candidates are the open PRs that
+are not drafts, not in the merge queue, and `new`, `code` or `conversation` stale. If the user names
+PRs, the candidates are only the named open PRs, also if they are fresh, drafts or queued.
+
+1. One `git fetch` of the candidates of each repository, as `triage fetch` does.
+2. The conversations, 10 PRs to one GraphQL query, one query at a time. A PR that changed since
+   sync goes on the failure list (`changed since sync; sync first`).
+3. The documents, then one process for each PR, at most `model_processes` at a time:
+
+   ```
+   claude --print --model claude-sonnet-5-5 --effort medium --output-format stream-json --verbose
+     --json-schema SCHEMA --system-prompt SYSTEM --tools "" --strict-mcp-config --safe-mode
+     --restricted --disable-slash-commands --no-session-persistence
+     --permission-mode dontAsk --permission-prompts none
+   ```
+
+   The working directory is a new, empty temporary directory. The environment holds only `HOME`,
+   `USER`, `LOGNAME`, `PATH`, `LANG`, `LC_ALL`, `TMPDIR` and `CLAUDE_CONFIG_DIR`. The app stops the
+   process, and fails the PR, if the `init` event is missing or lists a tool other than
+   `StructuredOutput` or an MCP server, if a call of another tool arrives, or after 5 minutes.
+4. The app validates and stores each result as it arrives, with one commit for each PR. After 3
+   CLI errors in a row the run stops, so that a usage limit or a lost login does not fail each
+   candidate. A timeout, the output size limit, a result subtype other than `success` and a
+   prompt that is too long fail only that PR: they do not count, and they end a series of CLI
+   errors. Each other failure of the process is a CLI error, such as an exit code that is not 0, a
+   missing or bad `init` event, or an error result such as a lost login. If `claude` is not on
+   `PATH`, the run stops, and the PRs that remain do not go on the failure list.
+
+The report gives the counts (assessed, failed, retried, with cut texts), the failures with
+reasons, the summed token usage, the new flags (`trivial`, `serious_fix`, `injection`, `close`)
+and the reason of a stop.
+
+### Storage
+
+`assessments` has `id`, `repo`, `number`, `assessed_at` (the time of the read of the
+conversation), `head_sha` and `data`. `data` holds the validated output, `base_ref`, `model` (the
+model that the CLI reports) and `meta`: `{prompt, diff_complete, diff_error, omitted, retried,
+cuts, usage}`. `diff_error` is the reason why the app has no diff, or null. `meta.prompt` is the
+first 12 hex digits of the SHA-256 of the prompt and the guidance.
+
+### Rules for model output
+
+- The output of the pass is untrusted text from the PR author and the commenters.
+- The frontend renders it as text only.
+- No GitHub write takes its target or its text from an assessment. `close.by` is a link only.
+- No assessment goes into a later model input: not into the next pass, not into the AI review,
+  not into `triage context`.
+- The note of the user goes to the model in the system prompt.
+- PR text and code go from the app to Anthropic through `claude -p` on the plan of the user.
+- The pass runs `claude -p` with no tools, no MCP servers, no settings files, an empty working
+  directory, and an environment with no tokens. This rests on CLI flags and on managed settings,
+  which the app does not control; the `init` check catches a tool or an MCP server that the CLI
+  reports.
+- At most `model_processes` model processes run at a time in one process of the app. A CLI run
+  and the server have separate slots.
 
 ### Staleness
 
@@ -272,6 +404,7 @@ assignment counts when the event history points to a maintainer.
 | `triage serve [--port N]` | Start the server and print the URL. |
 | `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
 | `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
+| `triage assess [SLUG] [--pr N]... [--all] [--dry-run] [--model ID]` | Run the triage pass on the candidates and print the report. `--pr` assesses only the named open PRs, also a fresh one, a draft or a queued one, and needs `SLUG` when the config has more than one repository; `--all` (not with `--pr`) adds each fresh open PR that is not a draft and not queued. `--dry-run` builds the documents, prints the size of each, `diff.complete` and the omitted files, and runs no model. `--model` defaults to `claude-sonnet-5-5`. Ctrl-C stops the run. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/bases/<escaped-branch>`, in one `git fetch` that writes no other ref. Verifies the stored commits and prints a diff command with both commit IDs. |
 
 ## HTTP API

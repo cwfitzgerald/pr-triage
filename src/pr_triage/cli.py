@@ -4,9 +4,10 @@ import argparse
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
-from . import checkout, config, context, db, github, sync
+from . import checkout, codex, config, context, db, github, sync, triage_pass
 
 
 def dump(value) -> None:
@@ -82,6 +83,42 @@ def cmd_fetch(cfg: config.Config, args) -> None:
         print(f"git -C {repo.checkout} diff {base}...{head}")
 
 
+def cmd_assess(cfg: config.Config, args) -> None:
+    if args.numbers and args.slug is None and len(cfg.repos) > 1:
+        raise SystemExit("--pr needs a repository slug")
+    if args.numbers and args.all:
+        raise SystemExit("--pr and --all exclude each other")
+    conn = db.connect(cfg.db_path)
+    client = github.Client(github.token(cfg.root))
+    codex.configure(cfg.model_processes)
+    selection = {"slug": args.slug, "numbers": args.numbers, "all": args.all}
+
+    def progress(done, total, failed):
+        print(f"\r{done}/{total} done, {failed} failed", end="", file=sys.stderr, flush=True)
+
+    report = triage_pass.run(
+        cfg, conn, client, selection, threading.Event(), progress, args.model, args.dry_run
+    )
+    print(file=sys.stderr)
+    if args.dry_run:
+        for d in report["documents"]:
+            omitted = ", ".join(f"{o['path']} ({o['why']})" for o in d["omitted"])
+            diff = "complete" if d["diff_complete"] else d["error"] or f"omitted: {omitted}"
+            print(f"{d['repo']}#{d['number']}: {d['chars']} chars; diff {diff}")
+    else:
+        print(
+            f"{report['assessed']} assessed, {len(report['failed'])} failed, "
+            f"{report['retried']} retried, {report['cut']} with cut texts"
+        )
+        print("usage: " + ", ".join(f"{k} {v}" for k, v in sorted(report["usage"].items())))
+        for f in report["flags"]:
+            print(f"  {f['repo']}#{f['number']}: {', '.join(f['flags'])}")
+        if report["stopped"]:
+            print(f"stopped: {report['stopped']}", file=sys.stderr)
+    for f in report["failed"]:
+        print(f"  failed {f['repo']}#{f['number']}: {f['reason']}", file=sys.stderr)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="triage", description="Triage of open GitHub PRs.")
     parser.add_argument("--config", type=Path, help="path of triage.toml (default: search up)")
@@ -105,6 +142,14 @@ def main() -> None:
     p.add_argument("slug")
     p.add_argument("numbers", nargs="+", type=int)
     p.set_defaults(func=cmd_fetch)
+
+    p = sub.add_parser("assess", help="run the triage pass on the stale open PRs")
+    p.add_argument("slug", nargs="?")
+    p.add_argument("--pr", dest="numbers", type=int, action="append", default=[], metavar="N")
+    p.add_argument("--all", action="store_true", help="also the fresh open PRs")
+    p.add_argument("--dry-run", action="store_true", help="build the inputs and run no model")
+    p.add_argument("--model", default=triage_pass.MODEL)
+    p.set_defaults(func=cmd_assess)
 
     args = parser.parse_args()
     cfg = config.load(args.config or config.find())

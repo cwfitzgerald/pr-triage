@@ -131,14 +131,20 @@ def failed_checks(pr: dict) -> list[dict]:
     return out
 
 
-def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[int]) -> list[dict]:
-    """Return the context of each PR in `numbers`, read in one GraphQL query."""
+def build(
+    client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[int], strict: bool = True
+) -> list[dict]:
+    """Return the context of each PR in `numbers`, read in one GraphQL query.
+
+    A PR that is not stored, or that changed since sync, stops the batch. With `strict` False, it
+    gets an `error` instead, and the other PRs are read.
+    """
     repo.permissions = db.permissions(conn, repo.slug)
     numbers = list(dict.fromkeys(numbers))
     read_at = db.now()
     rows = {n: db.row(conn, repo.slug, n) for n in numbers}
     missing = [n for n, r in rows.items() if r is None]
-    if missing:
+    if missing and strict:
         raise SystemExit(f"not in the database: {missing}; run `triage sync`")
     aliases = "\n".join(f"p{n}: pullRequest(number: {n}) {{ {QUERY_PR} }}" for n in numbers)
     data = client.query(
@@ -151,6 +157,9 @@ def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[in
     out = []
     for n in numbers:
         row, pr = rows[n], data[f"p{n}"]
+        if row is None:
+            out.append({"facts": None, "error": "not in the database; sync first"})
+            continue
         fact_fields = {k: v for k, v in row.items() if k not in ("assessment", "user")}
         if pr is None:
             out.append({"facts": fact_fields, "error": "GitHub has no such PR; it was deleted"})
@@ -160,7 +169,12 @@ def build(client: Client, conn: sqlite3.Connection, repo: Repo, numbers: list[in
             or pr["baseRefName"] != row["base_ref"]
             or pr["updatedAt"] != row["updated_at"]
         ):
-            raise SystemExit(f"#{n} changed since sync; run `triage sync` and read context again")
+            if strict:
+                raise SystemExit(
+                    f"#{n} changed since sync; run `triage sync` and read context again"
+                )
+            out.append({"facts": fact_fields, "error": "changed since sync; sync first"})
+            continue
         out.append(
             {
                 "read_at": read_at,
