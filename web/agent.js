@@ -92,11 +92,17 @@ export function makeAgent(row, data, jump, redraw, rv) {
     }
   }
   let turns = [], findings = [], review = null, session = null, loaded = false, busy = false, timer = null;
-  let generation = 0, history = '', error = '';
+  let generation = 0, history = '', error = '', requested = url;
   const latest = () => turns.at(-1);
   const stale = (turn) => turn && (turn.head !== data.head || turn.merge_base !== data.merge_base);
   const running = () => turns.some((turn) => turn.status === 'running');
   const canReply = () => loaded && !busy && !running();
+  // The server sends the full command output only for the turns whose Activity is open.
+  const turnsUrl = () => {
+    const ids = [...conversation.querySelectorAll('details[open]')].map((el) => el.dataset.key)
+      .filter((key) => key && !key.includes(':'));
+    return ids.length ? `${url}?events=${ids.join(',')}` : url;
+  };
   const hasReview = () => review?.status === 'done' && !stale(review);
   const writable = () => !stale(session) && (!review || hasReview());
   const inSession = (t) => sameConversation(session, t);
@@ -293,7 +299,9 @@ export function makeAgent(row, data, jump, redraw, rv) {
     const open = new Map([...conversation.querySelectorAll('details[open]')].map((el) =>
       [el.dataset.key, el.querySelector(':scope > pre')?.scrollTop]));
     const atBottom = !open.size && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
-    const fold = (key, title, children) => h('details', { 'data-key': key, open: open.has(key) },
+    const focused = conversation.contains(document.activeElement)
+      && document.activeElement.closest('details')?.dataset.key;
+    const fold = (key, title, children, ontoggle) => h('details', { 'data-key': key, open: open.has(key), ontoggle },
       h('summary', null, title), children);
     conversation.replaceChildren(...turns.filter(inSession).map((turn) => {
       const messages = [], activity = [], status = [];
@@ -334,11 +342,13 @@ export function makeAgent(row, data, jump, redraw, rv) {
           receipt(fid(d.finding - 1), 'Drafted comment for #' + d.finding, turn.id, true)),
         messages, turn.summary && h('div', { class: 'agent-answer' }, markdown(turn.summary)),
         turn.error && h('p', { class: 'bad' }, turn.error),
-        activity.length > 0 && fold(String(turn.id), label, activity));
+        activity.length > 0 && fold(String(turn.id), label, activity,
+          (e) => e.target.open && turnsUrl() !== requested && poll()));
     }));
     for (const pre of conversation.querySelectorAll('details[open] > pre')) {
       pre.scrollTop = open.get(pre.parentElement.dataset.key) || 0;
     }
+    if (focused) conversation.querySelector(`details[data-key="${CSS.escape(focused)}"] > summary`)?.focus();
     if (atBottom && !rail.hidden) {
       scroll.scrollTop = latest()?.action === 'start' && !running() ? 0 : scroll.scrollHeight;
     }
@@ -407,7 +417,8 @@ export function makeAgent(row, data, jump, redraw, rv) {
     clearTimeout(timer);
     const mine = ++generation;
     try {
-      const res = await fetch(url);
+      requested = turnsUrl();
+      const res = await fetch(requested);
       const out = await res.json();
       if (!res.ok) throw new Error(out.error ?? res.statusText);
       if (mine !== generation || !rail.isConnected) return;
@@ -431,7 +442,8 @@ export function makeAgent(row, data, jump, redraw, rv) {
     clearTimeout(timer);
     update();
     try {
-      const out = await postJson(url, { action, head: data.head, merge_base: data.merge_base,
+      requested = turnsUrl();
+      const out = await postJson(requested, { action, head: data.head, merge_base: data.merge_base,
         ...(action === 'start' && { model: model.value, effort: effort.value }),
         ...(['reply', 'ask'].includes(action) && notes.size && { threads: agentThreads(notes.values()) }),
         message: text, turn: latest()?.id ?? null, review_id: ['reply', 'draft', 'delete'].includes(action) ? review.id : undefined });

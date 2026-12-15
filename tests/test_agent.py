@@ -125,6 +125,26 @@ def test_conversation(api, monkeypatch):
         assert wait(reopened)["session_id"] == "adopted"
 
 
+def test_tool_text_is_cut_and_sent_on_request(api, monkeypatch):
+    client, body, _ = api
+
+    def run(path, prompt, emit, cancel, model, effort, session_id):
+        emit({"kind": "tool", "title": "Command", "text": "git show\n" + "x" * 100_000})
+        emit({"kind": "assistant", "text": "Checking.\nMore."})
+        return RESULT
+
+    monkeypatch.setattr(codex, "run", run)
+    assert client.post(URL, json=body).is_success
+    turn = wait(client)
+    assert turn["events"] == [
+        {"kind": "tool", "title": "Command", "text": "git show"},
+        {"kind": "assistant", "text": "Checking.\nMore."},
+    ]
+    (full,) = client.get(URL, params={"events": f"0,{turn['id']}"}).json()["turns"]
+    text = full["events"][0]["text"]
+    assert text == ("git show\n" + "x" * 100_000)[: agent.TOOL_TEXT_LIMIT] + agent.TOOL_TEXT_CUT
+
+
 def test_cancel(api, monkeypatch):
     client, body, _ = api
     entered = threading.Event()

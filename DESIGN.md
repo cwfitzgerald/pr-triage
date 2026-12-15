@@ -453,10 +453,12 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   the PR on GitHub, or removes the user, and stores the assignees that GitHub returns. It gives 422
   if GitHub has no such user, or if GitHub does not assign the user (GitHub drops, with no error, a
   user that it cannot assign to the PR).
-- `GET /api/agent/{slug}/{number}` returns the saved turns for a PR. A POST to the same
-  endpoint starts a review, asks a question, replies, requests drafts, cancels a run or
-  deletes a review. The client sends the head, merge base and last turn ID. A follow-up
-  uses the selected review ID. Each item in `threads` has an ID, source text, label and
+- `GET /api/agent/{slug}/{number}` returns the saved turns for a PR. The server cuts the text of
+  each `tool` event to 64K characters and marks the cut. A `tool` event has only the first line of
+  its text (the command), except in the turns that `?events=ID,...` names; the UI names the turns
+  whose Activity is open. A POST to the same endpoint starts a review, asks a question, replies,
+  requests drafts, cancels a run or deletes a review, and returns the turns as the GET does. The
+  client sends the head, merge base and last turn ID. A follow-up uses the selected review ID. Each item in `threads` has an ID, source text, label and
   question. The model returns one private answer per ID with an optional draft.
   The summary contains general feedback. These actions do not write to GitHub.
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review

@@ -702,8 +702,10 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 raise BadRequest(409, str(e)) from e
             except subprocess.CalledProcessError as e:
                 raise BadRequest(409, f"Cannot verify the local diff: {git_error(e)}") from e
+        full = {int(n) for n in request.query_params.get("events", "").split(",") if n.isdecimal()}
         return JSONResponse(
-            {"turns": agent.turns(conn, pr_key(request))}, headers={"Cache-Control": "no-store"}
+            {"turns": agent.turns(conn, pr_key(request), full)},
+            headers={"Cache-Control": "no-store"},
         )
 
     async def pr_file(request: Request) -> JSONResponse:

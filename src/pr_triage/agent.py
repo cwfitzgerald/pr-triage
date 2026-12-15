@@ -94,6 +94,11 @@ DRAFT_SCHEMA = {
 }
 
 
+# The stored text of one tool event, in characters. Each event rewrites the stored list.
+TOOL_TEXT_LIMIT = 64 * 1024
+TOOL_TEXT_CUT = "\n[The output is cut here: it is longer than 64K characters.]"
+
+
 class Conflict(Exception):
     """The request does not match the current revision or conversation."""
 
@@ -133,13 +138,24 @@ PR title and description (JSON)
     )
 
 
-def turns(conn: sqlite3.Connection, key: tuple[str, int]) -> list[dict]:
+def turns(
+    conn: sqlite3.Connection, key: tuple[str, int], full: set[int] | None = None
+) -> list[dict]:
+    """Return the turns of a PR. With `full`, a tool event of a turn not in `full` keeps only the
+    first line of its text."""
     rows = conn.execute("SELECT * FROM agent_turns WHERE repo=? AND number=? ORDER BY id", key)
-    return [
+    out = [
         dict(r)
         | {k: json.loads(r[k]) for k in ("findings", "events", "drafts", "threads", "responses")}
         for r in rows
     ]
+    for turn in out if full is not None else ():
+        if turn["id"] not in full:
+            turn["events"] = [
+                e | {"text": e["text"].split("\n", 1)[0]} if e["kind"] == "tool" else e
+                for e in turn["events"]
+            ]
+    return out
 
 
 def description(conn, repo, row) -> str:
@@ -399,6 +415,8 @@ class Reviews:
             def emit(event):
                 if (finding_numbers or threads) and event.get("kind") == "assistant":
                     return
+                if event.get("kind") == "tool" and len(event["text"]) > TOOL_TEXT_LIMIT:
+                    event = event | {"text": event["text"][:TOOL_TEXT_LIMIT] + TOOL_TEXT_CUT}
                 with conn:
                     conn.execute(
                         "UPDATE agent_turns SET events=json_insert(events,'$[#]',json(?))"
