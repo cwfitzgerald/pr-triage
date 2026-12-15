@@ -312,9 +312,10 @@ holds at most 300 characters of the schema errors.
 
 ### Run
 
-A run starts only when the user starts it (`triage assess`). The candidates are the open PRs that
-are not drafts, not in the merge queue, and `new`, `code` or `conversation` stale. If the user names
-PRs, the candidates are only the named open PRs, also if they are fresh, drafts or queued.
+A run starts only when the user starts it (`triage assess`, or `Assess` and `Assess again` in the
+UI); a sync does not start one. The candidates are the open PRs that are not drafts, not in the
+merge queue, and `new`, `code` or `conversation` stale. If the user names PRs, the candidates are
+only the named open PRs, also if they are fresh, drafts or queued.
 
 1. One `git fetch` of the candidates of each repository, as `triage fetch` does.
 2. The conversations, 10 PRs to one GraphQL query, one query at a time. A PR that changed since
@@ -414,7 +415,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 415. Invalid JSON gets 400. API errors have the body `{error}`. The server checks the token
 owner before each GitHub write request. A mismatch with `me` returns 422.
 
-- `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits}`.
+- `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits, assess,
+  last_assess}`.
   - A `Repo` is `{slug, last_sync_at, last_full_sync_at, syncing, last_error, last_run,
     permissions, queue_command}`. `last_full_sync_at` is the time of the last good full sync.
     `last_error` is the error of the last sync, or null. `last_run` is `{seconds, cost, full}` of
@@ -431,6 +433,10 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
     `total` is null until the fill knows it.
   - `rate_limits` is `{core, graphql}`, each `{limit, remaining, used, reset}` (`reset` in epoch
     seconds); or `{error}` if the last read failed; or null before the first read.
+  - `assess` is the progress of the triage pass, `{done, total, failed, started_at}`, or null if no
+    pass runs. `total` is null until the pass knows it.
+  - `last_assess` is the report of the last pass since the server started (see "Run"), or
+    `{error}` if the pass failed, or null. The failure list is only there and in the CLI output.
 - `GET /api/rows` returns `{rows: [Row], assessment_id}`. With `?after=<assessment_id>`, the
   response omits the rows if the latest assessment ID is unchanged. The visible table checks
   every 15 seconds. Reload reads all local rows on demand.
@@ -441,6 +447,12 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   repositories. It is a quick sync, or a full sync with `full: true`; a repository with no full
   sync yet gets a full sync, because a quick sync does not read all facts. One sync runs at a time; a
   second request gets 409. `GET /api/meta` reports progress.
+- `POST /api/assess` with `{slug?, numbers?, all?}` → starts a triage pass in the background (see
+  "Run"); `numbers` needs `slug`. One pass runs at a time in the server; a second request gets
+  409. A pass, a sync and a refresh can run at the same time, and a CLI pass runs beside a pass
+  of the server.
+  `DELETE /api/assess` stops the pass: the running processes stop, and their PRs are not stored.
+  The rows of a pass come through `GET /api/rows?after=`; `rows_version` does not change.
 - `POST /api/refresh/{slug}/{number}` with `{}` → `{row, error}`: refreshes the PR (see "GitHub
   facts"). `row` is the new `Row`; `error` is the error of the git fetch, or null. It gets 409
   while a sync runs, and 502 if the refresh fails.
@@ -619,7 +631,7 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
 ```
 
 Times are ISO 8601 in UTC. `mergeable` is `mergeable`, `conflicting` or `unknown`. `assessment` is
-null for a PR with none. An Assessment in a Row or in the history holds all stored fields, with
+null for a PR with none. An Assessment in a Row or in the history holds the fields of `data` (see "Storage"), with
 `head_sha` and `assessed_at`.
 
 ## Frontend
@@ -629,22 +641,27 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 
 - **Columns.** A checkbox column, which the user cannot hide, sort or move (see "Selection"), then
   pin, number, title, author, author type, LOC, test LOC, generated LOC, waiting on, wait (days),
-  assignees, assigned, work left (the class), assessment depth, impact, review cost (the review effort), next action,
-  areas, CI, merge, approvals, queue, agent disclosure, stale, opened, updated, state, labels, repo, closed.
+  flags, assignees, assigned, areas, CI, merge, approvals, queue, agent disclosure, stale, opened,
+  updated, state, labels, repo, closed. The default columns are pin, number, title, author, LOC,
+  test LOC, waiting on, wait, flags, assignees, areas, CI and merge.
   Each column has a width; a filler column takes the free width, and a wider table scrolls to the
-  right. A dropdown shows and hides columns. Impact shows `Critical` for a PR with `serious_fix`.
-  Assessment depth is a meter of four bars: one for `status`, two for `light`, three for `deep`,
-  four for `reviewed`, none with no assessment. Its color is the staleness, as in the stale column:
-  the text color when fresh, orange when `code`, gray when `conversation`. The hover text names
-  the depth, the model, the age and the staleness.
+  right. A dropdown shows and hides columns.
+  Waiting on shows the people of `who` (or the PR author for `author`, else the kind), then
+  `· need`; its hover is `why`. An override has no `need`. Without an assessment, and on a draft,
+  it shows `mech_waiting` in the weaker style.
+  Flags shows chips: `Trivial` (green), `Serious` (red), `Injection?` (red), `Superseded by #N` or
+  `Duplicate of #N` (a link to the row if the table has it, else to GitHub), and `N findings`.
+  The hover gives the reason, the quote or the finding texts. On a PR whose author is no
+  maintainer and has no triage permission, `Trivial` and `Serious` take the weaker style, and the
+  hover says that they are a claim of the model. The key of the column is the list of its flags.
+  A draft shows no stale chip.
 - **Sticky columns.** The checkbox column, and pin, number and title while they lead the shown
   columns, stay at the left when the table scrolls sideways, while the window is at least 900 px
   wide.
 - **Compact forms.** Below a width that is set for each column, a chip column shows a short form
   (one or two letters for most) and a people column shows pictures only. Two people or more always show
   as pictures.
-- **Hover.** A cut cell or header shows in full on hover, over the cells to its right. The next
-  action shows as a wrapped card.
+- **Hover.** A cut cell or header shows in full on hover, over the cells to its right.
 - **Review dialog.** Two buttons at the right of the title cell open a dialog for that PR,
   at the discussion or at the diff. A third button refreshes the facts of the PR; it turns while
   the refresh runs, and the toolbar shows an error. The panel refreshes its PR when it opens, but
@@ -814,23 +831,33 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   and its box says so.
 - **Sort.** Click a header; shift-click adds a second key.
 - **Group.** By any column with discrete values. Group headers show a count and can collapse.
-- **Search and filter.** A text search over number, title, author, labels, summary, next action, notes and findings.
+- **Search and filter.** A text search over number, title, author, labels, summary, notes and findings.
   A PR URL, `owner/repo#N` or `#N` matches only that PR, and finds it through filters and toggles.
   Filters for each discrete column. Toggles for drafts, bots, the PRs of the user, merge queue,
   snoozed and closed PRs; the last three are off by default.
 - **Views.** A named view holds sort, group, filters, search and visible columns. The column
   layout (order and widths) is global and is not part of a view; the server stores it. A column that
   the stored layout does not have goes after the column before it in the column list. The current state
-  is also in the URL. Built-in views: All, Waiting on me, Quick wins, Ready to queue, Serious fixes, Long waits,
-  Waiting on author, Unowned, Drafts, Mine, Needs assessment, Recently closed. Quick wins holds
-  PRs of other authors with class `ready` or `mechanical` that wait on a maintainer, with a review
-  effort below `large` and no code change after the assessment. Ready to queue shows open,
+  is also in the URL. Built-in views: All, Waiting on me, Quick wins, Ready to queue, Serious fixes,
+  Close candidates, Long waits, Waiting on author, Unowned, Drafts, Mine, Needs assessment, Recently
+  closed. Quick wins holds PRs of other authors, not drafts, with the `Trivial` flag, that wait on
+  the user or a maintainer, with no code change after the assessment, CI that is not red and no
+  conflict other than a trivial one, longest wait first. Serious fixes has the `Serious` flag, and Close candidates the
+  `Superseded` or `Duplicate` flag. Needs assessment holds the stale PRs that are not drafts. Ready to queue shows open,
   non-draft PRs with a configured queue command, green CI, no conflicts, GitHub approval and
   your approval of the current head. It excludes queued and snoozed PRs.
 - **Row.** The number, and a GitHub icon at the right of the title cell, link to the PR on GitHub
-  in a new tab. A click on the title or on the rest of the row opens the expanded area: summary, discussion (markdown), findings, related PRs, facts
-  that have no column, the assessment history, and the user controls (note, overrides, snooze, pin,
-  request deep pass).
+  in a new tab. A click on the title or on the rest of the row opens the expanded area: the
+  findings (`path:line`, then the text), the flags with their reasons, the injection quote and
+  the close link, the summary; the facts that have no column, with `Diff read` (complete, or the
+  files left out) and `Assessed` (date and model); the user controls (note, waiting override,
+  snooze, pin, `Copy review prompt`, `Assess again`, which runs the pass on this PR); and the
+  history, one line for each assessment (date, model, waiting on, flags) that opens to the
+  summary and the findings. `why` shows only on the Waiting on hover.
+- **Assess.** Next to Sync, `Assess N` runs the triage pass on the N candidates. It is disabled
+  with no candidate; it also runs during a sync. While a pass runs, it shows `Assessing D/T` with a fill and
+  `Stop`, and the table loads each new assessment. After a pass, a text counts the failures, and
+  its hover lists each failed PR with the reason.
 - **Sync.** A split button: `Sync` starts a quick sync, and `Full` a full sync. While the GitHub
   reads run, `Sync` is a progress bar: it shows the step, and a fill for the done part of the step,
   or a moving fill if the step has no count. The table then shows the new facts. While the git steps

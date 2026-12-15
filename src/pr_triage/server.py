@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import agent, assess, assign, codex, db, diff, github, panel, review, sync
+from . import agent, assess, assign, codex, db, diff, github, panel, review, sync, triage_pass
 from .config import Config
 
 
@@ -95,6 +95,12 @@ def _object(required: list[str], **properties) -> dict:
     }
 
 
+ASSESS_SCHEMA = _object(
+    [],
+    slug={"type": "string"},
+    numbers={"type": "array", "items": _LINE},
+    all={"type": "boolean"},
+)
 _HEAD = {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
 AGENT_SCHEMA = _object(
     ["action", "head", "merge_base", "turn"],
@@ -184,7 +190,8 @@ REVIEW_SCHEMAS["inline"] = {"oneOf": [REVIEW_SCHEMAS["thread"], REVIEW_SCHEMAS["
 
 
 class Syncer:
-    """Runs one sync at a time in a background thread, and keeps its progress for `/api/meta`.
+    """Runs one sync and one triage pass at a time in background threads, and keeps their
+    progress for `/api/meta`.
 
     A sync reads the facts of all repositories from GitHub, then runs the git steps. With `warm`,
     each sync then fills the panel store for the open PRs. A refresh of one PR runs only while no
@@ -215,6 +222,13 @@ class Syncer:
         # One read of the rate limits at a time, with one client.
         self.limits_lock = threading.Lock()
         self.limits_client: github.Client | None = None
+        # The progress of the triage pass: `{done, total, failed, started_at}`, or None.
+        self.assess_progress: dict | None = None
+        # The report of the last pass since the server started, or None.
+        self.last_assess: dict | None = None
+        self.assess_cancel = threading.Event()
+        # One pass at a time. A sync and a refresh can run during a pass.
+        self.assess_lock = threading.Lock()
 
     def start(self, slug: str | None, full: bool) -> bool:
         """Start a sync of `slug`, or of all repositories. Return False if one runs already.
@@ -293,6 +307,42 @@ class Syncer:
             self.running = []
             self.lock.release()
         self.read_limits()
+
+    def start_assess(self, selection: dict) -> bool:
+        """Start a triage pass of `selection`. Return False if a pass runs."""
+        if not self.assess_lock.acquire(blocking=False):
+            return False
+        self.assess_cancel = threading.Event()
+        self.assess_progress = {"done": 0, "total": None, "failed": 0, "started_at": db.now()}
+        threading.Thread(target=self.run_assess, args=(selection,), daemon=True).start()
+        return True
+
+    def run_assess(self, selection: dict) -> None:
+        started_at = self.assess_progress["started_at"]
+
+        def progress(done, total, failed):
+            self.assess_progress = {
+                "done": done,
+                "total": total,
+                "failed": failed,
+                "started_at": started_at,
+            }
+
+        try:
+            conn = db.connect(self.config.db_path)
+            try:
+                client = github.Client(github.token(self.config.root))
+                self.last_assess = triage_pass.run(
+                    self.config, conn, client, selection, self.assess_cancel, progress
+                )
+            finally:
+                conn.close()
+        except BaseException as e:
+            traceback.print_exc()
+            self.last_assess = {"error": error_text(e)}
+        finally:
+            self.assess_progress = None
+            self.assess_lock.release()
 
     def refresh(self, client: github.Client, repo, number: int) -> tuple[bool, str | None]:
         """Read one PR again (see `sync.refresh_pr`). Return False if a sync runs, else True and
@@ -399,6 +449,8 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 "rows_version": syncer.rows_version,
                 "warm": syncer.warm_progress,
                 "rate_limits": syncer.rate_limits(),
+                "assess": syncer.assess_progress,
+                "last_assess": syncer.last_assess,
             }
         )
 
@@ -444,6 +496,23 @@ def app(config: Config, warm: bool = False) -> Starlette:
             return JSONResponse({"error": f"unknown repository {slug}"}, status_code=404)
         if not syncer.start(slug, body.get("full") is True):
             return JSONResponse({"error": "a sync is running"}, status_code=409)
+        return JSONResponse({"started": True}, status_code=202)
+
+    async def assess_run(request: Request) -> JSONResponse:
+        """Start a triage pass with `{slug?, numbers?, all?}`, or stop it with DELETE."""
+        if request.method == "DELETE":
+            syncer.assess_cancel.set()
+            return JSONResponse({"stopping": syncer.assess_progress is not None})
+        body = await json_body(request)
+        if errs := assess.errors(ASSESS_SCHEMA, body):
+            return JSONResponse({"error": "invalid body", "details": errs}, status_code=400)
+        slug = body.get("slug")
+        if slug is not None and slug not in [r.slug for r in config.repos]:
+            return JSONResponse({"error": f"unknown repository {slug}"}, status_code=404)
+        if body.get("numbers") and slug is None:
+            return JSONResponse({"error": "numbers need a slug"}, status_code=400)
+        if not syncer.start_assess(body):
+            return JSONResponse({"error": "a triage pass is running"}, status_code=409)
         return JSONResponse({"started": True}, status_code=202)
 
     async def refresh(request: Request) -> JSONResponse:
@@ -758,6 +827,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
         Route(f"/api/assignee/{pr}", assignee, methods=["POST"]),
         Route(f"/api/review/{pr}/{{action}}", review_write, methods=["POST"]),
         Route("/api/sync", start_sync, methods=["POST"]),
+        Route("/api/assess", assess_run, methods=["POST", "DELETE"]),
         Route(f"/api/refresh/{pr}", refresh, methods=["POST"]),
         Route("/api/views", views),
         Route("/api/layout", layout, methods=["GET", "PUT"]),

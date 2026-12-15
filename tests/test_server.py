@@ -89,6 +89,8 @@ def test_meta_has_no_enums(client):
         "rows_version": 0,
         "warm": None,
         "rate_limits": LIMITS,
+        "assess": None,
+        "last_assess": None,
     }
 
 
@@ -624,3 +626,38 @@ def test_inline_post_route(tmp_path, monkeypatch):
     assert client.post(f"{URL}/inline", json={"thread": "T", "body": "reply"}).status_code == 200
     assert fake.calls[-1] == "addPullRequestReviewThreadReply"
     assert client.post(f"{URL}/inline", json={**body, "thread": "T"}).status_code == 400
+
+
+def test_assess_runs_in_the_background_and_stops(client, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def run(cfg, conn, gh, selection, cancel, progress):
+        calls.append(selection)
+        progress(1, 3, 0)
+        started.set()
+        release.wait(5)
+        return {"assessed": 1, "failed": [], "stopped": "cancelled" if cancel.is_set() else None}
+
+    monkeypatch.setattr(server.triage_pass, "run", run)
+    assert client.post("/api/assess", json={"numbers": [1]}).status_code == 400
+    assert client.post("/api/assess", json={"slug": "x/y"}).status_code == 404
+    assert client.post("/api/assess", json={"all": "yes"}).status_code == 400
+    assert client.post("/api/assess", json={"slug": "o/r", "numbers": [1]}).status_code == 202
+    started.wait(5)
+    meta = client.get("/api/meta").json()
+    assert meta["assess"]["done"] == 1 and meta["assess"]["total"] == 3
+    assert client.post("/api/assess", json={}).status_code == 409
+    # A sync and a refresh run during a pass.
+    assert client.post("/api/sync", json={}).status_code == 202
+    assert wait_idle(client)["last_error"] is None
+    monkeypatch.setattr(server.sync, "refresh_pr", lambda *a: None)
+    assert client.post("/api/refresh/o/r/1", json={}).status_code == 200
+    assert client.delete("/api/assess").json() == {"stopping": True}
+    release.set()
+    deadline = time.monotonic() + 5
+    while client.get("/api/meta").json()["assess"] and time.monotonic() < deadline:
+        time.sleep(0.01)
+    meta = client.get("/api/meta").json()
+    assert meta["assess"] is None and meta["last_assess"]["stopped"] == "cancelled"
+    assert calls == [{"slug": "o/r", "numbers": [1]}]

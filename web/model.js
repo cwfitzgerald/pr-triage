@@ -9,19 +9,16 @@ const DAY_MS = 86400000;
 
 /** Display labels for discrete values, by vocabulary. The application sets `waiting.me` to the login of the user. */
 export const LABELS = {
-  classification: {
-    ready: 'Ready', mechanical: 'Mechanical', minor_work: 'Light', major_work: 'Heavy', needs_decision: 'Decide',
-    close: 'Close', status_only: 'Unreviewed',
-  },
   waiting: {
-    me: 'me', maintainer: 'maintainer', author: 'author', ci: 'CI', external: 'external',
+    me: 'me', maintainer: 'maintainer', author: 'author', external: 'external',
     nobody: 'nobody', none: 'none',
   },
+  flags: {
+    trivial: 'Trivial', serious: 'Serious', injection: 'Injection?', superseded: 'Superseded', duplicate: 'Duplicate',
+    findings: 'Findings',
+  },
   wait: { '30+': '30d or more', '14-29': '14 to 29d', '7-13': '7 to 13d', '0-6': 'under 7d', none: 'no wait' },
-  impact: { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' },
-  effort: { small: 'Small', medium: 'Medium', large: 'Large' },
   stale: { new: 'new', code: 'code changed', conversation: 'new activity', fresh: 'fresh' },
-  depth: { reviewed: 'review', deep: 'deep pass', light: 'light pass', status: 'status pass' },
   ci: { red: 'red', pending: 'pending', green: 'green', none: 'none' },
   merge: { code: 'code conflict', conflict: 'conflict', trivial: 'trivial conflict', unknown: 'unknown', mergeable: 'mergeable' },
   decision: {
@@ -41,59 +38,30 @@ export const LABELS = {
 
 /**
  * Short forms of discrete values, for a narrow column. A vocabulary absent here has no short form.
- * The forms are two letters for work left, impact and review cost, so that no form has two meanings
- * in neighboring columns, and one letter elsewhere, except the symbols and abbreviations of `waiting`,
- * `ci` and `merge`.
+ * The forms are one letter, except the symbols and abbreviations of `waiting`, `ci` and `merge`.
  */
 export const SHORT = {
-  classification: {
-    ready: 'Rd', mechanical: 'Me', minor_work: 'Lt', major_work: 'Hv', needs_decision: 'De', close: 'Cl', status_only: 'Un',
-  },
-  impact: { critical: 'Cr', high: 'Hi', medium: 'Md', low: 'Lo' },
-  effort: { small: 'Sm', medium: 'Md', large: 'Lg' },
   authorType: { bot: 'B', first_timer: 'N', first_pr: '1', contributor: 'C', triage: 'T', write: 'W' },
   stale: { new: 'N', code: 'C', conversation: 'A' },
   state: { open: 'O', draft: 'D', merged: 'M', closed: 'X' },
-  waiting: { maintainer: 'mnt', author: 'auth', ci: 'CI', external: 'ext', nobody: '\u2014', none: '\u2014' },
+  waiting: { maintainer: 'mnt', author: 'auth', external: 'ext', nobody: '\u2014', none: '\u2014' },
   ci: { green: '\u2713', red: '\u2715', pending: '\u2026' },
   merge: { mergeable: '\u2713', unknown: '?', code: '\u2715', conflict: '\u2715', trivial: 'C' },
 };
 
 // Effective values.
 
-/** The user override if set, else the assessment. */
-export function effClass(row) {
-  return row.user?.override_classification ?? row.assessment?.classification ?? null;
-}
-
-/** A manual override takes priority over a direct review request and the assessment. */
+/**
+ * A manual override takes priority over a direct review request and the assessment. A draft has
+ * no effective waiting-on without an override; the events give its state.
+ */
 export function effWaiting(row, ctx) {
   if (row.user?.override_waiting_on) return row.user.override_waiting_on;
+  if (rowState(row) === 'draft') return null;
   if (rowState(row) === 'open' && row.review_requests?.includes(ctx.me)) {
-    return { kind: 'maintainer', who: [ctx.me], why: 'GitHub review requested.' };
+    return { need: 'review', kind: 'maintainer', who: [ctx.me], why: 'GitHub review requested.' };
   }
   return row.assessment?.waiting_on ?? null;
-}
-
-/** True if the user override is set and the assessment does not agree with it. */
-export function classOverridden(row) {
-  const o = row.user?.override_classification;
-  return o != null && o !== row.assessment?.classification;
-}
-
-/** The number of bars, 0 to 4, of the assessment depth meter. */
-export function depthBars(row) {
-  return { status: 1, light: 2, deep: 3, reviewed: 4 }[row.assessment?.depth] ?? 0;
-}
-
-/** The hover text of the assessment depth meter. `ago` is the age of the assessment, such as `3h`. */
-export function depthText(row, ago) {
-  const a = row.assessment;
-  if (!a) return 'No assessment.';
-  const label = LABELS.depth[a.depth] ?? 'assessment';
-  const by = !a.model ? '' : a.model === 'other' ? ' by another model' : ` by ${a.model}`;
-  const why = { code: ' The code changed after it.', conversation: ' The conversation changed after it.' }[row.stale] ?? '';
-  return `${label[0].toUpperCase()}${label.slice(1)}${by}, ${ago} ago.${why}`;
 }
 
 /** True if the user override is set and the assessment does not agree with it. */
@@ -157,10 +125,21 @@ export function mergeKey(row) {
   return row.mergeable === 'mergeable' ? 'mergeable' : 'unknown';
 }
 
-/** The impact, with a serious fix shown as `critical`. */
-export function impactKey(row) {
-  return row.assessment?.serious_fix ? 'critical' : row.assessment?.impact ?? '';
+/**
+ * The flags of the assessment: `trivial`, `serious`, `injection`, `superseded` or `duplicate`, and
+ * `findings`, in this order.
+ */
+export function flagKeys(row) {
+  const a = row.assessment;
+  if (!a) return [];
+  return [
+    a.trivial?.verdict && 'trivial', a.serious_fix?.verdict && 'serious', a.injection?.verdict && 'injection',
+    a.close && a.close.kind !== 'none' && a.close.kind, a.findings?.length && 'findings',
+  ].filter(Boolean);
 }
+
+/** True if the PR author is no maintainer and has no triage permission: a verdict of the model is only a claim then. */
+export const outsideAuthor = (row) => !permTier(row.author_permission) && !row.author_is_maintainer;
 
 /** `write` for write, maintain and admin permission, `triage` for triage, else null. */
 export function permTier(level) {
@@ -314,6 +293,26 @@ export function syncButton(meta) {
   return { busy, label: 'Sync', fill: null, line: p ? (fraction(p) ?? 0) : null };
 }
 
+/** True for an open PR that the triage pass assesses: not a draft, not queued, and stale. */
+export const assessCandidate = (row) => row.state === 'open' && !row.is_draft && !row.merge_queue && row.stale !== 'fresh';
+
+/**
+ * The state of the Assess button and of the text after it: `{label, disabled, running, fill,
+ * result, title}`. `count` is the count of candidates.
+ * `result` counts the failures of the last run, and `title` lists them.
+ */
+export function assessButton(meta, count) {
+  const run = meta?.assess;
+  if (run) {
+    return { label: `Assessing ${run.done}/${run.total ?? '?'}`, disabled: true, running: true, fill: fraction(run), result: '', title: '' };
+  }
+  const last = meta?.last_assess;
+  const failed = last?.error ? [last.error] : (last?.failed ?? []).map((f) => `#${f.number}: ${f.reason}`);
+  const result = [failed.length && (last.error ? 'assessment failed' : `${failed.length} failed`), last?.stopped && `stopped: ${last.stopped}`]
+    .filter(Boolean).join(', ');
+  return { label: `Assess ${count}`, disabled: count === 0, running: false, fill: null, result, title: failed.join('\n') };
+}
+
 /** A duration such as `42s`, `23m` or `2h 5m`, in the style of the ages. */
 export function duration(seconds) {
   const s = Math.max(0, Math.round(seconds));
@@ -354,15 +353,11 @@ export const COLUMNS = [
   { id: 'loc', label: 'LOC', help: 'Lines added and deleted in source files.', sort: (r) => locLines(r, 'source'), width: 100 },
   { id: 'tloc', label: 'Test LOC', help: 'Lines added and deleted in test files.', sort: (r) => locLines(r, 'test'), width: 92 },
   { id: 'gloc', label: 'Gen LOC', help: 'Lines added and deleted in generated files, such as snapshots.', sort: (r) => locLines(r, 'generated'), width: 92 },
-  { id: 'waiting', label: 'Waiting on', help: 'Who must act next.', people: true, compactBelow: 90, key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'ci', 'external', 'author', 'nobody', 'none'], llm: true, width: 120 },
+  { id: 'waiting', label: 'Waiting on', help: 'Who must act next, and on what. Hover to see why.', people: true, compactBelow: 90, key: waitingKey, vocab: 'waiting', order: ['me', 'maintainer', 'external', 'author', 'nobody', 'none'], llm: true, width: 150 },
   { id: 'wait', label: 'Wait', help: 'Estimated days the current party has owed an action. Hover to see the event.', key: (r, c) => waitBucket(waitDays(r, c)), vocab: 'wait', order: enumOrder('wait'), sort: waitDays, firstDir: -1, width: 62 },
+  { id: 'flags', label: 'Flags', help: 'Trivial: a reviewer can confirm the change at a glance. Serious: it fixes a problem of a listed kind. Injection?: a PR text holds instructions for an AI. Superseded or Duplicate: the author or a maintainer says so. Findings: problems that block the merge. Dim Trivial and Serious: a claim of the model on a PR by an outside author.', key: flagKeys, vocab: 'flags', order: enumOrder('flags'), sort: (r) => rank(COL.flags, flagKeys(r)[0]), llm: true, width: 150 },
   { id: 'assignees', label: 'Assignees', help: 'The people assigned on GitHub.', people: true, compactBelow: 90, key: (r) => r.assignees ?? [], width: 110 },
   { id: 'assigned', label: 'Assigned', help: 'If an assignee has write access.', key: assignedKey, vocab: 'assigned', order: enumOrder('assigned'), width: 116 },
-  { id: 'class', label: 'Work left', help: 'The work left before the PR can land, by the assessment or your override.', key: (r) => effClass(r) ?? '', vocab: 'classification', order: enumOrder('classification'), compactBelow: 108, llm: true, width: 120 },
-  { id: 'depth', label: 'Assessment depth', head: 'D', help: 'Assessment depth: four bars for a review, three for a deep pass, two for a light pass, one for a status pass. Orange: the code changed after it. Gray: the conversation changed after it.', key: (r) => r.assessment?.depth ?? '', vocab: 'depth', order: enumOrder('depth'), width: 30 },
-  { id: 'impact', label: 'Impact', help: 'How much the change matters. Critical is a serious fix.', compactBelow: 76, key: impactKey, vocab: 'impact', order: enumOrder('impact'), llm: true, width: 96 },
-  { id: 'effort', label: 'Review cost', help: 'How much review the PR needs.', compactBelow: 76, key: (r) => r.assessment?.review_effort ?? '', vocab: 'effort', order: enumOrder('effort'), llm: true, width: 80 },
-  { id: 'next', label: 'Next action', sort: (r) => r.assessment?.next_action?.toLowerCase() ?? null, llm: true, width: 160 },
   { id: 'area', label: 'Areas', key: (r) => r.areas ?? [], sort: (r) => r.areas?.[0]?.toLowerCase() ?? null, width: 110 },
   { id: 'ci', label: 'CI', help: 'The state of the CI checks on the head commit.', compactBelow: 80, key: (r) => r.ci?.state ?? '', vocab: 'ci', order: enumOrder('ci'), width: 44 },
   { id: 'mergeable', label: 'Merge', help: 'If the PR merges into its base with no conflict.', compactBelow: 90, key: mergeKey, vocab: 'merge', order: enumOrder('merge'), width: 58 },
@@ -381,8 +376,7 @@ export const COLUMNS = [
 export const COL = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
 
 export const DEFAULT_COLS = [
-  'pin', 'number', 'title', 'author', 'loc', 'tloc', 'waiting', 'wait', 'assignees', 'class', 'depth', 'impact',
-  'effort', 'next', 'area', 'ci', 'mergeable',
+  'pin', 'number', 'title', 'author', 'loc', 'tloc', 'waiting', 'wait', 'flags', 'assignees', 'area', 'ci', 'mergeable',
 ];
 
 /** The label of a discrete value of a column. */
@@ -470,7 +464,7 @@ export function moveColumn(order, visible, dragged, target, side) {
 }
 
 /** Columns whose content can be long; fitting them to the content stops at `FIT_CAP` pixels. */
-const FIT_CAPPED = new Set(['title', 'next', 'labels']);
+const FIT_CAPPED = new Set(['title', 'labels']);
 const FIT_CAP = 600;
 
 /** The width that shows the widest content (in pixels, padding included) of a column without cutting. */
@@ -526,20 +520,21 @@ export function builtinViews(me) {
     ['Waiting on me', { filters: { waiting: ['me'] } }],
     ['Quick wins', {
       filters: {
-        class: ['ready', 'mechanical'], waiting: ['me', 'maintainer'], effort: ['small', 'medium', ''],
-        stale: ['fresh', 'conversation', 'new'],
+        flags: ['trivial'], waiting: ['me', 'maintainer'], stale: ['fresh', 'conversation'],
+        ci: ['green', 'pending', 'none', ''], mergeable: ['mergeable', 'trivial', 'unknown'],
       },
       toggles: { drafts: false, mine: false },
-      sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }],
+      sort: [{ col: 'wait', dir: -1 }],
     }],
     ['Ready to queue', { filters: { queue: ['ready'] }, cols: [...DEFAULT_COLS, 'approvals'] }],
-    ['Serious fixes', { filters: { impact: ['critical'] }, sort: [{ col: 'impact', dir: 1 }, { col: 'wait', dir: -1 }] }],
+    ['Serious fixes', { filters: { flags: ['serious'] }, sort: [{ col: 'wait', dir: -1 }] }],
+    ['Close candidates', { filters: { flags: ['superseded', 'duplicate'] } }],
     ['Long waits', { filters: { waiting: ['me', 'maintainer'], wait: ['14-29', '30+'] } }],
     ['Waiting on author', { filters: { waiting: ['author'] } }],
     ['Unowned', { filters: { assigned: ['nobody', 'no_write'] }, toggles: { drafts: false, bots: false } }],
     ['Drafts', { filters: { state: ['draft'] }, sort: [{ col: 'updated', dir: -1 }] }],
     ['Mine', { filters: { author: [me] }, sort: [{ col: 'updated', dir: -1 }] }],
-    ['Needs assessment', { filters: { stale: ['new', 'code', 'conversation'] }, group: 'stale' }],
+    ['Needs assessment', { filters: { stale: ['new', 'code', 'conversation'] }, toggles: { drafts: false }, group: 'stale' }],
     ['Recently closed', {
       filters: { state: ['merged', 'closed'] }, toggles: { closed: true, queue: true, snoozed: true },
       sort: [{ col: 'closed', dir: -1 }], cols: [...DEFAULT_COLS, 'closed'],
@@ -556,7 +551,7 @@ function haystack(row) {
   let s = haystacks.get(row);
   if (s === undefined) {
     const a = row.assessment ?? {};
-    s = [`#${row.number}`, row.title, row.author, ...(row.labels ?? []), a.summary, a.next_action, row.user?.note,
+    s = [`#${row.number}`, row.title, row.author, ...(row.labels ?? []), a.summary, row.user?.note,
       ...(a.findings ?? []).flatMap((f) => [f.path, f.text])]
       .filter(Boolean).join('\n').toLowerCase();
     haystacks.set(row, s);

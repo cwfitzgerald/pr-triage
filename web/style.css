@@ -1,6 +1,6 @@
 /*
  * Styles for the PR table. One meaning for each color:
- * - Red: broken, or act now (failed CI, critical impact, a long wait on a maintainer, close).
+ * - Red: broken, or act now (failed CI, a serious fix, a long wait on a maintainer, close).
  * - Orange: a high level, or a warning (a conflict, no owner, changed code).
  * - Green: good to go. Purple: a decision, and write access. Teal: mechanical, and triage access.
  * - Blue: links, the user and the notes of the user.
@@ -103,12 +103,14 @@ div.bar + div.bar { margin-top: 4px; }
 /* The sync button is its own progress bar. Its width is fixed, so the toolbar does not move. */
 #sync { position: relative; overflow: hidden; width: 7.5em; white-space: nowrap; text-overflow: ellipsis; vertical-align: middle; }
 #sync.busy { cursor: progress; }
+#assess { position: relative; overflow: hidden; white-space: nowrap; vertical-align: middle; }
+#assess:not(.busy) .sync-fill { display: none; }
 /* Sync and Full are one split button. */
 #sync { border-radius: var(--r-ctl) 0 0 var(--r-ctl); }
 #sync-full { margin-left: -1px; border-radius: 0 var(--r-ctl) var(--r-ctl) 0; color: var(--muted); vertical-align: middle; }
 #sync-full:hover, #sync-full:focus-visible { position: relative; }
 #sync-full[aria-disabled="true"] { cursor: progress; opacity: 0.6; }
-.sync-label { position: relative; }
+.sync-label, .assess-label { position: relative; }
 .sync-fill { position: absolute; inset: 0 auto 0 0; width: calc(var(--fill, 0) * 100%); background: color-mix(in srgb, var(--accent) 25%, transparent); transition: width 0.3s; }
 #sync:not(.busy, .warming) .sync-fill { display: none; }
 /* The git steps and the panel fill are a thin line: the user can work during them. */
@@ -262,14 +264,6 @@ tr.row > td:hover { overflow: visible; }
 td.col-title:hover:not(:has(.title-btns:hover)) .title-cell { max-width: none; padding-right: 9px; }
 /* A cut cell shows in full on hover, over the cells to its right. The margin cancels the padding, so the content does not move. */
 tr.row > td:hover > .cell:not(:empty) { display: inline-block; position: relative; z-index: 1; height: 24px; background: inherit; padding-right: 9px; margin-right: -9px; vertical-align: top; }
-/* The next action shows as a wrapped card. */
-td.col-next { position: relative; }
-tr.row > td.col-next:hover > .cell:not(:empty) {
-  position: absolute; left: -1px; top: -1px; z-index: 3; width: 380px; height: auto; margin: 0; padding: 6px 9px;
-  white-space: normal; line-height: 1.45; font-size: 13px; font-style: normal; color: var(--fg);
-  background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-ctl); box-shadow: var(--shadow);
-}
-tr.row > td.col-next.flip:hover > .cell { left: auto; right: -1px; }
 .col-number, .col-loc, .col-tloc, .col-gloc, .col-wait, .col-opened, .col-updated, .col-closed { font-variant-numeric: tabular-nums; }
 td.col-number, td.col-loc, td.col-tloc, td.col-gloc, td.col-wait, td.col-opened, td.col-updated, td.col-closed { text-align: right; }
 .col-number a { color: var(--muted); }
@@ -325,7 +319,6 @@ input.sel { margin: 0; vertical-align: middle; cursor: pointer; }
 .pin { border: none; background: none; padding: 0; color: var(--muted); font-size: 14px; line-height: 1; }
 .pin.on { color: var(--orange); }
 
-.clip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .add { color: color-mix(in srgb, var(--green) 85%, var(--fg2)); }
 .del { color: color-mix(in srgb, var(--red) 80%, var(--fg2)); }
 :is(.add, .del).zero { color: color-mix(in srgb, var(--muted) 60%, transparent); }
@@ -356,8 +349,9 @@ td.compact .short { display: inline; }
 td.compact .chip { padding: 0 4px; }
 td.compact .chip:is(.letter1, .letter2) { width: 18px; padding: 0; text-align: center; }
 td.compact .chip.letter2 { width: 26px; }
-/* The waiting state from GitHub events, with no assessment, is weaker. */
-.wk.mech .chip { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent); }
+/* The waiting state from GitHub events, with no assessment, and a claim of the model on a PR by an
+   outside author are weaker. */
+.wk.mech .chip, .chip.mech { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent); }
 .wk.mech .person { opacity: 0.75; font-style: italic; }
 
 /* Chips: a tint of the value color under text of that color. */
@@ -378,17 +372,11 @@ td.compact .chip.letter2 { width: 26px; }
 }
 td .chip + .chip { margin-left: 5px; }
 :is(.title-cell, .person) .chip { margin: 0; }
-.cls-ready { --c: var(--green); }
-.cls-mechanical { --c: var(--teal); }
-.cls-major_work { --c: var(--orange); }
-.cls-needs_decision { --c: var(--purple); }
-.cls-close { --c: var(--red); }
-.cls-status_only { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent); }
-.imp-critical { --c: var(--red); }
-.imp-high { --c: var(--orange); }
-/* Light, Low and Small are plain text; Heavy, High and Large share a color. */
-.cls-minor_work, .imp-low, .eff-small, .sev-low { background: none; }
-.eff-large { --c: var(--orange); }
+.flag-trivial { --c: var(--green); }
+.flag-serious, .flag-injection { --c: var(--red); }
+.flag-close { --c: var(--purple); }
+.flag-close a { color: inherit; }
+.wk .need { color: var(--muted); }
 /* Areas and labels stay on one line and are cut at the cell edge. */
 tr.row .chips { display: block; overflow: hidden; text-overflow: ellipsis; }
 .facts .chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -415,21 +403,10 @@ tr.row .gh-label + .gh-label { margin-left: 4px; }
 .state-closed { --c: var(--red); }
 .state-queued { --c: var(--teal); }
 .chip.note { --c: var(--accent); }
-/* The assessment depth meter: filled bars count the depth, and the color is the staleness. */
-.meter { --c: var(--gray); display: inline-flex; align-items: flex-end; gap: 1px; height: 12px; margin-top: 6px; vertical-align: top; }
-.meter > i { width: 3px; border-radius: 1px; background: color-mix(in srgb, var(--c) 22%, transparent); }
-.meter > i:nth-child(1) { height: 3px; }
-.meter > i:nth-child(2) { height: 6px; }
-.meter > i:nth-child(3) { height: 9px; }
-.meter > i:nth-child(4) { height: 12px; }
-.meter > i.on { background: var(--c); }
-.meter.st-fresh { --c: var(--fg); }
 .st-code { --c: var(--stale-code); }
 .at-triage { --c: var(--teal); }
 .at-write { --c: var(--purple); }
 .asg-nobody, .asg-no_write { --c: var(--orange); }
-/* Finding severity uses the impact colors. */
-.sev-high { --c: var(--orange); }
 .mrg-code, .mrg-conflict { --c: var(--orange); }
 
 .wait-14 { color: var(--orange); font-weight: 600; }
@@ -478,14 +455,7 @@ tr.detail > td {
 .detail-body p:last-child { margin-bottom: 0; }
 .detail a { color: var(--accent); }
 
-/* Reading order: next action, findings, summary, discussion. */
-.next-action { font-size: 16px; font-weight: 600; line-height: 1.45; color: var(--fg); }
-.next p:not(.next-action) { color: var(--fg2); }
-.detail-main .discussion { color: var(--fg2); }
-
 .md { overflow-wrap: anywhere; }
-/* Plain text that keeps its line breaks, such as assessment text. */
-.text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 8px; }
 .md > :last-child { margin-bottom: 0; }
@@ -495,22 +465,10 @@ tr.detail > td {
 code { background: var(--bar); padding: 0 4px; border-radius: var(--r-ctl); }
 pre code, .facts code { padding: 0; background: none; }
 .md blockquote { padding-left: 12px; border-left: 2px solid var(--border); color: var(--muted); }
-.md.clamped {
-  max-height: 18.6em; /* 12 lines */
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 75%, transparent);
-  mask-image: linear-gradient(to bottom, #000 75%, transparent);
-}
 
-.findings, .related, .history { list-style: none; padding: 0; margin: 0; }
-.findings li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; align-items: baseline; }
+.findings, .history { list-style: none; padding: 0; margin: 0; }
+.findings li { overflow-wrap: anywhere; }
 .findings li + li { margin-top: 8px; }
-.findings .chip { text-transform: uppercase; font-size: 10.5px; text-align: center; }
-@media (max-width: 600px) {
-  .findings li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .findings .chip { justify-self: start; }
-}
-.related li + li { margin-top: 4px; }
 
 /* The message for an empty list stays in view when the table scrolls sideways. */
 #empty { position: sticky; left: 0; width: var(--view-width, 100%); padding: 24px 16px; text-align: center; color: var(--muted); }

@@ -1,9 +1,9 @@
-// The expanded area of a row: next action, findings, assessment text, related PRs, facts, history and user controls.
+// The expanded area of a row: findings, flags, summary, facts, history and user controls.
 // Assessment text is untrusted model output, so it renders as text, never as markdown.
 
-import { h, extLink, shortDate } from './dom.js';
-import { LABELS, rowKey, valueLabel, COL, waitStart, mergeKey, snoozeThrough } from './model.js';
-import { people, labelPills, plusMinus } from './cells.js';
+import { h, shortDate } from './dom.js';
+import { LABELS, rowKey, valueLabel, COL, waitStart, mergeKey, snoozeThrough, outsideAuthor, flagKeys } from './model.js';
+import { people, labelPills, plusMinus, closeLink, CLAIM } from './cells.js';
 
 /** A titled section, or null if it has no content. */
 function section(title, ...body) {
@@ -13,58 +13,30 @@ function section(title, ...body) {
 
 const lead = (label, ...text) => h('p', null, h('b', null, `${label} `), ...text);
 
-function nextAction(row) {
-  const a = row.assessment;
-  if (!a) return h('section', { class: 'next' }, h('p', { class: 'muted' }, 'No assessment.'));
-  return h('section', { class: 'next' },
-    a.next_action && h('p', { class: 'next-action' }, a.next_action),
-    a.waiting_on?.why && lead('Waiting:', a.waiting_on.why));
-}
-
 function findings(row) {
   const list = row.assessment?.findings ?? [];
   if (!list.length) return null;
   return section('Findings', h('ul', { class: 'findings' }, list.map((f) => h('li', null,
-    h('span', { class: `chip sev-${f.severity}` }, f.severity ?? ''),
-    h('div', null,
-      f.path && h('code', null, f.line != null ? `${f.path}:${f.line}` : f.path), f.path && ' ',
-      f.text,
-      f.basis && f.basis !== 'code' && h('span', { class: 'muted' }, ` (${f.basis})`))))));
+    f.path && h('code', null, f.line != null ? `${f.path}:${f.line}` : f.path), f.path && ' ', f.text))));
+}
+
+/** The verdicts with their reasons, the injection quote and the close link. */
+function flags(row, ctx) {
+  const a = row.assessment;
+  if (!a) return h('section', null, h('p', { class: 'muted' }, 'No assessment.'));
+  const claim = outsideAuthor(row) && h('span', { class: 'muted' }, ` ${CLAIM}`);
+  const verdict = (v, label) => v && lead(`${label}: ${v.verdict ? 'yes' : 'no'}.`, v.reason, v.verdict && claim);
+  return section('Flags',
+    verdict(a.trivial, 'Trivial'),
+    verdict(a.serious_fix, 'Serious fix'),
+    a.injection?.verdict && lead('Injection?', h('q', null, a.injection.quote)),
+    a.close && a.close.kind !== 'none' && a.close.by && lead(a.close.kind === 'duplicate' ? 'Duplicate of' : 'Superseded by',
+      closeLink(row, ctx, `#${Number(a.close.by)}`), a.close.reason && ` ${a.close.reason}`));
 }
 
 function summary(row) {
   const s = row.assessment?.summary;
   return s ? section('Summary', h('p', null, s)) : null;
-}
-
-function discussion(row) {
-  const d = row.assessment?.discussion;
-  if (!d) return null;
-  // The app removes the clamp and the button when the text fits.
-  const body = h('div', { class: 'md text discussion clamped' }, d);
-  const more = h('button', { class: 'link more' }, 'Show more');
-  more.addEventListener('click', () => {
-    more.textContent = body.classList.toggle('clamped') ? 'Show more' : 'Show less';
-  });
-  return section('Discussion', body, more);
-}
-
-function related(row, ctx) {
-  const list = row.assessment?.related ?? [];
-  if (!list.length) return null;
-  return section('Related', h('ul', { class: 'related' }, list.map((rel) => {
-    const key = `${row.repo}#${rel.number}`;
-    const other = ctx.rowsByKey.get(key);
-    // Goes to the row if the tool has it, else to GitHub. A modified click opens GitHub.
-    const link = extLink(other?.url ?? `https://github.com/${row.repo}/pull/${rel.number}`, `#${rel.number}`);
-    link.addEventListener('click', (e) => {
-      if (!other || e.metaKey || e.ctrlKey || e.shiftKey) return;
-      e.preventDefault();
-      ctx.reveal(key);
-    });
-    return h('li', null, h('span', { class: 'muted' }, `${rel.relation} `), link,
-      other && ` ${other.title}`, rel.note && h('span', { class: 'muted' }, ` — ${rel.note}`));
-  })));
 }
 
 function history(row, ctx) {
@@ -75,18 +47,16 @@ function history(row, ctx) {
   return section('History', h('ol', { class: 'history' }, loaded.assessments.map((a) => h('li', null,
     h('details', null,
       h('summary', null, [
-        shortDate(a.assessed_at), depth(a), LABELS.classification[a.classification] ?? a.classification,
-        a.waiting_on && `waiting on ${a.waiting_on.kind}${a.waiting_on.who?.length ? ` (${a.waiting_on.who.join(', ')})` : ''}`,
-        a.model, a.imported && 'imported',
+        shortDate(a.assessed_at), a.model, a.waiting_on && `${a.waiting_on.kind} \u00b7 ${a.waiting_on.need}`,
+        ...flagNames(a),
       ].filter(Boolean).join(' · ')),
-      a.next_action && lead('Next action:', a.next_action),
-      findings({ assessment: a }),
       a.summary && h('p', null, a.summary),
-      a.discussion && h('p', { class: 'text' }, a.discussion))))));
+      findings({ assessment: a }))))));
 }
 
-/** The depth of an assessment, as `review`, `deep pass`, `light pass` or `status pass`. */
-const depth = (a) => a.depth && (LABELS.depth[a.depth] ?? a.depth);
+/** The names of the flags of an assessment, for the history. */
+const flagNames = (a) => flagKeys({ assessment: a }).map((k) => (k === 'findings' ? `${a.findings.length} findings`
+  : k === a.close?.kind ? `${LABELS.flags[k]} #${Number(a.close.by)}` : LABELS.flags[k]));
 
 /** The prompt that starts an adversarial review of a PR in a Claude Code session. */
 const reviewPrompt = (row, root) =>
@@ -122,13 +92,15 @@ function facts(row, ctx) {
     ['Closed', shortDate(row.closed_at), 'closed'],
     ['Head', row.head_sha && h('code', { title: row.head_sha }, row.head_sha.slice(0, 10))],
     ['Stale', row.stale && row.stale !== 'fresh' && valueLabel(COL.stale, row.stale), 'stale'],
-    ['Assessed', a && [shortDate(a.assessed_at), depth(a), a.model, a.imported && 'imported'].filter(Boolean).join(' · ')],
+    ['Diff read', a?.meta && (a.meta.diff_complete ? 'complete' : a.meta.diff_error ? `not read: ${a.meta.diff_error}`
+      : h('span', null, `${a.meta.omitted.length} files left out`, a.meta.omitted.map((o) => h('code', { class: 'block', title: `${o.class}, +${o.add} \u2212${o.del}, ${o.why}` }, o.path))))],
+    ['Assessed', a && [shortDate(a.assessed_at), a.model].filter(Boolean).join(' · ')],
     ['Assessed head', a?.head_sha && a.head_sha !== row.head_sha && h('code', { title: a.head_sha }, a.head_sha.slice(0, 10))],
   ].filter(([, v, col]) => v != null && v !== '' && v !== false && !(col && shown.has(col)));
   return section('Facts', h('dl', { class: 'facts' }, pairs.map(([k, v]) => [h('dt', null, k), h('dd', null, v)])));
 }
 
-const WAITING_KINDS = ['maintainer', 'author', 'ci', 'external', 'nobody'];
+const WAITING_KINDS = ['maintainer', 'author', 'external', 'nobody'];
 
 /**
  * Controls for the user state. Each control sends a `PATCH` of its own fields. Text fields have a
@@ -144,11 +116,6 @@ function controls(row, ctx) {
   note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) saveNote(); });
   note.addEventListener('change', saveNote);
 
-  const aClass = a ? LABELS.classification[a.classification] ?? a.classification : 'none';
-  const cls = h('select', { 'aria-label': 'Work left override', onchange: () => patch({ override_classification: cls.value || null }) },
-    h('option', { value: '', selected: u.override_classification == null }, `LLM: ${aClass}`),
-    Object.entries(LABELS.classification).map(([v, label]) => h('option', { value: v, selected: v === u.override_classification }, label)));
-
   const ow = u.override_waiting_on;
   const wKind = h('select', { name: 'kind', 'aria-label': 'Waiting on override' }, h('option', { value: '', selected: !ow }, `LLM: ${a?.waiting_on?.kind ?? 'none'}`),
     WAITING_KINDS.map((k) => h('option', { value: k, selected: ow?.kind === k }, k)));
@@ -162,7 +129,7 @@ function controls(row, ctx) {
 
   const snoozeDate = h('input', { type: 'date', name: 'snooze', 'aria-label': 'Snooze through this date', title: 'Hidden through this date', value: u.snoozed_until?.slice(0, 10) ?? '' });
   const copy = h('button', {
-    title: 'Copies a prompt for a Claude Code session. The review replaces the assessment of this PR.',
+    title: 'Copies a prompt for a Claude Code session.',
     onclick: async () => {
       copy.textContent = await navigator.clipboard.writeText(reviewPrompt(row, ctx.root)).then(() => 'Copied', () => 'Copy failed');
     },
@@ -174,7 +141,6 @@ function controls(row, ctx) {
     h('h3', null, 'Your state ', h('span', { class: 'saved', hidden: true }, 'saved')),
     h('div', { class: 'ctl-note' }, note, h('button', { onclick: saveNote }, 'Save')),
     h('div', { class: 'ctl-grid' },
-      h('span', null, 'Work left'), h('div', null, cls),
       h('span', null, 'Waiting'), h('div', null, wKind, wWho, wWhy, h('button', { onclick: saveWaiting }, 'Set')),
       h('span', null, 'Snooze'), h('div', null, snoozeDate,
         h('button', { onclick: () => snoozeDate.value && patch({ snoozed_until: snoozeDate.value }) }, 'Snooze'),
@@ -182,11 +148,12 @@ function controls(row, ctx) {
           h('button', { onclick: () => patch({ snoozed_until: snoozeThrough(Date.now(), days) }) }, label)),
         check('snooze_until_change', 'until change'),
         (u.snoozed_until || u.snooze_until_change) && h('button', { onclick: () => patch({ snoozed_until: null, snooze_until_change: false }) }, 'Clear')),
-      h('span', null, ''), h('div', null, check('pinned', 'Pinned'), check('deep_requested', 'Request deep pass'), copy)));
+      h('span', null, ''), h('div', null, check('pinned', 'Pinned'), copy,
+        row.state === 'open' && h('button', { title: 'Run the triage pass on this PR now', onclick: () => ctx.assess(row) }, 'Assess again'))));
 }
 
 /** The sections of the expanded area, in order, for the main and the side column. */
-const MAIN = [nextAction, findings, summary, discussion, related];
+const MAIN = [findings, flags, summary];
 const SIDE = [facts, controls, history];
 
 /** Builds the expanded area of a row. */

@@ -3,6 +3,7 @@
 import {
   COLUMNS, COL, LABELS, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
   filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed, clickSelect, selectAll,
+  assessButton, assessCandidate,
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
@@ -87,6 +88,7 @@ const ctx = () => ({
   assign: (anchor, row) => openAssign(anchor, row, ctx()), setAssignees, replaceRow, flash,
   refresh: refreshRow, refreshing: (row) => app.refreshing.has(rowKey(row)),
   queueCommand: (slug) => app.meta?.repos.find((r) => r.slug === slug)?.queue_command,
+  rowsByKey: app.byKey, reveal,
 });
 
 // API.
@@ -124,6 +126,7 @@ async function loadRows(onlyNew = false) {
   app.assessmentId = data.assessment_id;
   setRows(data.rows);
   render();
+  renderAssess();
   const open = app.byKey.get(panelKey());
   if (open) updatePanel(open, ctx());
 }
@@ -423,15 +426,6 @@ function renderBody(rows, c) {
   const focusKey = focused?.name && focused.closest('tr.detail')?.previousElementSibling?.dataset.key;
   tbody.replaceChildren(...out);
   if (focusKey && document.activeElement !== focused) app.details.get(focusKey)?.node.querySelector(`[name="${focused.name}"]`)?.focus();
-  // A clamped discussion that fits needs no clamp. This needs layout, so it runs after insertion.
-  for (const more of tbody.querySelectorAll('button.more:not([data-checked])')) {
-    const md = more.previousElementSibling;
-    more.dataset.checked = '';
-    if (md.scrollHeight <= md.clientHeight + 4) {
-      md.classList.remove('clamped');
-      more.hidden = true;
-    }
-  }
 }
 
 const detailCtx = {
@@ -444,6 +438,7 @@ const detailCtx = {
   cols: () => app.state.cols,
   get permissions() { return permissions(); },
   reveal,
+  assess: (row) => startAssess({ slug: row.repo, numbers: [row.number] }),
 };
 
 function detailFor(row) {
@@ -601,8 +596,12 @@ async function pollTick() {
     const meta = await api('GET', 'api/meta');
     if (seq > pollShown) {
       pollShown = seq;
+      const assessing = app.meta?.assess;
       app.meta = meta;
       renderSync(app.meta);
+      renderAssess();
+      // A run stores each assessment when it is ready, so the rows load during the run and after it.
+      if (assessing || meta.assess) loadRows(true).catch((e) => flash(e.message));
       if (meta.rows_version !== app.rowsVersion) {
         // After a failed read, the next tick reads the rows again.
         await loadRows().then(() => { app.rowsVersion = meta.rows_version; }, (e) => flash(e.message));
@@ -613,13 +612,13 @@ async function pollTick() {
   } finally {
     polling = false;
   }
-  if (!syncing() && !app.meta.warm && !syncCardOpen()) {
+  if (!syncing() && !app.meta.warm && !app.meta.assess && !syncCardOpen()) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
 }
 
-/** Polls `/api/meta` while a sync or a panel fill runs, or while the sync card is open. */
+/** Polls `/api/meta` while a sync, a panel fill or a triage pass runs, or while the sync card is open. */
 function pollMeta() {
   pollTimer ??= setInterval(pollTick, 1500);
 }
@@ -636,6 +635,36 @@ async function startSync(full) {
   pollShown = ++pollSeq;
   for (const r of app.meta.repos) r.syncing = true;
   renderSync(app.meta);
+  renderAssess();
+  pollMeta();
+}
+
+// Triage pass.
+
+/** Shows the Assess button: the candidate count, the progress of a run, or the failures of the last run. */
+function renderAssess() {
+  const b = assessButton(app.meta, app.rows.filter(assessCandidate).length);
+  const btn = $('assess');
+  btn.disabled = b.disabled;
+  btn.classList.toggle('busy', b.running);
+  btn.style.setProperty('--fill', b.fill ?? 0);
+  btn.querySelector('.assess-label').textContent = b.label;
+  $('assess-stop').hidden = !b.running;
+  $('assess-result').textContent = b.result;
+  $('assess-result').title = b.title;
+}
+
+/** Starts a triage pass: of the candidates, or of the PRs that `body` names. */
+async function startAssess(body = {}) {
+  try {
+    await api('POST', 'api/assess', body);
+  } catch (e) {
+    flash(e.message);
+    return;
+  }
+  pollShown = ++pollSeq;
+  app.meta.assess = { done: 0, total: null, failed: 0 };
+  renderAssess();
   pollMeta();
 }
 
@@ -845,6 +874,8 @@ function wireToolbar() {
   $('columns').addEventListener('toggle', (e) => { if (e.target.open) renderColumnPanel(); });
   $('sync').addEventListener('click', () => startSync(false));
   $('sync-full').addEventListener('click', () => startSync(true));
+  $('assess').addEventListener('click', () => startAssess());
+  $('assess-stop').addEventListener('click', () => api('DELETE', 'api/assess').catch((e) => flash(e.message)));
   $('reload').addEventListener('click', () => loadRows().catch((e) => flash(e.message)));
   wireSync(() => { pollTick(); pollMeta(); });
   thead.addEventListener('click', onHeaderClick);
@@ -867,11 +898,6 @@ function wireToolbar() {
   tbody.addEventListener('click', onBodyClick);
   // A shift-click on a checkbox selects rows, not text.
   tbody.addEventListener('mousedown', (e) => e.shiftKey && e.target.closest('td.col-select') && e.preventDefault());
-  // The next-action card opens to the left when it does not fit to the right.
-  tbody.addEventListener('mouseover', (e) => {
-    const td = e.target.closest?.('td.col-next');
-    if (td) td.classList.toggle('flip', td.getBoundingClientRect().left + 380 > document.documentElement.clientWidth);
-  });
   // Enter on a focused row toggles its expanded area, and focus stays on the rebuilt row.
   tbody.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !e.target.matches('tr.row')) return;
@@ -941,13 +967,14 @@ async function init() {
   app.state = decodeState(location.search);
   render();
   renderSync(app.meta);
+  renderAssess();
   // The sync age stays current.
   setInterval(() => renderSync(app.meta), 30000);
   // A command-line assessment can finish while this tab is open.
   setInterval(() => {
     if (!document.hidden && !syncing() && !bulkBusy()) loadRows(true).catch((e) => flash(e.message));
   }, 15000);
-  if (syncing() || app.meta.warm) pollMeta();
+  if (syncing() || app.meta.warm || app.meta.assess) pollMeta();
 }
 
 init();
