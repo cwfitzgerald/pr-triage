@@ -38,7 +38,7 @@ Space, so that each of your machines shows them. The machines can run at the sam
 example a server that runs all the time and a work machine. GitHub facts stay on each machine:
 each one runs its own sync.
 
-1. Make the Space `cwfitzgerald-pr-triage-database` in `nyc1`, as `triage.local.toml.tpl` names
+1. Make the Space `cwfitzgerald-pr-triage-database` in `nyc3`, as `triage.local.toml.tpl` names
    it. Turn on its versioning with a full-access key, then delete that key.
 2. Make a key with read, write and delete access to this bucket only. Put its two parts in
    1Password, as `triage.local.toml.tpl` names them.
