@@ -3,9 +3,10 @@
 import json
 import subprocess
 
+import pytest
 from conftest import node
 
-from pr_triage import checkout, sync
+from pr_triage import checkout, diff, sync
 from pr_triage.config import Repo
 
 
@@ -216,3 +217,29 @@ def test_diff_id_todo(conn, monkeypatch, tmp_path):
     assert todo == [("trunk", "b1", "h2"), ("trunk", "b1", "old2"), ("trunk", "b1", "h3")]
     assert fetch == {3: "trunk"}
     assert sync.diff_id_todo(conn, Repo(slug="o/r"), nodes) == ([], {})
+
+
+def test_partial_clone_fetches_blobs_and_not_commits(tmp_path):
+    server, clone = tmp_path / "server", tmp_path / "clone"
+    server.mkdir()
+    git(server, "init", "-q", "-b", "trunk")
+    git(server, "config", "uploadpack.allowFilter", "true")
+    git(server, "config", "user.email", "t@example.com")
+    git(server, "config", "user.name", "t")
+    for text in ("base\n", "head\n"):
+        (server / "a.rs").write_text(text)
+        git(server, "add", ".")
+        git(server, "commit", "-qm", text)
+    base, head = rev(server, "trunk~1"), rev(server, "trunk")
+    cmd = ["git", "clone", "-q", "--no-checkout", "--filter=blob:none", f"file://{server}"]
+    subprocess.run([*cmd, str(clone)], check=True, capture_output=True)
+    (server / "a.rs").write_text("later\n")
+    git(server, "commit", "-qam", "later")
+    later = rev(server, "trunk")
+    # A missing commit is an error, and git does not fetch it.
+    with pytest.raises(subprocess.CalledProcessError):
+        diff.merge_base(clone, head, later)
+    assert checkout.resolve(clone, [later]) == {later: None}
+    # The diff of two commits that the clone has fetches their blobs.
+    (f,) = diff.build(clone, base, head)
+    assert [line[0] for line in f["hunks"][0]["lines"]] == ["-", "+"]

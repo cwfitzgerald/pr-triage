@@ -34,7 +34,8 @@ def stamp(kind: str, repo: Repo, row: dict) -> str:
             try:
                 base = diff.merge_base(repo.checkout, row["base_sha"], row["head_sha"])
             except subprocess.CalledProcessError:
-                # A cache miss lets pr_range fetch missing commits.
+                # The checkout lacks a commit. git does not fetch it, and the cache miss lets
+                # pr_range fetch it.
                 base = row["base_sha"]
         return f"{VERSION} {row['head_sha']} {base} {paths}"
     return f"{VERSION} {row['updated_at']}"

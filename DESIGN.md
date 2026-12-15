@@ -390,7 +390,12 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   `{layout}` → `{layout}`. `layout` is an object that is opaque to the server.
 - `GET /api/diff/{slug}/{number}` → `{head, merge_base, commits, files: [File]}`: the diff from the
   merge base of the base branch and the PR head to the PR head, read from the checkout. The server
-  fetches into `refs/triage/*` first if the checkout does not have the head. `commits` are the
+  fetches into `refs/triage/*` first if the checkout does not have the head. Only the fetches
+  into `refs/triage/*` get commits: the other git calls set `GIT_NO_LAZY_FETCH` (git 2.44 or
+  later), so a commit that a partial clone lacks is an error. In a partial clone, the diff, the
+  conflict check, the diff ids and the review workspace can fetch the blobs of commits that the
+  checkout has. In one process, at most four git processes run at the same
+  time, and none starts automatic gc or maintenance. `commits` are the
   commits from the merge base to the head, oldest first (`git log --topo-order --reverse`), each
   `{sha, author, at, message}` with the author name and date. A `File` is
   `{path, old_path, status, class, binary, hunks, new_lines}`; `status` is `added`, `deleted`,

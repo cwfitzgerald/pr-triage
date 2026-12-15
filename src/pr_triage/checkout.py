@@ -4,6 +4,7 @@ Nothing here writes a ref outside `refs/triage/*`, the index or the working tree
 `git merge-tree --write-tree` adds loose objects to the object store and nothing else.
 """
 
+import os
 import re
 import subprocess
 import threading
@@ -14,6 +15,22 @@ from .facts import matches
 
 # Two fetches at the same time fail on the lock of a ref.
 FETCH_LOCK = threading.Lock()
+
+# Each git process can hold one file descriptor for each pack, so few run at the same time.
+GIT_SLOTS = threading.BoundedSemaphore(4)
+
+
+def run_git(checkout: Path, *args: str, lazy_fetch: bool = False, **kwargs):
+    """Run `subprocess.run` for git in `checkout`, with no automatic gc or maintenance.
+
+    Without `lazy_fetch`, a missing object in a partial clone is an error and not a fetch. Use
+    `lazy_fetch` only for `fetch` and to read blobs of commits that the checkout has: a lazy fetch
+    of a commit gets all of its history.
+    """
+    env = os.environ | ({} if lazy_fetch else {"GIT_NO_LAZY_FETCH": "1"})
+    cmd = ["git", "-C", str(checkout), "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args]
+    with GIT_SLOTS:
+        return subprocess.run(cmd, env=env, **kwargs)
 
 
 def base_ref(name: str) -> str:
@@ -31,9 +48,9 @@ def fetch(repo: Repo, bases: dict[int, str]) -> None:
     # No tags, no FETCH_HEAD, and an empty refmap so that git does not also update the
     # remote-tracking branches.
     flags = ["--no-tags", "--no-write-fetch-head", "--refmap=", "--quiet"]
-    cmd = ["git", "-C", str(repo.checkout), "fetch", *flags, "--", repo.remote, *specs]
+    args = ["fetch", *flags, "--", repo.remote, *specs]
     with FETCH_LOCK:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        run_git(repo.checkout, *args, lazy_fetch=True, check=True, capture_output=True, text=True)
 
 
 def parse_merge_tree(returncode: int, stdout: str) -> list[str] | None:
@@ -51,9 +68,12 @@ def parse_merge_tree(returncode: int, stdout: str) -> list[str] | None:
 
 def conflicted_files(checkout: Path, base_sha: str, head_sha: str) -> list[str] | None:
     """Return the files that conflict when `head_sha` merges into `base_sha`, or None on error."""
-    out = subprocess.run(
-        ["git", "-C", str(checkout), "merge-tree", "--write-tree", "--name-only", "--no-messages"]
-        + ["-z", base_sha, head_sha],
+    if None in resolve(checkout, [base_sha, head_sha]).values():
+        return None
+    out = run_git(
+        checkout,
+        *["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base_sha, head_sha],
+        lazy_fetch=True,
         capture_output=True,
         text=True,
     )
@@ -62,8 +82,10 @@ def conflicted_files(checkout: Path, base_sha: str, head_sha: str) -> list[str] 
 
 def resolve(checkout: Path, revs: list[str]) -> dict[str, str | None]:
     """Return the commit id of each rev in `revs`, or None if the checkout does not have it."""
-    out = subprocess.run(
-        ["git", "-C", str(checkout), "cat-file", "--batch-check=%(objectname)"],
+    out = run_git(
+        checkout,
+        "cat-file",
+        "--batch-check=%(objectname)",
         input="".join(f"{r}^{{commit}}\n" for r in revs),
         check=True,
         capture_output=True,
@@ -87,17 +109,17 @@ def diff_id(checkout: Path, base: str, head: str) -> str | None:
     An empty diff, or a failure of git with both commits in the checkout, gives the empty id.
     None if the checkout lacks a commit.
     """
-    cmd = ["git", "-C", str(checkout)]
+    if None in resolve(checkout, [base, head]).values():
+        return None
     try:
-        patch = subprocess.run(
-            [*cmd, "diff", *DIFF_ID_ARGS, f"{base}...{head}"], check=True, capture_output=True
-        ).stdout
-        out = subprocess.run(
-            [*cmd, "patch-id", "--verbatim"], input=patch, check=True, capture_output=True
+        args = ["diff", *DIFF_ID_ARGS, f"{base}...{head}"]
+        patch = run_git(checkout, *args, lazy_fetch=True, check=True, capture_output=True).stdout
+        out = run_git(
+            checkout, "patch-id", "--verbatim", input=patch, check=True, capture_output=True
         ).stdout.split()
     except subprocess.CalledProcessError:
         # Two commits with no merge base give a failure that does not change.
-        return "" if None not in resolve(checkout, [base, head]).values() else None
+        return ""
     return out[0].decode() if out else ""
 
 

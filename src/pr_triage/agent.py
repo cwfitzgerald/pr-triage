@@ -164,6 +164,10 @@ def workspace(source: Path, number: int, head: str) -> Path:
     def jj(cwd: Path, *args: str) -> None:
         subprocess.run(["jj", "--no-pager", *args], cwd=cwd, capture_output=True, check=True)
 
+    def update(cwd: Path, *args: str) -> None:
+        # A partial clone fetches the blobs of the head.
+        diff.git(cwd, *flags, *args, lazy_fetch=True)
+
     create = not path.exists()
     if create:
         path.parent.mkdir(exist_ok=True)
@@ -181,7 +185,7 @@ def workspace(source: Path, number: int, head: str) -> Path:
                 str(path),
             )
         else:
-            diff.git(source, *flags, "worktree", "add", "--detach", str(path), head)
+            update(source, "worktree", "add", "--detach", str(path), head)
     if not (path / ".git").is_file():
         raise Conflict(f"Another directory occupies the review workspace: {path}")
     git_dir = Path(diff.git(path, "rev-parse", "--absolute-git-dir").strip())
@@ -199,9 +203,9 @@ def workspace(source: Path, number: int, head: str) -> Path:
     elif diff.git(path, *flags, "status", "--porcelain", "--untracked-files=normal"):
         raise Conflict(f"Review workspace has local edits. Save or move them first: {path}")
     if (git_dir / "info/sparse-checkout").exists():
-        diff.git(path, *flags, "sparse-checkout", "disable")
+        update(path, "sparse-checkout", "disable")
     if current != head:
-        diff.git(path, *flags, "switch", "--detach", "--no-overwrite-ignore", head)
+        update(path, "switch", "--detach", "--no-overwrite-ignore", head)
         marker.write_text(head)
         if colocated:
             jj(path, "status")

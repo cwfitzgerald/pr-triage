@@ -7,7 +7,6 @@ in a block comment or a string has the correct classes.
 
 import functools
 import re
-import subprocess
 from pathlib import Path
 
 from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
@@ -142,18 +141,25 @@ def parse_patch(patch: str) -> list[dict]:
     return files
 
 
-def git(checkout_dir: Path, *args: str) -> str:
-    """Run git in the checkout and return its output. Bytes that are not UTF-8 are replaced."""
-    cmd = ["git", "-C", str(checkout_dir), *args]
+def git(checkout_dir: Path, *args: str, lazy_fetch: bool = False) -> str:
+    """Run git in the checkout and return its output. Bytes that are not UTF-8 are replaced.
+
+    `lazy_fetch` is as in `checkout.run_git`.
+    """
     # Text mode would turn a lone carriage return in a line into a line end.
-    out = subprocess.run(cmd, check=True, capture_output=True)
+    out = checkout.run_git(
+        checkout_dir, *args, lazy_fetch=lazy_fetch, check=True, capture_output=True
+    )
     return out.stdout.decode("utf-8", errors="replace")
 
 
 def blobs(checkout_dir: Path, ids: list[str]) -> dict[str, str]:
     """Return the text of each blob in `ids` that git has, read with one `git cat-file --batch`."""
-    out = subprocess.run(
-        ["git", "-C", str(checkout_dir), "cat-file", "--batch"],
+    out = checkout.run_git(
+        checkout_dir,
+        "cat-file",
+        "--batch",
+        lazy_fetch=True,
         input="".join(f"{i}\n" for i in ids).encode(),
         check=True,
         capture_output=True,
@@ -216,13 +222,15 @@ def file_type(mode: str) -> str:
 def changes(checkout_dir: Path, base: str, head: str, *flags: str) -> list[dict]:
     """Return the files of the diff from `base` to `head` as `parse_raw` gives them, with hunks.
 
-    `flags` go to the patch command.
+    `flags` go to the patch command. The checkout must have both commits.
     """
     # The two config values and `--submodule` undo user settings that change the output shape.
     args = ["-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "diff"]
     args += ["--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "-M"]
-    files = parse_raw(git(checkout_dir, *args, "--raw", "-z", "--no-abbrev", base, head))
-    patches = iter(parse_patch(git(checkout_dir, *args, "--patch", *flags, base, head)))
+    raw = git(checkout_dir, *args, "--raw", "-z", "--no-abbrev", base, head, lazy_fetch=True)
+    files = parse_raw(raw)
+    patch = git(checkout_dir, *args, "--patch", *flags, base, head, lazy_fetch=True)
+    patches = iter(parse_patch(patch))
     for f in files:
         f.update(next(patches))
         # The patch shows a change of file type as a deletion and then an addition.
