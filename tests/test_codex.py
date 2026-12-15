@@ -173,6 +173,15 @@ def test_exit_does_not_wait_for_a_command_that_holds_stdout(tmp_path, fake_cli, 
             time.sleep(0.1)
 
 
+def test_timeout_after_exit_reports_the_timeout(tmp_path, fake_cli, monkeypatch):
+    # On macOS, the stop of a group whose leader has exited can give EPERM.
+    fake_cli("import subprocess; print(flush=True); subprocess.Popen(['sleep', '30'])")
+    monkeypatch.setattr(codex, "EXIT_GRACE", 60)
+    monkeypatch.setattr(codex, "TIMEOUT", 1)
+    with pytest.raises(codex.CodexError, match="timed out"):
+        codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+
+
 def test_output_limit_fails_without_truncating_result(tmp_path, fake_cli, monkeypatch):
     fake_cli("print('x' * 1000)")
     monkeypatch.setattr(codex, "MAX_OUTPUT_BYTES", 100)

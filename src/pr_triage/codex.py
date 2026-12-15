@@ -243,11 +243,11 @@ def _claude_event(event: dict, emit: Callable[[dict], None], commands: dict) -> 
 
 def _stop(process: subprocess.Popen) -> None:
     """Stop the process group, including commands that still hold its pipes open."""
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGTERM)
     with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(timeout=2)
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
     process.wait()
 
