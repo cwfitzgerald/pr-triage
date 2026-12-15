@@ -19,7 +19,20 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import agent, assess, assign, codex, db, diff, github, panel, review, sync, triage_pass
+from . import (
+    agent,
+    assess,
+    assign,
+    codex,
+    db,
+    diff,
+    github,
+    panel,
+    review,
+    store,
+    sync,
+    triage_pass,
+)
 from .config import Config
 
 
@@ -203,12 +216,14 @@ class Syncer:
 
     A sync reads the facts of all repositories from GitHub, then runs the git steps. With `warm`,
     each sync then fills the panel store for the open PRs. A refresh of one PR runs only while no
-    sync runs, and a sync waits for the refreshes that run.
+    sync runs, and a sync waits for the refreshes that run. With a store, a cycle runs before and
+    after each sync, and each 60 s. `turns_lock` guards the insert of AI turns.
     """
 
-    def __init__(self, config: Config, warm: bool):
+    def __init__(self, config: Config, warm: bool, turns_lock: threading.Lock | None = None):
         self.config = config
         self.warm = warm
+        self.turns_lock = turns_lock
         self.lock = threading.Lock()
         self.warm_lock = threading.Lock()
         self.running: list[str] = []
@@ -237,6 +252,10 @@ class Syncer:
         self.assess_cancel = threading.Event()
         # One pass at a time. A sync and a refresh can run during a pass.
         self.assess_lock = threading.Lock()
+        # One cycle with the store at a time. A pass can run during a cycle.
+        self.store_lock = threading.Lock()
+        # `{at, error}` of the last cycle with the store, or None if there is no store.
+        self.store_status: dict | None = config.store and {"at": None, "error": None}
 
     def start(self, slug: str | None, full: bool) -> bool:
         """Start a sync of `slug`, or of all repositories. Return False if one runs already.
@@ -271,6 +290,8 @@ class Syncer:
         try:
             with self.gate:
                 self.gate.wait_for(lambda: self.refreshing == 0)
+            # Imports arrive before the sync clears snoozes and deletes old PRs.
+            self.store_cycle()
             conn = db.connect(self.config.db_path)
             client = github.Client(github.token(self.config.root))
             git = []
@@ -306,6 +327,8 @@ class Syncer:
                 run = self.last_run[repo.slug]
                 run["seconds"] = round(run["seconds"] + time.monotonic() - start, 1)
             conn.close()
+            # The documents of the PRs that the sync added.
+            self.store_cycle()
         except BaseException as e:
             for repo in repos:
                 self.errors[repo.slug] = error_text(e)
@@ -315,6 +338,25 @@ class Syncer:
             self.running = []
             self.lock.release()
         self.read_limits()
+
+    def store_cycle(self) -> None:
+        """Run a cycle with the store (see `store.cycle`), if there is a store."""
+        if self.store_status is None:
+            return
+        with self.store_lock:
+            try:
+                report = store.run(self.config, self.turns_lock)
+                self.store_status = {"at": db.now(), "error": "; ".join(report["errors"]) or None}
+                if report["changed"]:
+                    self.rows_version += 1
+            except Exception as e:
+                traceback.print_exc()
+                self.store_status = self.store_status | {"error": error_text(e)}
+
+    def store_timer(self, stop: threading.Event) -> None:
+        """Run a cycle each 60 s until `stop` is set."""
+        while not stop.wait(60):
+            self.store_cycle()
 
     def start_assess(self, selection: dict) -> bool:
         """Start a triage pass of `selection`. Return False if a pass runs."""
@@ -417,8 +459,13 @@ def app(config: Config, warm: bool = False) -> Starlette:
     conn = db.connect(config.db_path)
     codex.configure(config.model_processes)
     reviews = agent.Reviews(config.db_path)
-    syncer = Syncer(config, warm)
+    syncer = Syncer(config, warm, reviews.lock)
+    # The user works on the imported data.
+    syncer.store_cycle()
     syncer.start_warm(config.select(None))
+    stop = threading.Event()
+    if config.store:
+        threading.Thread(target=syncer.store_timer, args=(stop,), daemon=True).start()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -426,6 +473,9 @@ def app(config: Config, warm: bool = False) -> Starlette:
             yield
         finally:
             await run_in_threadpool(reviews.close)
+            stop.set()
+            # The turns that `close` stopped go up too.
+            await run_in_threadpool(syncer.store_cycle)
 
     def pr_key(request: Request) -> tuple[str, int]:
         p = request.path_params
@@ -459,6 +509,7 @@ def app(config: Config, warm: bool = False) -> Starlette:
                 "rate_limits": syncer.rate_limits(),
                 "assess": syncer.assess_progress,
                 "last_assess": syncer.last_assess,
+                "store": syncer.store_status,
             }
         )
 

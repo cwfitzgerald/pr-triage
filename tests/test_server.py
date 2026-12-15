@@ -10,8 +10,8 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from pr_triage import db, server
-from pr_triage.config import Config, Repo
+from pr_triage import db, server, store
+from pr_triage.config import Config, Repo, Store
 from pr_triage.github import GraphQLError
 
 LIMITS = {"core": {"limit": 5000, "remaining": 4999, "used": 1, "reset": 1765000000}}
@@ -152,6 +152,7 @@ def test_meta_has_no_enums(client):
         "rate_limits": LIMITS,
         "assess": None,
         "last_assess": None,
+        "store": None,
     }
 
 
@@ -722,3 +723,57 @@ def test_assess_runs_in_the_background_and_stops(client, monkeypatch):
     meta = client.get("/api/meta").json()
     assert meta["assess"] is None and meta["last_assess"]["stopped"] == "cancelled"
     assert calls == [{"slug": "o/r", "numbers": [1]}]
+
+
+def test_store_cycles_at_start_around_a_sync_and_at_stop(client, monkeypatch, tmp_path, s3):
+    monkeypatch.setattr(store, "client", lambda _: s3)
+    cfg = Config("me", tmp_path, 30, [Repo(slug="o/r")], store=Store("e", "r", "b", "a", "s"))
+    assert client.patch("/api/user-state/o/r/1", json={"note": "n"}).is_success
+    with TestClient(server.app(cfg), base_url="http://127.0.0.1") as c:
+        assert s3.calls[0] == ("list", "") and "v1/pr/o/r/1.json.gz" in s3.objects
+        meta = c.get("/api/meta").json()
+        assert meta["store"]["at"] and meta["store"]["error"] is None
+        s3.calls.clear()
+        # Another machine changes the note.
+        doc = s3.doc("v1/pr/o/r/1.json.gz")
+        doc["state"] |= {"note": "other", "updated_at": "2099-01-01T00:00:00Z"}
+        s3.put_object(Bucket="b", Key="v1/pr/o/r/1.json.gz", Body=store.encode(doc)[0])
+        version = meta["rows_version"]
+        sync_once(c)
+        assert [k for k, _ in s3.calls].count("list") == 2
+        assert c.get("/api/meta").json()["rows_version"] > version + 1
+        assert c.get("/api/rows").json()["rows"][0]["user"]["note"] == "other"
+        c.patch("/api/user-state/o/r/1", json={"note": "last"})
+        s3.calls.clear()
+    assert s3.calls == [("list", ""), ("put", "v1/pr/o/r/1.json.gz")]
+
+
+def test_store_timer_runs_a_cycle_each_60_s(monkeypatch, tmp_path):
+    cycles = []
+    report = {"errors": [], "changed": 0}
+    monkeypatch.setattr(store, "run", lambda config, lock: cycles.append(config) or report)
+    cfg = Config("me", tmp_path, 30, [], store=Store("e", "r", "b", "a", "s"))
+
+    # Nothing writes to the database between the ticks, and each tick runs a cycle.
+    class Stop:
+        ticks = 0
+
+        def wait(self, seconds):
+            assert seconds == 60
+            self.ticks += 1
+            return self.ticks > 3
+
+    syncer = server.Syncer(cfg, False)
+    syncer.store_timer(Stop())
+    assert cycles == [cfg] * 3 and syncer.store_status["error"] is None
+
+
+def test_failed_store_cycle(client, monkeypatch, tmp_path):
+    def fail(*args):
+        raise OSError("offline")
+
+    monkeypatch.setattr(store, "run", fail)
+    cfg = Config("me", tmp_path, 30, [Repo(slug="o/r")], store=Store("e", "r", "b", "a", "s"))
+    c = TestClient(server.app(cfg), base_url="http://127.0.0.1")
+    assert c.get("/api/meta").json()["store"] == {"at": None, "error": "OSError: offline"}
+    assert c.get("/api/rows").is_success

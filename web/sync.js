@@ -1,4 +1,4 @@
-// The sync button and its hover card: the progress of a sync and of the panel fill, the last syncs and the rate limits.
+// The sync button and its hover card: the progress of a sync and of the panel fill, the last syncs, the store and the rate limits.
 
 import { h, age, stamp, placeBox } from './dom.js';
 import { syncButton, duration, limitText } from './model.js';
@@ -29,7 +29,8 @@ export function renderSync(m) {
   const oldest = repos.some((r) => !r.last_sync_at) ? null : times[0];
   $('sync-info').textContent = oldest ? `synced ${age(oldest, Date.now())} ago` : 'not synced';
   const failed = repos.filter((r) => r.last_error);
-  $('sync-error').textContent = failed.length ? `sync failed: ${failed.map((r) => r.slug).join(', ')}` : '';
+  $('sync-error').textContent = [failed.length && `sync failed: ${failed.map((r) => r.slug).join(', ')}`, meta?.store?.error && 'store failed']
+    .filter(Boolean).join('; ');
   drawCard();
 }
 
@@ -59,6 +60,8 @@ function drawCard() {
       p && fact(`${p.full ? 'Full' : 'Quick'} sync started`, ago(p.started_at)),
       phase && fact('Phase', phase),
       meta.warm && fact('Panel fill', `${meta.warm.done} / ${meta.warm.total ?? '?'} PRs`),
+      meta.store && fact('Store', meta.store.at ? `Last cycle ${ago(meta.store.at)}` : 'No cycle yet'),
+      meta.store?.error && fact('Store error', h('span', { class: 'bad sync-error' }, meta.store.error)),
       limits));
   // The same text keeps the old nodes, so that a text selection in the card stays.
   if (next.textContent !== card.textContent) card.replaceChildren(...next.childNodes);

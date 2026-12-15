@@ -7,7 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import checkout, codex, config, context, db, github, sync, triage_pass
+from . import checkout, codex, config, context, db, github, store, sync, triage_pass
 
 
 def dump(value) -> None:
@@ -24,7 +24,32 @@ def cmd_serve(cfg: config.Config, args) -> None:
     uvicorn.run(server.app(cfg, warm=True), host="127.0.0.1", port=args.port, log_level="warning")
 
 
+def store_cycle(cfg: config.Config) -> bool:
+    """Run a cycle with the store, if there is one, and print its report. Return False if it
+    failed."""
+    if cfg.store is None:
+        return True
+    try:
+        r = store.run(cfg)
+    except Exception as e:
+        print(f"store: failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return False
+    lost = f"{r['lost']} local values lost" + (" (see var/store-lost.jsonl)" if r["lost"] else "")
+    print(f"store: {r['merged']} merged, {r['put']} put, {r['deleted']} deleted, {lost}")
+    for e in r["errors"]:
+        print(f"  {e}", file=sys.stderr)
+    return not r["errors"]
+
+
+def cmd_store(cfg: config.Config, args) -> None:
+    if cfg.store is None:
+        raise SystemExit(f"no [store] in {cfg.root / 'triage.local.toml'}")
+    if not store_cycle(cfg):
+        raise SystemExit(1)
+
+
 def cmd_sync(cfg: config.Config, args) -> None:
+    store_cycle(cfg)
     conn = db.connect(cfg.db_path)
     client = github.Client(github.token(cfg.root))
     for repo in cfg.select(args.slug):
@@ -52,6 +77,7 @@ def cmd_sync(cfg: config.Config, args) -> None:
             print(f"  permissions: {r['permissions']} collaborators")
         if r["git_error"]:
             print(f"  {r['git_error']}", file=sys.stderr)
+    store_cycle(cfg)
 
 
 def cmd_context(cfg: config.Config, args) -> None:
@@ -117,6 +143,8 @@ def cmd_assess(cfg: config.Config, args) -> None:
             print(f"stopped: {report['stopped']}", file=sys.stderr)
     for f in report["failed"]:
         print(f"  failed {f['repo']}#{f['number']}: {f['reason']}", file=sys.stderr)
+    if not args.dry_run:
+        store_cycle(cfg)
 
 
 def main() -> None:
@@ -132,6 +160,9 @@ def main() -> None:
     p.add_argument("slug", nargs="?")
     p.add_argument("--quick", action="store_true", help="read in full only the changed PRs")
     p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("store", help="merge with the store and put the local changes")
+    p.set_defaults(func=cmd_store)
 
     p = sub.add_parser("context", help="print facts and conversation of PRs as JSON")
     p.add_argument("slug")

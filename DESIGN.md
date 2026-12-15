@@ -17,7 +17,8 @@ long, and give the maintainer a head start on each review.
   ready for review. All other GitHub access is read only.
 - Sync and fetch write Git objects and refs under `refs/triage/*`. AI reviews use a separate
   workspace under `.worktrees/triage-pr-<number>` in the configured checkout.
-- The tool is for one user on one machine. The server binds `127.0.0.1` and has no authentication.
+- The tool is for one user. Several machines of the user, which can run at the same time, share
+  the data of the user through the store (see "Store"). The server binds `127.0.0.1` and has no authentication.
 - The frontend has no build step. Libraries are vendored files under `web/vendor/`.
 
 ## Parts
@@ -31,6 +32,7 @@ long, and give the maintainer a head start on each review.
 | CLI | `uv run triage <command>` | Interface for the user and for the `pr-review` skill. |
 | Triage pass | `src/pr_triage/triage_pass.py`, `guidance/` | Runs one `claude -p` process for each PR and stores the assessments. |
 | Server | `src/pr_triage/server.py` | JSON API and static files. |
+| Store | `src/pr_triage/store.py`, `triage.local.toml` | Sync of the data of the user with a bucket that the machines share. |
 | Frontend | `web/` | The table UI. |
 | Review skill | `.claude/skills/pr-review/` | Procedure for an adversarial review of one PR in a Claude Code session. |
 
@@ -401,6 +403,70 @@ its value when the snooze was set. Manual overrides take priority. On an open, n
 review request takes priority over the assessment for Waiting on me. Without an assessment,
 assignment counts when the event history points to a maintainer.
 
+## Store
+
+The store is one private bucket of an S3 service (a DigitalOcean Space) that the machines of the
+user share. It holds the data that the user or the models made, so that each machine shows it:
+user state, saved views, assessments, AI turns with their Activity, and drafts. GitHub facts,
+the layout, the prompt and the CLI session of a turn stay on each machine. The store has the trust
+of the local database: there is no encryption, and the content is not checked as hostile input.
+
+`triage.local.toml`, next to `triage.toml`, holds the `[store]` table: `endpoint`, `region`,
+`bucket`, `access_key` and `secret_key`. Git ignores it, and it must have mode 0600. The committed
+`triage.local.toml.tpl` names the two key fields in 1Password; `op inject` makes the file. With no
+`[store]`, nothing goes to a store. The client has a connect timeout of 5 s, a read timeout of
+10 s, one attempt, and checksums only where required, which Spaces needs.
+
+Objects, each gzip JSON with sorted keys:
+
+- `v1/pr/<owner>/<name>/<number>.json.gz`: the document of a PR with synced data:
+  `{state, assessments, turns, drafts, deleted}`. `state` is the `user_state` row, or null.
+  `assessments` and `turns` map each uid to the row without its local columns; the `review` of a
+  turn is the uid of its review. `turns` has no running turn, and no `id`, `prompt`,
+  `session_id` or `events`. `drafts` maps each key to `{at, data}`. `deleted` lists the uids of the deleted reviews.
+- `v1/events/<owner>/<name>/<number>/<uid>.json.gz`: the `events` of one turn that is not running.
+  It is put once, before the first document that names the turn.
+- `v1/views.json.gz`: `{views: {name: {state, updated_at, deleted}}}`.
+
+`v1/` names the shape of the synced records. A change of that shape changes the prefix to `v2/`, and
+a machine reads only the prefix that it knows. Run `triage store` on each machine just before the
+update of its tool.
+
+A **cycle** lists the store, gets each document whose ETag differs from the one that
+`store_objects` keeps, and merges it into the database in one transaction. Then it puts the events
+object of each local turn that the store does not have, deletes the events objects that it put or
+read of turns that are gone here, and puts each local document whose SHA-256 differs from the
+stored one. A document that does not parse is reported and is not put.
+
+Merge rules:
+
+- Assessments and turns: the union by uid. A turn of a deleted review is not inserted, and the
+  `deleted` list deletes the local turns of each review in it. An imported turn gets a new local
+  `id`, an empty `prompt`, no `session_id` and the events of its events object. While a turn of
+  the PR runs here, the turns of the document wait for the next cycle, and no cycle puts the
+  document before that.
+- User state, views and drafts: the higher `updated_at` (`at` for a draft) wins; if it is equal
+  and the content differs, the store wins. A local value that loses with another content goes as
+  one JSON line to `var/store-lost.jsonl`, also when the store had that value before. So the file
+  also gets the old local values of a migration (`updated_at` is empty) and the snoozes that a
+  sync cleared (the clear does not set `updated_at`). A view or a draft that is deleted stays as a tombstone.
+- A PR document that this machine wrote or read, of a PR that is not in `prs`, is deleted: the
+  retention of this machine deleted the PR. The events objects of its turns go too. A machine
+  that still has the PR puts them again once, and deletes them at its own retention; a machine
+  without the PR does not merge them.
+
+In one process, cycles run one at a time. A turn that two processes import at the same time
+goes in once. Cycles run in the server at its start, before and after each sync, each 60 s, and
+at its stop; in the CLI before and after `triage sync`, after `triage assess`, and in `triage
+store`. So a server that runs all the time gets the changes of the other machines within a
+minute. A cycle that changes rows in the server changes `rows_version`. A failed cycle changes
+nothing that it did not finish; the next cycle compares again.
+
+Machines can run cycles at the same time. If another machine puts a document between the list of
+a cycle and its put of the same document, the put replaces it. The next cycle of that machine
+gets the replaced document, merges it, and puts its data again. So the data is not lost while
+that machine keeps its database, but until its next cycle the store lacks it.
+
 ## CLI
 
 | Command | Function |
@@ -409,6 +475,7 @@ assignment counts when the event history points to a maintainer.
 | `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
 | `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
 | `triage assess [SLUG] [--pr N]... [--all] [--dry-run] [--model ID]` | Run the triage pass on the candidates and print the report. `--pr` assesses only the named open PRs, also a fresh one, a draft or a queued one, and needs `SLUG` when the config has more than one repository; `--all` (not with `--pr`) adds each fresh open PR that is not a draft and not queued. `--dry-run` builds the documents, prints the size of each, `diff.complete` and the omitted files, and runs no model. `--model` defaults to `claude-sonnet-5-5`. Ctrl-C stops the run. |
+| `triage store` | Run a cycle with the store and print the counts of merged documents, puts, deletes and lost local values. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/bases/<escaped-branch>`, in one `git fetch` that writes no other ref. Verifies the stored commits and prints a diff command with both commit IDs. |
 
 ## HTTP API
@@ -419,7 +486,7 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 owner before each GitHub write request. A mismatch with `me` returns 422.
 
 - `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits, assess,
-  last_assess}`.
+  last_assess, store}`.
   - A `Repo` is `{slug, last_sync_at, last_full_sync_at, syncing, last_error, last_run,
     permissions, queue_command}`. `last_full_sync_at` is the time of the last good full sync.
     `last_error` is the error of the last sync, or null. `last_run` is `{seconds, cost, full}` of
@@ -431,7 +498,7 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
     or null. `phase` is `github` or `git` (see "GitHub facts"). `step` is a short text for the
     user. `done` and `total` count the items of the step, or are null if the step has no count.
     `started_at` is the start of the sync.
-  - `rows_version` changes each time a sync writes rows. The client reads the rows again then.
+  - `rows_version` changes each time a sync or a cycle with the store writes rows. The client reads the rows again then.
   - `warm` is the progress of the panel fill, `{done, total}` in PRs, or null if no fill runs.
     `total` is null until the fill knows it.
   - `rate_limits` is `{core, graphql}`, each `{limit, remaining, used, reset}` (`reset` in epoch
@@ -440,6 +507,8 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
     pass runs. `total` is null until the pass knows it.
   - `last_assess` is the report of the last pass since the server started (see "Run"), or
     `{error}` if the pass failed, or null. The failure list is only there and in the CLI output.
+  - `store` is `{at, error}`: the end of the last good cycle with the store or null, and the error
+    of the last cycle or null. It is null if there is no store.
 - `GET /api/rows` returns `{rows: [Row], assessment_id}`. With `?after=<assessment_id>`, the
   response omits the rows if the latest assessment ID is unchanged. The visible table checks
   every 15 seconds. Reload reads all local rows on demand.
@@ -891,11 +960,13 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   or a moving fill if the step has no count. The table then shows the new facts. While the git steps
   and then the panel fill run, the button shows `Sync` with a thin line at its bottom for their
   progress. A click during a sync does nothing. Next to the button are the age of the oldest last
-  sync and the repositories whose last sync failed. Hover or keyboard focus on the button shows a
+  sync, the repositories whose last sync failed, and `store failed` if the last cycle with the
+  store failed. Hover or keyboard focus on the button shows a
   card with the last sync of each repository (time, quick or full, duration, GraphQL cost; after a
   failure, the error of the last run and the time of the last good sync), the time of its last
   full sync, the current step and
-  phase, the panel fill and the rate limits. The card updates while it is open. The poll skips a
+  phase, the panel fill, the time and the error of the last cycle with the store, and the rate
+  limits. The card updates while it is open. The poll skips a
   tick while a read runs, and stops when no sync or fill runs and the card is closed, also after a
   failed read.
 
