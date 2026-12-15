@@ -27,6 +27,31 @@ RESULT = {
     ],
 }
 
+DISCUSSION = {
+    "body": "PR description",
+    "items": [
+        {"kind": "event", "at": "1", "author": "a", "role": "other", "text": "committed abc"},
+        {"kind": "comment", "at": "2", "author": "ci-bot", "role": "bot", "html": "x" * 2000},
+        {
+            "kind": "review",
+            "at": "3",
+            "author": "m",
+            "role": "maintainer",
+            "state": "changes_requested",
+            "html": "<p>Fix it</p>",
+            "url": "u",
+        },
+        {
+            "kind": "thread",
+            "path": "b.txt",
+            "line": 1,
+            "resolved": True,
+            "outdated": False,
+            "comments": [{"author": "m", "role": "maintainer", "html": "y" * 500, "url": "u"}],
+        },
+    ],
+}
+
 
 @pytest.fixture
 def api(tmp_path, repo, monkeypatch):
@@ -61,13 +86,14 @@ def api(tmp_path, repo, monkeypatch):
         updated_at="t",
         last_human_activity_at=None,
         last_push_at=None,
+        ci={"state": "red", "failed": 2},
     )
     conn = db.connect(cfg.db_path)
     with conn:
         conn.execute("INSERT INTO prs VALUES ('o/r',1,'id','open',NULL,?)", (json.dumps(facts),))
         conn.execute(
             "INSERT INTO panel_cache VALUES ('discussion','o/r',1,'5 t',?)",
-            (gzip.compress(b'{"body":"PR description"}'),),
+            (gzip.compress(json.dumps(DISCUSSION).encode()),),
         )
     monkeypatch.setattr(codex, "run", lambda *args, **kwargs: pytest.fail("unexpected agent call"))
     with TestClient(server.app(cfg), base_url="http://127.0.0.1") as client:
@@ -94,6 +120,11 @@ def test_conversation(api, monkeypatch):
         assert diff.git(path, "show", body["merge_base"] + ":a.txt") == "before"
         if not session_id:
             assert "PR description" in prompt
+            assert "CI of the PR head: red, 2 failed checks" in prompt
+            assert "committed abc" not in prompt and '"url"' not in prompt
+            assert '"state": "changes_requested", "text": "<p>Fix it</p>"' in prompt
+            assert "x" * 1500 + "\\n[... 500 chars cut]" in prompt
+            assert '"resolved": true' in prompt and "y" * 400 + "\\n[... 100" in prompt
         emit({"kind": "tool", "title": "Command", "text": "git diff base HEAD"})
         if "Check again" in prompt:
             assert "Empty input." in prompt
