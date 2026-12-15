@@ -1,6 +1,7 @@
 // The expanded area of a row: next action, findings, assessment text, related PRs, facts, history and user controls.
+// Assessment text is untrusted model output, so it renders as text, never as markdown.
 
-import { h, extLink, markdown, shortDate } from './dom.js';
+import { h, extLink, shortDate } from './dom.js';
 import { LABELS, rowKey, valueLabel, COL, waitStart, mergeKey, snoozeThrough } from './model.js';
 import { people, labelPills, plusMinus } from './cells.js';
 
@@ -16,7 +17,7 @@ function nextAction(row) {
   const a = row.assessment;
   if (!a) return h('section', { class: 'next' }, h('p', { class: 'muted' }, 'No assessment.'));
   return h('section', { class: 'next' },
-    a.next_action && h('p', { class: 'next-action' }, markdown(a.next_action, true)),
+    a.next_action && h('p', { class: 'next-action' }, a.next_action),
     a.waiting_on?.why && lead('Waiting:', a.waiting_on.why));
 }
 
@@ -27,7 +28,7 @@ function findings(row) {
     h('span', { class: `chip sev-${f.severity}` }, f.severity ?? ''),
     h('div', null,
       f.path && h('code', null, f.line != null ? `${f.path}:${f.line}` : f.path), f.path && ' ',
-      markdown(f.text, true),
+      f.text,
       f.basis && f.basis !== 'code' && h('span', { class: 'muted' }, ` (${f.basis})`))))));
 }
 
@@ -40,8 +41,7 @@ function discussion(row) {
   const d = row.assessment?.discussion;
   if (!d) return null;
   // The app removes the clamp and the button when the text fits.
-  const body = markdown(d);
-  body.classList.add('discussion', 'clamped');
+  const body = h('div', { class: 'md text discussion clamped' }, d);
   const more = h('button', { class: 'link more' }, 'Show more');
   more.addEventListener('click', () => {
     more.textContent = body.classList.toggle('clamped') ? 'Show more' : 'Show less';
@@ -82,7 +82,7 @@ function history(row, ctx) {
       a.next_action && lead('Next action:', a.next_action),
       findings({ assessment: a }),
       a.summary && h('p', null, a.summary),
-      a.discussion && markdown(a.discussion))))));
+      a.discussion && h('p', { class: 'text' }, a.discussion))))));
 }
 
 /** The depth of an assessment, as `review`, `deep pass`, `light pass` or `status pass`. */

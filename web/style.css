@@ -484,6 +484,8 @@ tr.detail > td {
 .detail-main .discussion { color: var(--fg2); }
 
 .md { overflow-wrap: anywhere; }
+/* Plain text that keeps its line breaks, such as assessment text. */
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 8px; }
 .md > :last-child { margin-bottom: 0; }
@@ -499,7 +501,6 @@ pre code, .facts code { padding: 0; background: none; }
   -webkit-mask-image: linear-gradient(to bottom, #000 75%, transparent);
   mask-image: linear-gradient(to bottom, #000 75%, transparent);
 }
-span.md p { display: inline; }
 
 .findings, .related, .history { list-style: none; padding: 0; margin: 0; }
 .findings li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; align-items: baseline; }

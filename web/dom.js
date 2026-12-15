@@ -86,13 +86,13 @@ const MARKDOWN_TAGS = ['p', 'br', 'hr', 'strong', 'b', 'em', 'i', 'del', 's', 's
   'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote'];
 
 /**
- * An element with the markdown rendered and sanitized. `inline` renders without block elements.
+ * An element with the markdown rendered and sanitized.
  * The text comes from an LLM that read untrusted PR text, so only `MARKDOWN_TAGS` stay, with no
  * styles, classes, ids or data attributes: the app uses these to style and find its own elements.
  */
-export function markdown(text, inline = false) {
-  const el = h(inline ? 'span' : 'div', { class: 'md' });
-  const html = inline ? marked.parseInline(text ?? '') : marked.parse(text ?? '');
+export function markdown(text) {
+  const el = h('div', { class: 'md' });
+  const html = marked.parse(text ?? '');
   el.innerHTML = DOMPurify.sanitize(html, { ALLOWED_TAGS: MARKDOWN_TAGS, ALLOW_DATA_ATTR: false, FORBID_ATTR: ['style', 'class', 'id'] });
   return el;
 }

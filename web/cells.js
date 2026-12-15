@@ -1,6 +1,6 @@
 // Table cell renderers, one for each column id.
 
-import { h, extLink, age, stamp, avatar, safeUrl, markdown } from './dom.js';
+import { h, extLink, age, stamp, avatar, safeUrl } from './dom.js';
 import {
   LABELS, effClass, effWaiting, classOverridden, waitingOverridden, waitingKey, waitStart, waitDays, rowState, mergeKey,
   valueLabel, COL, authorType, assignedKey, permTier, permOf, isSnoozed, SHORT, impactKey, depthBars, depthText,
@@ -174,13 +174,10 @@ export function labelPills(row) {
   }));
 }
 
-/** The next action as inline markdown, cut at the cell edge. */
+/** The next action as plain text, cut at the cell edge. */
 function nextCell(row) {
   const text = row.assessment?.next_action;
-  if (!text) return '';
-  const md = markdown(text, true);
-  md.classList.add('clip');
-  return md;
+  return text ? h('span', { class: 'clip' }, text) : '';
 }
 
 const ageCell = (field) => (r, ctx) => h('span', { title: stamp(r[field]) }, age(r[field], ctx.now));

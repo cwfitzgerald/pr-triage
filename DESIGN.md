@@ -784,6 +784,7 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   failed read.
 
 Text from GitHub and from the LLM is untrusted. The frontend escapes it, and sanitizes rendered markdown.
-Markdown keeps only text formats, code, lists, tables, links, headings and quotes, with no classes
-or ids. HTML from GitHub keeps all tags but style, form and button, so its images stay. Neither
+Each text field of an assessment renders as plain text (a text node or a `title`), never as
+markdown. Markdown keeps only text formats, code, lists, tables, links, headings and quotes, with
+no classes or ids. HTML from GitHub keeps all tags but style, form and button, so its images stay. Neither
 keeps inline styles or data attributes.
