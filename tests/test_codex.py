@@ -1,7 +1,9 @@
 import json
+import os
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -147,6 +149,28 @@ def test_large_stderr_does_not_block_stdout(tmp_path, fake_cli):
     assert codex.run(tmp_path, "prompt", lambda _: None, threading.Event()) == RESULT | {
         "session_id": SESSION
     }
+
+
+def test_exit_does_not_wait_for_a_command_that_holds_stdout(tmp_path, fake_cli, monkeypatch):
+    output = event("thread.started", thread_id=SESSION) + answer() + event("turn.completed")
+    pid = tmp_path / "pid"
+    fake_cli(
+        "import subprocess, sys;"
+        f"print({output!r}, flush=True);"
+        f"open({str(pid)!r}, 'w').write(str(subprocess.Popen(['sleep', '30']).pid))"
+    )
+    monkeypatch.setattr(codex, "EXIT_GRACE", 0.2)
+    monkeypatch.setattr(codex, "TIMEOUT", 10)
+    start = time.monotonic()
+    assert codex.run(tmp_path, "prompt", lambda _: None, threading.Event()) == RESULT | {
+        "session_id": SESSION
+    }
+    assert time.monotonic() - start < 5
+    # The stop of the process group also stops the command.
+    with pytest.raises(ProcessLookupError):
+        for _ in range(50):
+            os.kill(int(pid.read_text()), 0)
+            time.sleep(0.1)
 
 
 def test_output_limit_fails_without_truncating_result(tmp_path, fake_cli, monkeypatch):

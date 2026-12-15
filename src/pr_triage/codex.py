@@ -22,6 +22,8 @@ SHELL_PATH = (
 )
 CLAUDE_MODELS = ("opus", "fable")
 TIMEOUT = 20 * 60
+# A command that the CLI starts can keep its pipes open after the CLI exits.
+EXIT_GRACE = 2
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 SCHEMA = {
     "type": "object",
@@ -309,12 +311,18 @@ def _read(
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
         selector.register(process.stderr, selectors.EVENT_READ)
+        exited = None
         while selector.get_map() or process.poll() is None:
             if cancel.is_set():
                 raise Cancelled("Review cancelled")
             if time.monotonic() >= deadline:
                 raise CodexError(f"{provider} review timed out")
-            for key, _ in selector.select(timeout=0.1):
+            if exited is None and process.poll() is not None:
+                exited = time.monotonic()
+            ready = selector.select(timeout=0.1)
+            if not ready and exited is not None and time.monotonic() >= exited + EXIT_GRACE:
+                break
+            for key, _ in ready:
                 data = os.read(key.fd, 65536)
                 total += len(data)
                 if total > MAX_OUTPUT_BYTES:
