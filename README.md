@@ -16,6 +16,21 @@ uv run triage serve           # start the UI at http://127.0.0.1:8765
 `triage.toml` holds the repositories and the path rules. The database is `var/triage.db`.
 `uv run triage --help` lists the commands.
 
+## Use from other devices
+
+The server accepts only local connections. To use it from your other devices, put
+[Tailscale Serve](https://tailscale.com/kb/1312/serve) in front of it. It gives the UI an HTTPS
+address on your tailnet only:
+
+```sh
+tailscale serve --bg 8765
+uv run triage serve --allow-host <machine>.<tailnet>.ts.net
+```
+
+Tailscale Serve sends the host name of the browser to the server, so the server must accept that
+name. `tailscale serve status` shows the name. Do not use `tailscale funnel`: the server has no
+authentication.
+
 ## Sync between machines
 
 Your notes, snoozes, views, assessments, AI reviews and drafts can go to a private DigitalOcean

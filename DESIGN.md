@@ -19,6 +19,7 @@ long, and give the maintainer a head start on each review.
   workspace under `.worktrees/triage-pr-<number>` in the configured checkout.
 - The tool is for one user. Several machines of the user, which can run at the same time, share
   the data of the user through the store (see "Store"). The server binds `127.0.0.1` and has no authentication.
+  A proxy on the same machine, such as `tailscale serve`, can make it reachable from other devices.
 - The frontend has no build step. Libraries are vendored files under `web/vendor/`.
 
 ## Parts
@@ -471,7 +472,7 @@ that machine keeps its database, but until its next cycle the store lacks it.
 
 | Command | Function |
 | --- | --- |
-| `triage serve [--port N]` | Start the server and print the URL. |
+| `triage serve [--port N] [--allow-host NAME]...` | Start the server and print the URL. `--allow-host` adds a host name that the server accepts (see "HTTP API"). |
 | `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
 | `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
 | `triage assess [SLUG] [--pr N]... [--all] [--dry-run] [--model ID]` | Run the triage pass on the candidates and print the report. `--pr` assesses only the named open PRs, also a fresh one, a draft or a queued one, and needs `SLUG` when the config has more than one repository; `--all` (not with `--pr`) adds each fresh open PR that is not a draft and not queued. `--dry-run` builds the documents, prints the size of each, `diff.complete` and the omitted files, and runs no model. `--model` defaults to `claude-sonnet-5-5`. Ctrl-C stops the run. |
@@ -480,9 +481,9 @@ that machine keeps its database, but until its next cycle the store lacks it.
 
 ## HTTP API
 
-All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other than `127.0.0.1` or
-`localhost` get 400. A POST, PATCH or PUT body with a Content-Type other than `application/json` gets
-415. Invalid JSON gets 400. API errors have the body `{error}`. The server checks the token
+All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other than `127.0.0.1`,
+`localhost` or a `--allow-host` name get 400. This stops DNS rebinding. A POST, PATCH or PUT body
+with a Content-Type other than `application/json` gets 415. Invalid JSON gets 400. API errors have the body `{error}`. The server checks the token
 owner before each GitHub write request. A mismatch with `me` returns 422.
 
 - `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits, assess,

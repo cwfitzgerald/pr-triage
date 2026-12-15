@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import traceback
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
@@ -454,8 +455,9 @@ class Syncer:
             self.limits_lock.release()
 
 
-def app(config: Config, warm: bool = False) -> Starlette:
-    """Return the application. `warm` fills the panel store at the start and after each sync."""
+def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starlette:
+    """Return the application. `warm` fills the panel store at the start and after each sync.
+    `hosts` are more host names to accept."""
     conn = db.connect(config.db_path)
     codex.configure(config.model_processes)
     reviews = agent.Reviews(config.db_path)
@@ -958,11 +960,11 @@ def app(config: Config, warm: bool = False) -> Starlette:
         Route("/api/views/{name:path}", view, methods=["PUT", "DELETE"]),
         Mount("/", NoCacheStatic(directory=config.root / "web", html=True, check_dir=False)),
     ]
-    # The server has no authentication. Only local host names reach it.
-    hosts = Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    # The server has no authentication. Only local host names and `hosts` reach it.
+    trusted = Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", *hosts])
     return Starlette(
         routes=routes,
         lifespan=lifespan,
-        middleware=[hosts],
+        middleware=[trusted],
         exception_handlers={BadRequest: bad_request},
     )

@@ -194,6 +194,17 @@ def test_rejects_other_hosts(client):
     assert client.get("/api/meta", headers={"host": "localhost:8765"}).is_success
 
 
+def test_allows_extra_hosts(tmp_path, monkeypatch):
+    monkeypatch.setattr(server.github, "token", lambda root: "t")
+    monkeypatch.setattr(server.github.Client, "rate_limits", lambda self: LIMITS)
+    cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[Repo(slug="o/r")])
+    client = TestClient(server.app(cfg, hosts=["mini.tail1.ts.net"]), base_url="http://127.0.0.1")
+    # A proxy such as `tailscale serve` sends the host name of the client.
+    assert client.get("/api/meta", headers={"host": "mini.tail1.ts.net"}).is_success
+    assert client.get("/api/meta", headers={"host": "localhost"}).is_success
+    assert client.get("/api/meta", headers={"host": "evil.example"}).status_code == 400
+
+
 def test_rejects_bad_bodies(client):
     url = "/api/user-state/o/r/1"
     plain = {"content-type": "text/plain"}

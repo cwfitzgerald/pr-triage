@@ -21,7 +21,8 @@ def cmd_serve(cfg: config.Config, args) -> None:
     from . import server
 
     print(f"http://127.0.0.1:{args.port}/", flush=True)
-    uvicorn.run(server.app(cfg, warm=True), host="127.0.0.1", port=args.port, log_level="warning")
+    app = server.app(cfg, warm=True, hosts=args.allow_host)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 
 def store_cycle(cfg: config.Config) -> bool:
@@ -154,6 +155,13 @@ def main() -> None:
 
     p = sub.add_parser("serve", help="start the server and print the URL")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="also accept requests for this host name, such as the name of a proxy in front",
+    )
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("sync", help="sync one repository or all from GitHub")
