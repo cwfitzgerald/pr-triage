@@ -144,7 +144,8 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     h('div', { class: 'agent-settings' }, h('label', null, 'Model ', model), h('label', null, 'Thinking ', effort)),
     retained,
     h('div', { class: 'agent-actions' }, button('Cancel', hide, { autofocus: true }),
-      button('Start AI review', () => { hide(); setRail(true); submit('start', ''); }, { class: 'primary' })));
+      // The start hides the button that opened this box, so the focus goes to the rail toggle.
+      button('Start AI review', () => { hide(); setRail(true); toggle.focus(); submit('start', ''); }, { class: 'primary' })));
 
   function configure(event) {
     hide();
@@ -230,6 +231,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   }
 
   function setRail(show) {
+    if (!show && rail.contains(document.activeElement)) toggle.focus();
     rail.hidden = !show;
     record.showAgent = show;
     toggle.setAttribute('aria-pressed', String(show));
@@ -581,6 +583,8 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     popup.replaceChildren(card(threads.get(id), true));
     popup.showPopover();
     placeBox(popup, anchor?.isConnected ? anchor : toggle, { width: 540, need: 340 });
+    // The browser puts the focus back where it was when the popup closes.
+    popup.querySelector('button').focus({ preventScroll: true });
     reveal(popup.firstChild, turn, draft);
   }
 
@@ -619,7 +623,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         return;
       }
       const ed = replyEditor(rv, key, source, {
-        ...route, ai: !entry, initial: entry?.body, close: () => {
+        ...route, ai: !entry, initial: entry?.body, back: () => !entry && actions.querySelector('.reply-btn')?.focus(), close: () => {
           if (!host.isConnected) return;
           if (entry) host.replaceWith(proposal(entry));
           else controls();
