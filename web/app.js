@@ -148,7 +148,7 @@ async function refreshRow(row, auto = false) {
   if (app.refreshing.has(key) || (auto && Date.now() - (app.refreshedAt.get(key) ?? 0) < 60000)) return null;
   app.refreshedAt.set(key, Date.now());
   app.refreshing.add(key);
-  render();
+  showRefreshing(key);
   try {
     const out = await postJson(`api/refresh/${rowPath(row)}`, {});
     app.checkedAt.set(key, new Date().toISOString());
@@ -160,8 +160,13 @@ async function refreshRow(row, auto = false) {
     return null;
   } finally {
     app.refreshing.delete(key);
-    render();
+    showRefreshing(key);
   }
+}
+
+/** Shows on the refresh button of the row `key` if its refresh runs, with no render of the table. */
+function showRefreshing(key) {
+  tbody.querySelector(`tr.row[data-key="${CSS.escape(key)}"] .icon-refresh`)?.classList.toggle('busy', app.refreshing.has(key));
 }
 
 async function loadViews() {
@@ -171,10 +176,12 @@ async function loadViews() {
 /** Puts a new version of a row into the table and the review dialog. */
 function replaceRow(next) {
   const key = rowKey(next);
-  const i = app.rows.indexOf(app.byKey.get(key));
+  const old = app.byKey.get(key);
+  const i = app.rows.indexOf(old);
   if (i >= 0) app.rows[i] = next;
   app.byKey.set(key, next);
-  render();
+  // A refresh often returns the same row; the table then stays as it is.
+  if (JSON.stringify(old) !== JSON.stringify(next)) render();
   updatePanel(next, ctx());
 }
 
