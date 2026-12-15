@@ -18,11 +18,6 @@ from uuid import UUID
 
 import jsonschema
 
-# On macOS /usr/bin/git calls xcrun, which needs a writable cache.
-SHELL_PATH = (
-    "/Library/Developer/CommandLineTools/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:"
-    "/usr/bin:/bin:/usr/sbin:/sbin"
-)
 CLAUDE_MODELS = ("opus", "fable")
 TIMEOUT = 20 * 60
 # A command that the CLI starts can keep its pipes open after the CLI exits.
@@ -122,8 +117,6 @@ def _command(
         ]
     config = [
         f"model_reasoning_effort={json.dumps(effort)}",
-        'approval_policy="never"',
-        'web_search="disabled"',
         "orchestrator.mcp.enabled=false",
         "apps._default.enabled=false",
         "cloud.skills.enabled=false",
@@ -132,8 +125,6 @@ def _command(
         "agents.enabled=false",
         "project_doc_max_bytes=0",
         "allow_login_shell=false",
-        'shell_environment_policy.inherit="none"',
-        f'shell_environment_policy.set={{PATH="{SHELL_PATH}"}}',
         "hide_agent_reasoning=true",
         "show_raw_agent_reasoning=false",
         # Codex splits a dotted key at each dot, also in quotes, so the path goes in a table.
@@ -160,8 +151,8 @@ def _command(
         "--ignore-user-config",
         "--ignore-rules",
         "--strict-config",
-        "--sandbox",
-        "read-only",
+        # Auto mode: an auto reviewer decides on each request to leave the sandbox.
+        "--approve-for-me",
         "--skip-git-repo-check",
         "--color",
         "never",
@@ -302,9 +293,8 @@ def run(
 ) -> dict:
     """Review the PR in its workspace.
 
-    Each CLI uses its own authentication. Claude runs commands with no sandbox; Codex uses its
-    read-only sandbox. `work` is the directory of the repository in `var/`; builds go to
-    `work/target`.
+    Each CLI uses its own authentication and runs in its auto mode. `work` is the directory of
+    the repository in `var/`; builds go to `work/target`.
     """
     if cancel.is_set():
         raise Cancelled("Review cancelled")

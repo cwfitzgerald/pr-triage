@@ -94,17 +94,16 @@ def test_cli_gets_no_github_credentials(tmp_path, fake_cli, monkeypatch):
     assert env["CODEX_HOME"] == "kept"
 
 
-def test_command_disables_external_tools_and_writes(tmp_path):
+def test_codex_command_disables_external_tools(tmp_path):
     args = codex._command(tmp_path, tmp_path / "schema.json")
     config = [args[i + 1] for i, arg in enumerate(args) if arg == "-c"]
-    assert args[args.index("--sandbox") + 1] == "read-only"
+    assert "--approve-for-me" in args and "--sandbox" not in args
     assert {"--ignore-user-config", "--ignore-rules", "--strict-config"} <= set(args)
     assert "--ephemeral" not in args
-    assert 'approval_policy="never"' in config
-    assert 'web_search="disabled"' in config
+    assert not any(c.startswith("approval_policy") for c in config)
     assert "orchestrator.mcp.enabled=false" in config
     assert "skills.include_instructions=false" in config
-    assert 'shell_environment_policy.inherit="none"' in config
+    assert not any(c.startswith(("shell_environment_policy", "web_search")) for c in config)
     assert "allow_login_shell=false" in config
     assert f'projects={{{json.dumps(str(tmp_path))}={{trust_level="untrusted"}}}}' in config
     assert args[-1] == "-"
