@@ -2,22 +2,13 @@
 // and the Close, Review and Approve boxes of the panel header.
 
 import { h, markdown, placeBox, postJson } from './dom.js';
-import { plural, liveDrafts, myApproval, skipReason, draftMatches } from './model.js';
+import { plural, myApproval, skipReason, draftMatches } from './model.js';
 
-const DRAFTS_KEY = 'pr-triage.drafts';
-
-/**
- * The text of each editor that did not send, by PR and editor key, as `{text, at, target?, event?}`.
- * `target` is the place of a new thread, and `event` the verdict of the Review box. The browser
- * keeps them; each read and each change reads the store again, so two tabs keep the drafts of each other.
- */
-function stored() {
-  try {
-    return liveDrafts(JSON.parse(localStorage.getItem(DRAFTS_KEY)), Date.now());
-  } catch {
-    return {};
-  }
-}
+/** The draft writes that wait, by URL and key. At `pagehide` they go at once. */
+const waiting = new Map();
+addEventListener('pagehide', () => {
+  for (const send of [...waiting.values()]) send(true);
+});
 
 /**
  * The review state of the PR in the panel: the row, the newest discussion response in `data`,
@@ -26,28 +17,61 @@ function stored() {
  * `refresh`, `onThreads`, `onDrafts`, `compose`, `openDraft` and `closeBoxes`.
  */
 export function makeReview(row, ctx, show) {
-  const id = (key) => `${row.repo}#${row.number}:${key}`;
+  const url = `api/drafts/${row.repo}/${row.number}`;
+  /**
+   * The text of each editor that did not send, by editor key, as `{text, at, target?, event?, notes?}`.
+   * `target` is the place of a new thread, `event` the verdict of the Review box, and `notes` the
+   * AI queue. The server keeps them; a change goes to it 500 ms after the last edit of its key.
+   */
+  let stored = {};
+  // A failed read makes each change a refusal, so that no write replaces a draft that did not load.
+  let failed = false;
   // Each discussion read and write takes a number when it starts; only a newer result than the shown one shows.
   let seq = 0;
   let shown = 0;
   const rv = {
     row, ctx, data: null, head: null, busy: false,
-    draft: (key) => stored()[id(key)],
+    /** The read of the drafts, after the writes of the PR that wait. The panel shows drafts after it. */
+    loaded: Promise.all([...waiting].filter(([id]) => id.startsWith(`${url} `)).map(([, send]) => send(false)))
+      .then(() => fetch(url)).then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        stored = data.drafts;
+      }).catch((e) => {
+        failed = true;
+        ctx.flash(`The drafts did not load: ${e.message}`);
+      }),
+    draft: (key) => stored[key],
     /**
      * Stores the text of an editor with `info`. An empty text removes the draft, unless `info`
-     * has a verdict: the Review box keeps it.
+     * has a verdict or notes: the Review box and the AI queue keep them.
      */
     setDraft(key, text, info = {}) {
-      const all = stored();
-      const had = id(key) in all;
-      if (text || info.event) all[id(key)] = { ...all[id(key)], ...info, text, at: new Date().toISOString() };
-      else delete all[id(key)];
-      localStorage.setItem(DRAFTS_KEY, JSON.stringify(all));
+      if (failed) return ctx.flash('The drafts did not load, so changes are not saved. Open the PR again.');
+      const had = key in stored;
+      if (text || info.event || info.notes?.length) stored[key] = { ...stored[key], ...info, text, at: new Date().toISOString() };
+      else if (had) delete stored[key];
+      else return;
+      const id = `${url} ${key}`;
+      clearTimeout(waiting.get(id)?.timer);
+      const send = (keepalive) => {
+        clearTimeout(send.timer);
+        waiting.delete(id);
+        return fetch(url, { method: 'PUT', keepalive, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, draft: stored[key] ?? null }) })
+          .then((res) => { if (!res.ok) throw new Error(res.statusText); })
+          .catch((e) => {
+            ctx.flash(`The draft was not saved: ${e.message}`);
+            // The write is sent again until it succeeds, unless a newer write of the key waits.
+            if (!waiting.has(id)) waiting.set(id, Object.assign(send, { timer: setTimeout(send, 5000, false) }));
+          });
+      };
+      const timer = setTimeout(send, 500, false);
+      waiting.set(id, Object.assign(send, { timer }));
       // A draft of a new thread shows in the discussion and on its lines.
-      if (key.startsWith('new:') && had !== id(key) in all) rv.onDrafts?.();
+      if (key.startsWith('new:') && had !== key in stored) rv.onDrafts?.();
     },
     /** The drafts of the PR whose key starts with `prefix`, as `[key, draft]`. */
-    drafts: (prefix) => Object.entries(stored()).filter(([k]) => k.startsWith(id(prefix))).map(([k, d]) => [k.slice(id('').length), d]),
+    drafts: (prefix) => Object.entries(stored).filter(([k]) => k.startsWith(prefix)),
     /** Moves the draft of `from` to `to` with `info`, if `to` has none. */
     moveDraft(from, to, info) {
       const d = rv.draft(from);
@@ -161,7 +185,7 @@ const pendingLine = (ref) => h('p', { class: 'muted' }, ref?.comments ? `The rev
 
 /** The line about the drafts of the PR that are not sent, or null. */
 function draftsLine(rv) {
-  const n = rv.drafts('').filter(([k, d]) => !['review', 'approve', 'close'].includes(k) && !d.disposition && d.text).length;
+  const n = rv.drafts('').filter(([k, d]) => !['review', 'approve', 'close'].includes(k) && !k.startsWith('agent:') && !d.disposition && d.text).length;
   return n > 0 && h('p', { class: 'muted' }, n === 1 ? '1 draft is not sent and is not part of this review.' : `${n} drafts are not sent and are not part of this review.`);
 }
 

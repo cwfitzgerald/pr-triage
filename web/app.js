@@ -3,7 +3,7 @@
 import {
   COLUMNS, COL, LABELS, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
   filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed, clickSelect, selectAll,
-  assessButton, assessCandidate,
+  assessButton, assessCandidate, legacyDrafts,
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
@@ -948,6 +948,20 @@ function wireToolbar() {
   });
 }
 
+/** Sends the drafts that an earlier version kept in the browser to the server, once. */
+async function importDrafts() {
+  let keys;
+  try {
+    keys = Object.keys(localStorage).filter((k) => k === 'pr-triage.drafts' || k.startsWith('pr-triage.agent.'));
+  } catch {
+    // A browser that blocks site data has no drafts there.
+    return;
+  }
+  if (!keys.length) return;
+  await api('POST', 'api/drafts/import', { drafts: legacyDrafts(keys.map((k) => [k, localStorage.getItem(k)]), Date.now()) });
+  for (const k of keys) localStorage.removeItem(k);
+}
+
 async function init() {
   wireToolbar();
   try {
@@ -963,7 +977,7 @@ async function init() {
     tbody.replaceChildren(h('tr', null, h('td', { class: 'bad' }, `Load failed: ${e.message}`)));
     return;
   }
-  await Promise.all([loadViews(), loadLayout()]).catch((e) => flash(e.message));
+  await Promise.all([loadViews(), loadLayout(), importDrafts()]).catch((e) => flash(e.message));
   app.state = decodeState(location.search);
   render();
   renderSync(app.meta);

@@ -95,6 +95,14 @@ def _object(required: list[str], **properties) -> dict:
     }
 
 
+DRAFT_SCHEMA = _object(
+    ["key", "draft"], key={"type": "string", "minLength": 1}, draft={"type": ["object", "null"]}
+)
+IMPORT_SCHEMA = _object(
+    ["drafts"], drafts={"type": "object", "additionalProperties": {"type": "object"}}
+)
+# The key of a draft in the browser store of an earlier version: `<slug>#<number>:<editor key>`.
+LEGACY_DRAFT = re.compile(r"([^#]+)#(\d+):((ai|agent):(\d+)((?::.*)?)|.+)", re.S)
 ASSESS_SCHEMA = _object(
     [],
     slug={"type": "string"},
@@ -549,6 +557,65 @@ def app(config: Config, warm: bool = False) -> Starlette:
         conn.commit()
         return JSONResponse({"name": name})
 
+    async def drafts(request: Request) -> JSONResponse:
+        """The drafts of a PR, or the write of one draft with `{key, draft}`."""
+        known_pr(request)
+        key = pr_key(request)
+        if request.method == "PUT":
+            body = await json_body(request)
+            if errs := assess.errors(DRAFT_SCHEMA, body):
+                raise BadRequest(400, f"invalid body: {errs}")
+            draft = None if body["draft"] is None else json.dumps(body["draft"])
+            conn.execute(
+                "INSERT OR REPLACE INTO drafts VALUES (?, ?, ?, ?, ?)",
+                (*key, body["key"], db.now(), draft),
+            )
+            conn.commit()
+        cur = conn.execute(
+            "SELECT key, at, data FROM drafts WHERE repo = ? AND number = ? AND data NOT NULL", key
+        )
+        return JSONResponse({"drafts": {k: json.loads(d) | {"at": at} for k, at, d in cur}})
+
+    async def import_drafts(request: Request) -> JSONResponse:
+        """Write each draft of the browser store of an earlier version that is newer than its
+        row."""
+        body = await json_body(request)
+        if errs := assess.errors(IMPORT_SCHEMA, body):
+            raise BadRequest(400, f"invalid body: {errs}")
+        rows = []
+        for name, draft in body["drafts"].items():
+            m = LEGACY_DRAFT.fullmatch(name)
+            if not m or not isinstance(draft.get("at"), str):
+                continue
+            repo, number, key = m[1], int(m[2]), m[3]
+            if m[5] == "0":
+                # The chat of the current diff had the ID 0. Its drafts get the head of the PR.
+                found = conn.execute(
+                    "SELECT facts ->> 'head_sha' FROM prs WHERE repo = ? AND number = ?",
+                    (repo, number),
+                ).fetchone()
+            elif m[5]:
+                # The key names a local turn ID. The draft gets the uid of the turn.
+                found = conn.execute(
+                    "SELECT uid FROM agent_turns WHERE repo = ? AND number = ? AND id = ?",
+                    (repo, number, int(m[5])),
+                ).fetchone()
+            if m[5]:
+                if found is None or found[0] is None:
+                    continue
+                key = f"{m[4]}:{found[0]}{m[6]}"
+            data = {k: v for k, v in draft.items() if k != "at"}
+            rows.append((repo, number, key, draft["at"], json.dumps(data), repo, number))
+        cur = conn.executemany(
+            "INSERT INTO drafts SELECT ?, ?, ?, ?, ?"
+            " WHERE EXISTS (SELECT 1 FROM prs WHERE repo = ? AND number = ?)"
+            " ON CONFLICT DO UPDATE SET at = excluded.at, data = excluded.data"
+            " WHERE excluded.at > drafts.at",
+            rows,
+        )
+        conn.commit()
+        return JSONResponse({"imported": cur.rowcount})
+
     async def layout(request: Request) -> JSONResponse:
         if request.method == "PUT":
             body = await json_body(request)
@@ -825,6 +892,8 @@ def app(config: Config, warm: bool = False) -> Starlette:
         Route(f"/api/user-state/{pr}", user_state, methods=["PATCH"]),
         *(Route(f"/api/{k}/{pr}", functools.partial(pr_panel, kind=k)) for k in panel.KINDS),
         Route(f"/api/agent/{pr}", agent_review, methods=["GET", "POST"]),
+        Route("/api/drafts/import", import_drafts, methods=["POST"]),
+        Route(f"/api/drafts/{pr}", drafts, methods=["GET", "PUT"]),
         Route(f"/api/file/{pr}", pr_file),
         Route(f"/api/commit/{pr}", pr_commit),
         Route(f"/api/assignee/{pr}", assignee, methods=["POST"]),

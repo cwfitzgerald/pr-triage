@@ -70,36 +70,16 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
   const button = (text, onclick, attrs = {}) => h('button', { type: 'button', onclick, ...attrs }, text);
   const notes = new Map();
   let navigation = 0;
-  const draftKey = () => `pr-triage.agent.${row.repo}#${row.number}.${review?.id ?? (session?.head ?? data.head) + (session?.merge_base ?? data.merge_base)}`;
-  /** The browser keeps the AI queue and the message of each review or chat, with no expiry. */
-  function saveDrafts() {
-    try {
-      const key = draftKey();
-      if (notes.size || message.value) {
-        localStorage.setItem(key, JSON.stringify({ notes: [...notes], message: message.value }));
-      } else localStorage.removeItem(key);
-    } catch {
-      error = 'Keep this panel open. The browser could not save your AI queue.';
-    }
-  }
+  const draftKey = () => `agent:${review?.uid ?? (session?.head ?? data.head) + (session?.merge_base ?? data.merge_base)}`;
+  /** The AI queue and the message of each review or chat are a draft of the PR. */
+  const saveDrafts = () => rv.setDraft(draftKey(), message.value, { notes: [...notes] });
   function loadDrafts() {
     notes.clear();
-    message.value = '';
-    try {
-      const saved = JSON.parse(localStorage.getItem(draftKey()));
-      if (!saved) return;
-      message.value = saved.batchEdit?.text ?? saved.message;
-
-      for (const [key, note] of saved.notes ?? []) {
-        if (!note.id && !note.target) note.target = noteTarget(note.label);
-        notes.set(key, { ...note, id: key });
-      }
-      const replies = new Map(saved.replies);
-      for (const i of saved.selected ?? replies.keys()) {
-        if (findings[i]) notes.set(fid(i), { ...findingSource(i), question: replies.get(i) ?? '' });
-      }
-    } catch {
-      error = 'Could not restore the AI queue.';
+    const saved = rv.draft(draftKey());
+    message.value = saved?.text ?? '';
+    for (const [key, note] of saved?.notes ?? []) {
+      if (!note.id && !note.target) note.target = noteTarget(note.label);
+      notes.set(key, { ...note, id: key });
     }
   }
   let turns = [], findings = [], review = null, session = null, loaded = false, busy = false, timer = null;
@@ -507,9 +487,9 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         ...(['reply', 'ask'].includes(action) && notes.size && { threads: agentThreads(notes.values()) }),
         message: text, turn: latest()?.id ?? null, review_id: ['reply', 'draft', 'delete'].includes(action) ? review.id : undefined });
       if (action === 'delete') {
-        localStorage.removeItem(draftKey());
+        rv.setDraft(draftKey(), '');
         for (const t of turns.filter(inSession)) {
-          for (const [key] of rv.drafts('ai:' + t.id + ':')) rv.setDraft(key, '');
+          for (const [key] of rv.drafts('ai:' + t.uid + ':')) rv.setDraft(key, '');
         }
         picked = null;
       }
@@ -559,10 +539,10 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
         const response = turn.responses?.find(r => r.id === source.id);
         if (!response || turn.status !== 'done') continue;
         entries.push({ turn, body: response.body });
-        if (response.draft?.trim()) entries.push({ turn, body: response.draft, key: 'ai:' + turn.id + ':' + encodeURIComponent(source.id) });
+        if (response.draft?.trim()) entries.push({ turn, body: response.draft, key: 'ai:' + turn.uid + ':' + encodeURIComponent(source.id) });
       }
       for (const d of turn.drafts) {
-        threads.get(fid(d.finding - 1))?.entries.push({ turn, body: d.body, key: 'ai:' + turn.id + ':' + turn.created_at + ':' + d.finding });
+        threads.get(fid(d.finding - 1))?.entries.push({ turn, body: d.body, key: 'ai:' + turn.uid + ':' + turn.created_at + ':' + d.finding });
       }
     }
     for (const n of notes.values()) add(n);
@@ -640,7 +620,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     }
     const route = routes(source);
     const actions = h('div', { class: 'dc-answer' });
-    const replyKey = 'ai:' + (session?.id ?? data.head) + ':reply:' + encodeURIComponent(id);
+    const replyKey = 'ai:' + (session?.uid ?? data.head) + ':reply:' + encodeURIComponent(id);
     function edit(entry, host = actions, focus = true) {
       const key = entry?.key ?? replyKey;
 

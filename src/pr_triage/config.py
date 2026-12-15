@@ -103,7 +103,7 @@ def load(path: Path) -> Config:
     return Config(
         me=raw["me"],
         root=root,
-        closed_retention_days=raw.get("closed_retention_days", 30),
+        closed_retention_days=raw.get("closed_retention_days", 60),
         repos=repos,
         model_processes=model_processes,
     )

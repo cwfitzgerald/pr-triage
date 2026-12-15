@@ -1,5 +1,5 @@
 me = "cwfitzgerald"
-closed_retention_days = 30
+closed_retention_days = 60
 
 [[repo]]
 slug = "gfx-rs/wgpu"

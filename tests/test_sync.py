@@ -135,7 +135,16 @@ def test_delete_old(repo, conn):
             "INSERT INTO prs VALUES ('o/r', ?, 'x', ?, ?, '{}')", (number, state, closed_at)
         )
         conn.execute("INSERT INTO user_state (repo, number) VALUES ('o/r', ?)", (number,))
+        conn.execute("INSERT INTO drafts VALUES ('o/r', ?, 'k', ?, '{}')", (number, db.now()))
+    conn.execute("INSERT INTO drafts VALUES ('o/r', 3, 'old', '2020-01-01T00:00:00Z', NULL)")
     conn.execute("INSERT INTO prs VALUES ('x/y', 1, 'x', 'closed', '2020-01-01T00:00:00Z', '{}')")
+    # The data of a PR that is not in `prs` goes too, but only of this repository.
+    conn.execute("INSERT INTO user_state (repo, number) VALUES ('o/r', 9), ('x/y', 9)")
+    conn.execute(
+        "INSERT INTO agent_turns (repo, number, head, merge_base, created_at, action, message,"
+        " prompt, status) VALUES ('o/r', 1, 'h', 'b', 't', 'start', 'm', 'p', 'done')"
+    )
+    conn.execute("INSERT INTO deleted_reviews VALUES ('u', 'o/r', 1)")
     assert sync.delete_old(conn, repo, 30) == 1
     rows = conn.execute("SELECT repo, number FROM prs ORDER BY repo, number")
     assert [tuple(r) for r in rows] == [
@@ -143,7 +152,12 @@ def test_delete_old(repo, conn):
         ("o/r", 3),
         ("x/y", 1),
     ]
-    assert [r[0] for r in conn.execute("SELECT number FROM user_state ORDER BY number")] == [2, 3]
+    states = conn.execute("SELECT repo, number FROM user_state ORDER BY repo, number")
+    assert [tuple(r) for r in states] == [("o/r", 2), ("o/r", 3), ("x/y", 9)]
+    for table in ("agent_turns", "deleted_reviews"):
+        assert conn.execute(f"SELECT * FROM {table}").fetchall() == []
+    drafts = conn.execute("SELECT number, key FROM drafts ORDER BY number")
+    assert [tuple(r) for r in drafts] == [(2, "k"), (3, "k"), (3, "old")]
 
 
 def test_delete_old_prunes_diff_ids(repo, conn):

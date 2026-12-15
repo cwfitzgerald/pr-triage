@@ -127,6 +127,16 @@ CREATE TABLE IF NOT EXISTS views (
     updated_at TEXT NOT NULL DEFAULT '',
     deleted INTEGER NOT NULL DEFAULT 0
 );
+-- The unsent texts of the editors and the AI queues of each PR. `key` is the editor key, `at` the
+-- time of the last edit, and `data` the draft as JSON, or NULL for a deleted draft.
+CREATE TABLE IF NOT EXISTS drafts (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    at TEXT NOT NULL,
+    data TEXT,
+    PRIMARY KEY (repo, number, key)
+);
 -- The uids of the deleted AI reviews, so that the store does not bring them back.
 CREATE TABLE IF NOT EXISTS deleted_reviews (
     uid TEXT PRIMARY KEY,

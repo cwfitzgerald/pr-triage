@@ -25,7 +25,7 @@ long, and give the maintainer a head start on each review.
 | Part | Location | Function |
 | --- | --- | --- |
 | Config | `triage.toml` | Repositories, the user login, maintainers, path rules. |
-| Database | `var/triage.db` (SQLite) | PR facts, assessments, user state, saved views. |
+| Database | `var/triage.db` (SQLite) | PR facts, assessments, user state, saved views, AI reviews, drafts. |
 | Review builds | `var/review/<owner>-<name>/target` | The cargo target directory of the AI review. |
 | Sync | `src/pr_triage/sync.py` | Reads GitHub with batched GraphQL and writes PR facts. No LLM. |
 | CLI | `uv run triage <command>` | Interface for the user and for the `pr-review` skill. |
@@ -39,13 +39,13 @@ Three sources write to the database, and each owns its tables:
 - **Sync** owns `prs`, `conflicts` and `diff_ids`. It replaces the facts of a PR at each sync, and
   at each refresh of the PR.
 - **The triage pass** owns `assessments`. Each assessment adds a row; history is kept.
-- **The user** owns `user_state` and `views`, through the UI.
+- **The user** owns `user_state`, `views` and `drafts`, through the UI.
 
 ## Config
 
 ```toml
 me = "cwfitzgerald"
-closed_retention_days = 30
+closed_retention_days = 60      # the default
 model_processes = 2             # model processes that run at the same time in one process of the app
 
 [[repo]]
@@ -74,9 +74,10 @@ items that the wait rules need. Reviews come from the `reviews` connection, beca
 leaves out reviews that only reply to a thread. A PR with more nested items than one page holds
 gets follow-up pages, batched as aliases. GitHub computes `mergeable` lazily, so sync asks once
 more for the PRs where it is unknown. PRs that are in the database as open but absent from the
-result are read by node ID in one query and marked merged or closed. Closed PRs are deleted, with
-their assessments, user state and AI reviews, `closed_retention_days` after they close. `triage sync` prints
-the GraphQL cost.
+result are read by node ID in one query and marked merged or closed. Closed PRs are deleted
+`closed_retention_days` after they close. All data of a PR goes with it: assessments, user state,
+conflicts, AI reviews and drafts. Data of a PR that is not in the database goes too; nothing
+expires by its age alone. `triage sync` prints the GraphQL cost.
 
 A sync has two phases. First it reads GitHub and writes the facts of each PR. Then it runs the git
 steps in the checkout ("Conflicts" and "Diff ids") and writes their results. Until the git steps
@@ -460,6 +461,15 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   while a sync runs, and 502 if the refresh fails.
 - `GET /api/views` → `{views: [{name, state}]}`; `PUT /api/views/{name}` with `{state}`; `DELETE /api/views/{name}`. `{name}` is URL-encoded. `state` is opaque to the server. A delete
 keeps the row as a tombstone that the list does not show; a PUT of the name clears it.
+- `GET /api/drafts/{slug}/{number}` → `{drafts: {key: draft}}`: the drafts of the PR that are not
+  deleted. `key` is the editor key, and `draft` is the object of the editor (`text`, and `target`,
+  `event`, `disposition` or `notes` where used) with `at`, the time of the last write. A key that names an AI turn holds its `uid`. `PUT` with `{key, draft}` writes one
+  draft; a null `draft` deletes it and keeps a tombstone row. The rows go with the PR (see "GitHub
+  facts").
+- `POST /api/drafts/import` with `{drafts: {"<slug>#<number>:<key>": draft}}` → `{imported}`:
+  writes each draft of a stored PR that is newer than its row. A local turn ID in an `ai:<id>` or
+  `agent:<id>` key becomes the uid of the turn, and the ID 0 of the chat of the current diff
+  becomes the head of the PR; a draft of a turn that is gone is dropped.
 - `GET /api/layout` → `{layout}`, the global column layout, or null; `PUT /api/layout` with
   `{layout}` → `{layout}`. `layout` is an object that is opaque to the server.
 - `GET /api/diff/{slug}/{number}` → `{head, merge_base, commits, files: [File]}`: the diff from the
@@ -766,12 +776,16 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     view scrolls or its size changes. It closes after the comment is sent, at Cancel and Escape (the
     focus goes back to the add button), when its tab hides or the PR changes, and when the rows
     change (a split, a wrap or an expand). A new thread changes only the rows of its lines.
-  - **Editors and drafts.** The text of each editor that is not sent is a draft; the browser keeps
-    it until it is sent or empty, for at most 60 days. The browser also keeps the AI queue and the
-    message of each AI review or chat until they are sent or removed. The verdict of the Review
-    box stays also with an empty text. Each change of a draft reads the store again and changes
-    only its key, so two tabs keep the drafts of each other; an expired entry or an entry of another
-    form is removed. A draft of a new thread keeps its head, merge base, lines and sides. If the revision differs
+  - **Editors and drafts.** The text of each editor that is not sent is a draft; the server keeps
+    it until it is sent or empty, or until the PR is deleted (see "Drafts" in the HTTP API). The AI
+    queue and the message of each AI review or chat are a draft too, with the key
+    `agent:<review uid, or head and merge base>`, until they are sent or removed. The verdict of
+    the Review box stays also with an empty text. The panel reads the drafts of the PR once, before
+    its tabs and after the writes of the PR that wait; if the read fails, no change of a draft is
+    saved. A change goes to the server 500 ms after the last edit of its key, and at
+    `pagehide`. Two tabs see the drafts of each other when the PR opens again. At its start, the
+    app sends the drafts that an earlier version kept in `localStorage` to the server once, then
+    removes them. A draft of a new thread keeps its head, merge base, lines and sides. If the revision differs
     or is unknown, the text stays available to copy or delete. On a match, each line has its add
     button marked, in both views and on both sides of a line, and a click on one of them, or
     `Continue`, opens that draft at its lines. While a write runs, the controls of its box are

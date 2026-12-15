@@ -246,16 +246,18 @@ def read_gone(client: Client, conn: sqlite3.Connection, repo: Repo, open_ids: se
 
 
 def delete_old(conn: sqlite3.Connection, repo: Repo, retention_days: int) -> int:
+    """Delete the PRs that closed more than `retention_days` ago, and all data of a PR that is not
+    in `prs`. Return the count of deleted PRs."""
     cutoff = (datetime.now(UTC) - timedelta(days=retention_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     old = conn.execute(
-        "SELECT number FROM prs WHERE repo = ? AND state != 'open' AND closed_at < ?",
-        (repo.slug, cutoff),
-    ).fetchall()
-    tables = ("prs", "assessments", "user_state", "conflicts", "agent_turns", "deleted_reviews")
+        "DELETE FROM prs WHERE repo = ? AND state != 'open' AND closed_at < ?", (repo.slug, cutoff)
+    ).rowcount
+    tables = ("assessments", "user_state", "conflicts", "agent_turns", "drafts", "deleted_reviews")
     for table in tables:
-        conn.executemany(
-            f"DELETE FROM {table} WHERE repo = ? AND number = ?",
-            [(repo.slug, o["number"]) for o in old],
+        conn.execute(
+            f"DELETE FROM {table} WHERE repo = ?1"
+            " AND number NOT IN (SELECT number FROM prs WHERE repo = ?1)",
+            (repo.slug,),
         )
     # Delete the diff ids of heads that no PR and no assessment names.
     conn.execute(
@@ -268,7 +270,7 @@ def delete_old(conn: sqlite3.Connection, repo: Repo, retention_days: int) -> int
         )""",
         (repo.slug,),
     )
-    return len(old)
+    return old
 
 
 def known_conflicts(

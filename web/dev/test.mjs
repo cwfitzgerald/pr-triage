@@ -6,7 +6,7 @@ import {
   waitingKey, waitDays, snoozeThrough, effWaiting, waitingOverridden, isSnoozed, mergeKey, flagKeys, outsideAuthor,
   assessButton, assessCandidate, authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
-  hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, draftMatches, targetLines, liveDrafts, myApproval, nestThreads,
+  hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, draftMatches, targetLines, liveDrafts, legacyDrafts, myApproval, nestThreads,
   skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget, rangeHeld,
 } from '../model.js';
 
@@ -588,6 +588,21 @@ test('stored drafts: 60 days, and entries of another form are left out', () => {
   assert.equal(liveDrafts(all, NOW)['o/r#1:new:h1:b1:a.rs:RIGHT3'].merge_base, 'b1');
   assert.deepEqual(liveDrafts(null, NOW), {});
   assert.deepEqual(liveDrafts('text', NOW), {});
+});
+
+test('drafts of an earlier version: the drafts store and each AI queue', () => {
+  const at = daysAgo(1);
+  const entries = [
+    ['pr-triage.drafts', JSON.stringify({ 'o/r#1:review': { text: 'a', at }, 'o/r#1:old': { text: 'b', at: daysAgo(90) } })],
+    ['pr-triage.agent.o/r.js#2.7', JSON.stringify({ notes: [['k', { question: 'q' }]], message: 'm' })],
+    ['pr-triage.agent.o/r#3.headbase', JSON.stringify({ batchEdit: { text: 'e' } })],
+    ['pr-triage.agent.o/r#4.x', 'not json'],
+  ];
+  assert.deepEqual(legacyDrafts(entries, NOW), {
+    'o/r#1:review': { text: 'a', at },
+    'o/r.js#2:agent:7': { text: 'm', notes: [['k', { question: 'q' }]], at: new Date(NOW).toISOString() },
+    'o/r#3:agent:headbase': { text: 'e', notes: [], at: new Date(NOW).toISOString() },
+  });
 });
 
 test('my approval: of the head, of an older commit, or none', () => {

@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -58,6 +59,64 @@ def test_views_with_encoded_names(client):
     assert client.get("/api/views").json() == {"views": []}
     assert client.put("/api/views/a%2Fb%20c", json={"state": {"x": 2}}).is_success
     assert client.get("/api/views").json() == {"views": [{"name": "a/b c", "state": {"x": 2}}]}
+
+
+def test_drafts(client, tmp_path):
+    url = "/api/drafts/o/r/1"
+    assert client.get(url).json() == {"drafts": {}}
+    draft = {"text": "hi", "target": {"path": "a", "line": 1, "side": "RIGHT"}}
+    assert client.put(url, json={"key": "new:x", "draft": draft}).is_success
+    assert client.put(url, json={"key": "review", "draft": {"text": "", "event": "APPROVE"}})
+    got = client.get(url).json()["drafts"]
+    assert got["new:x"] == draft | {"at": got["new:x"]["at"]} and set(got) == {"new:x", "review"}
+    assert client.put(url, json={"key": "new:x", "draft": None}).is_success
+    assert set(client.get(url).json()["drafts"]) == {"review"}
+    assert client.put(url, json={"key": "", "draft": None}).status_code == 400
+    assert client.get("/api/drafts/o/r/2").status_code == 404
+    with closing(db.connect(tmp_path / "var/triage.db")) as conn:
+        assert conn.execute("SELECT data FROM drafts WHERE key = 'new:x'").fetchone()[0] is None
+        # A draft does not expire by age.
+        conn.execute("UPDATE drafts SET at = '2000-01-01T00:00:00Z'")
+        conn.commit()
+    assert set(client.get(url).json()["drafts"]) == {"review"}
+
+
+def test_draft_import_maps_turn_ids_to_uids(client, tmp_path):
+    with closing(db.connect(tmp_path / "var/triage.db")) as conn:
+        conn.execute(
+            "INSERT INTO agent_turns (id, uid, repo, number, head, merge_base, created_at, action,"
+            " message, prompt, status) VALUES (7, 'u7', 'o/r', 1, 'h', 'b', 't', 'start', '', '',"
+            " 'done')"
+        )
+        conn.execute("INSERT INTO drafts VALUES ('o/r', 1, 'review', 'z', '{\"text\": \"x\"}')")
+        conn.execute("INSERT INTO drafts VALUES ('o/r', 1, 'close', '0', '{\"text\": \"y\"}')")
+        conn.commit()
+    at = db.now()
+    head = "1" + "a" * 39
+    drafts = {
+        "o/r#1:reply:T": {"text": "a", "at": at},
+        "o/r#1:review": {"text": "b", "at": at},
+        "o/r#1:close": {"text": "b2", "at": at},
+        "o/r#1:ai:0:reply:G": {"text": "c0", "at": at},
+        "o/r#1:ai:7:reply:F": {"text": "c", "at": at},
+        f"o/r#1:ai:{head}:reply:F": {"text": "d", "at": at},
+        "o/r#1:agent:7": {"text": "e", "notes": [["k", {}]], "at": at},
+        "o/r#1:ai:8:x": {"text": "f", "at": at},
+        "o/r#2:review": {"text": "g", "at": at},
+        "bad": {"text": "h", "at": at},
+    }
+    assert client.post("/api/drafts/import", json={"drafts": drafts}).json() == {"imported": 6}
+    got = client.get("/api/drafts/o/r/1").json()["drafts"]
+    assert {k: d["text"] for k, d in got.items()} == {
+        "reply:T": "a",
+        "review": "x",
+        "close": "b2",
+        f"ai:{'a' * 40}:reply:G": "c0",
+        "ai:u7:reply:F": "c",
+        f"ai:{head}:reply:F": "d",
+        "agent:u7": "e",
+    }
+    assert got["agent:u7"]["notes"] == [["k", {}]]
 
 
 def test_sync_rejects_unknown_repo(client):

@@ -862,6 +862,29 @@ export function liveDrafts(stored, now) {
     typeof d?.text === 'string' && now - Date.parse(d.at) <= DRAFT_DAYS * 86400000 && (!k.includes(':new:') || target(d.target))));
 }
 
+/**
+ * The drafts in the `localStorage` entries `[key, text]` of an earlier version, as the body of
+ * `POST /api/drafts/import`. An AI queue gets the key `agent:<review ID, or head and merge base>`.
+ */
+export function legacyDrafts(entries, now) {
+  const out = {};
+  for (const [key, text] of entries) {
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    if (key === 'pr-triage.drafts') Object.assign(out, liveDrafts(value, now));
+    const queue = /^pr-triage\.agent\.(.+#\d+)\.(.+)$/.exec(key);
+    if (queue && value) {
+      const notes = Array.isArray(value.notes) ? value.notes : [];
+      out[`${queue[1]}:agent:${queue[2]}`] = { text: value.batchEdit?.text ?? value.message ?? '', notes, at: new Date(now).toISOString() };
+    }
+  }
+  return out;
+}
+
 /** The approval of `me` on the row: `head` if it is of the head of the row, `old` if of another commit, else null. */
 export function myApproval(row, me) {
   const a = (row.approvals ?? []).find((x) => x.login === me);

@@ -122,8 +122,12 @@ export function openPanel(row, ctx, id) {
   if (!panel.open) panel.showModal();
   select(id);
   buttons.get(id).focus({ preventScroll: true });
-  titleEdit.restore();
-  load(false);
+  // The tabs show drafts, so they read after the drafts.
+  rv.loaded.then(() => {
+    if (current !== mine) return;
+    titleEdit.restore();
+    load(false);
+  });
   ctx.refresh(row, true);
 }
 
@@ -163,7 +167,8 @@ export function updatePanel(row, ctx) {
   showTitle(current.title, row);
   panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
   current.rv.refresh();
-  load(false, read);
+  const mine = current;
+  mine.rv.loaded.then(() => current === mine && load(false, read));
 }
 
 /** A body of the tab `id` with the nodes. */
