@@ -1,4 +1,9 @@
-"""Shared fixtures: a repository config, PR nodes in the GraphQL shape, and a database."""
+"""Shared fixtures: a repository config, PR nodes in the GraphQL shape, a database and a store."""
+
+import gzip
+import hashlib
+import io
+import json
 
 import pytest
 
@@ -99,3 +104,56 @@ def conn(tmp_path):
     c = db.connect(tmp_path / "t.db")
     yield c
     c.close()
+
+
+class FakeS3:
+    """The calls of `store` on an S3 client, on a dict. A list page holds two keys."""
+
+    class exceptions:
+        class NoSuchKey(Exception):
+            pass
+
+    def __init__(self):
+        self.objects: dict[str, tuple[bytes, str]] = {}
+        self.calls: list[tuple[str, str]] = []
+
+    def get_paginator(self, name):
+        assert name == "list_objects"
+        keys = sorted(self.objects)
+        self.calls.append(("list", ""))
+
+        class Paginator:
+            def paginate(_, Bucket, Prefix):
+                found = [k for k in keys if k.startswith(Prefix)]
+                for i in range(0, len(found), 2):
+                    yield {
+                        "Contents": [
+                            {"Key": k, "ETag": self.objects[k][1]} for k in found[i : i + 2]
+                        ]
+                    }
+
+        return Paginator()
+
+    def get_object(self, Bucket, Key):
+        self.calls.append(("get", Key))
+        if Key not in self.objects:
+            raise self.exceptions.NoSuchKey()
+        body, etag = self.objects[Key]
+        return {"Body": io.BytesIO(body), "ETag": etag}
+
+    def put_object(self, Bucket, Key, Body):
+        self.calls.append(("put", Key))
+        self.objects[Key] = (Body, f'"{hashlib.md5(Body).hexdigest()}"')
+        return {"ETag": self.objects[Key][1]}
+
+    def delete_object(self, Bucket, Key):
+        self.calls.append(("delete", Key))
+        self.objects.pop(Key, None)
+
+    def doc(self, key):
+        return json.loads(gzip.decompress(self.objects[key][0]))
+
+
+@pytest.fixture
+def s3():
+    return FakeS3()

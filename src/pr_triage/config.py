@@ -1,4 +1,4 @@
-"""Loading of `triage.toml`."""
+"""Loading of `triage.toml`, and of `triage.local.toml` next to it."""
 
 import tomllib
 from dataclasses import dataclass, field
@@ -40,6 +40,17 @@ class Repo:
         return self.slug.split("/")[1]
 
 
+@dataclass(frozen=True)
+class Store:
+    """The bucket that the machines of the user share (see DESIGN.md, Store)."""
+
+    endpoint: str
+    region: str
+    bucket: str
+    access_key: str
+    secret_key: str = field(repr=False)
+
+
 @dataclass
 class Config:
     me: str
@@ -49,6 +60,8 @@ class Config:
     repos: list[Repo]
     model_processes: int = 2
     """The model processes (triage pass and AI reviews) that run at the same time in one process."""
+    store: Store | None = None
+    """The `[store]` table of `triage.local.toml`, or None: then nothing goes to a store."""
 
     @property
     def db_path(self) -> Path:
@@ -100,10 +113,22 @@ def load(path: Path) -> Config:
     model_processes = raw.get("model_processes", 2)
     if type(model_processes) is not int or model_processes < 1:
         raise SystemExit("model_processes must be an integer of at least 1")
+    store = None
+    local = root / "triage.local.toml"
+    if local.is_file():
+        # The file holds a secret key.
+        if local.stat().st_mode & 0o077:
+            raise SystemExit(f"{local} must be readable only by you: chmod 600 {local}")
+        if "store" in (table := tomllib.loads(local.read_text())):
+            try:
+                store = Store(**table["store"])
+            except TypeError as e:
+                raise SystemExit(f"{local}: [store]: {e}") from e
     return Config(
         me=raw["me"],
         root=root,
         closed_retention_days=raw.get("closed_retention_days", 60),
         repos=repos,
         model_processes=model_processes,
+        store=store,
     )
