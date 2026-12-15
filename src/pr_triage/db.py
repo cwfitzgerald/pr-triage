@@ -207,6 +207,15 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def next_turn_id(conn: sqlite3.Connection) -> int:
+    """Return a new ID for an AI turn. IDs remain unique after a review is deleted."""
+    (turn,) = conn.execute(
+        "UPDATE agent_sequence SET value=max(value,"
+        " (SELECT coalesce(max(id), 0) FROM agent_turns)) + 1 RETURNING value"
+    ).fetchone()
+    return turn
+
+
 def last_full_sync(conn: sqlite3.Connection, repo: str) -> str | None:
     row = conn.execute("SELECT last_full_sync_at FROM repos WHERE slug = ?", (repo,)).fetchone()
     return row and row["last_full_sync_at"]

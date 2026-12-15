@@ -440,10 +440,7 @@ class Reviews:
                         threads,
                         project,
                     )
-                (turn,) = conn.execute(
-                    "UPDATE agent_sequence SET value=max(value,"
-                    " (SELECT coalesce(max(id), 0) FROM agent_turns)) + 1 RETURNING value"
-                ).fetchone()
+                turn = db.next_turn_id(conn)
                 conn.execute(
                     "INSERT INTO agent_turns"
                     " (id,repo,number,head,merge_base,created_at,action,message,prompt,"
