@@ -160,6 +160,9 @@ def workspace(source: Path, number: int, head: str) -> Path:
         raise Conflict(f"Review workspace path contains a symlink: {path}")
     colocated = (source / ".jj").is_dir()
     flags = ("-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false")
+    # PR content must not start git-lfs, which can contact a URL in the PR.
+    flags += ("-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.clean=")
+    flags += ("-c", "filter.lfs.required=false")
 
     def jj(cwd: Path, *args: str) -> None:
         subprocess.run(["jj", "--no-pager", *args], cwd=cwd, capture_output=True, check=True)

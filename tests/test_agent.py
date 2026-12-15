@@ -435,6 +435,38 @@ def test_review_workspace_has_full_tree(api):
     assert not (source / "other/file").exists()
 
 
+def test_review_workspace_does_not_run_lfs(api, tmp_path):
+    _, _, cfg = api
+    source = cfg.repos[0].checkout
+    marker = tmp_path / "lfs-ran"
+    # The file is in the index before the attribute, so the add runs no filter.
+    (source / "b.bin").write_text("pointer\n")
+    diff.git(source, "add", "b.bin")
+    (source / ".gitattributes").write_text("*.bin filter=lfs\n")
+    diff.git(source, "add", ".gitattributes")
+    diff.git(
+        source,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "add lfs file",
+    )
+    head = diff.git(source, "rev-parse", "HEAD").strip()
+    filter = f"sh -c 'touch {marker}; cat'"
+    for key in ("process", "smudge", "clean"):
+        diff.git(source, "config", f"filter.lfs.{key}", filter)
+    diff.git(source, "config", "filter.lfs.required", "true")
+    path = agent.workspace(source, 1, head)
+    assert (path / "b.bin").read_text() == "pointer\n"
+    assert agent.workspace(source, 1, head) == path
+    assert not marker.exists()
+
+
 def test_native_session_per_review_and_revision(api, monkeypatch):
     client, body, cfg = api
     sessions = iter(["review-1", "review-2", "questions"])
