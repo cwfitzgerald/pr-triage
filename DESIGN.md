@@ -604,6 +604,9 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   cards, the place of the reader in the discussion tab, and each open editor that no write holds,
   with its text, caret and focus. A box of the bulk bar does not close for the panel.
   - **Discussion.** The description, comments, reviews and inline threads as cards, oldest first.
+    After the description, one card, closed at first (`AI review · Review #N · K findings`, or
+    `AI chat`), holds the private AI threads of the selected AI conversation that are not on a
+    GitHub comment; the AI threads of a GitHub comment show below that comment.
     A review shows its verdict and the count of its inline comments. The threads that a review
     started show below it, indented; a reply stays in its thread. A thread whose review is not in
     the list keeps its place in time. The head of each text shows

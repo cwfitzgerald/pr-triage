@@ -1,6 +1,6 @@
 // The saved AI review, its conversation, and the replies to its findings.
 
-import { agentThreads, agentSources, noteTarget, sameConversation } from './model.js';
+import { agentThreads, agentSources, noteTarget, plural, sameConversation } from './model.js';
 import { replyEditor, appendReview } from './review.js';
 import { h, markdown, placeBox, postJson, stamp } from './dom.js';
 
@@ -688,8 +688,13 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
       attach(slot);
     }
     const cards = [...threads.values()].filter(t => !attached.has(t.source.id));
-    disc?.replaceChildren(...cards.filter(t => t.source.id.startsWith('general:')).reverse().map(t => card(t)),
+    if (disc) {
+      disc.hidden = !cards.length;
+      disc.replaceChildren(h('summary', { class: 'dc-head' },
+        review ? `AI review · Review #${review.id} · ${plural(findings.length, 'finding')}` : 'AI chat'),
+      ...cards.filter(t => t.source.id.startsWith('general:')).reverse().map(t => card(t)),
       ...cards.filter(t => !t.source.id.startsWith('general:')).map(t => card(t)));
+    }
     if (popup.matches(':popover-open')) {
       const t = threads.get(popup.firstChild.dataset.private);
       if (t) popup.replaceChildren(card(t, true));

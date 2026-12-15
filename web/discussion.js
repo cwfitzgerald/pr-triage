@@ -341,7 +341,7 @@ export function renderDiscussion(data, rv, state = null) {
   const comment = commentField(rv);
   const list = h('div', { class: 'disc' },
     entry({ ...data, kind: 'description', at: data.created_at }, now, rv),
-    h('div', { class: 'ai-discussion' }),
+    h('details', { class: 'dc ai-discussion', 'data-key': 'ai', hidden: true }),
     older && h('p', { class: 'muted' }, `GitHub has more, older items: ${older}.`),
     nestThreads(data.items).map(([i, threads]) => [entry(i, now, rv), threads.map((t) => indent(entry(t, now, rv))),
       i.kind === 'review' && i.state === 'pending' && draftCards.map(indent)]),

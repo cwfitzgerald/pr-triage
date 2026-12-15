@@ -184,9 +184,10 @@ function showDiscussion(data) {
   old.replaceWith(body);
   bodies.set('discussion', body);
   body.reader = state;
+  // The AI cards fill before the scroll returns, because the scroll can follow one of them.
+  rv.agent?.refreshComments?.();
   restoreScroll(body, state);
   rv.onThreads?.(data);
-  rv.agent?.refreshComments?.();
 }
 
 /** Reads the JSON response of a GET; throws the error text of the server. */

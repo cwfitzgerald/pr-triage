@@ -67,7 +67,7 @@
 .batch-mark { flex: none; align-self: flex-start; margin: 1px 3px; }
 .agent-receipt { display: block; max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; margin-top: 4px; }
 .agent-overview { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin-top: 4px; }
-.ai-discussion:empty { display: none; }
+.ai-discussion > .ai-thread { margin: 8px 10px; }
 .ai-thread { font-size: 13px; overflow-wrap: anywhere; }
 .ai-thread > .dc-head { flex-wrap: wrap; }
 .ai-thread > .dc-answer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

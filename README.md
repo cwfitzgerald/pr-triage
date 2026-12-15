@@ -55,7 +55,8 @@ A sent message leaves the composer. If the turn fails or you stop it, select
 **Restore to composer** to put its message and queue back.
 
 The model answers in each thread. Click **Responded to #3** in the chat to open that
-answer. General feedback appears at the top of the AI panel and in **Discussion**.
+answer. General feedback appears at the top of the AI panel and in the **AI review** (or
+**AI chat**) card of **Discussion**, which starts closed.
 
 Select **Draft comments** to request private drafts for the queue. Select **Check drafts**
 to read and edit them. You control how each comment reaches GitHub.
