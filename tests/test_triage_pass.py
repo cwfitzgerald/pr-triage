@@ -245,6 +245,9 @@ def test_dry_run_and_no_checkout(setup, conn, monkeypatch):
         cfg, conn, client, {"stale": ["code"]}, threading.Event(), dry_run=True
     )
     assert report["documents"] == []
+    exclude = {"exclude": [{"slug": "o/r", "number": 1}, {"slug": "x/y", "number": 2}]}
+    report = triage_pass.run(cfg, conn, client, exclude, threading.Event(), dry_run=True)
+    assert [d["number"] for d in report["documents"]] == [2]
 
 
 def test_build_diff_budget_order_and_binary(repo, tmp_path, monkeypatch):

@@ -320,9 +320,9 @@ holds at most 300 characters of the schema errors.
 
 A run starts only when the user starts it (`triage assess`, or `Assess` and `Assess again` in the
 UI); a sync does not start one. The candidates are the open PRs that are not drafts, not in the
-merge queue, and `new`, `code` or `conversation` stale. The user can choose a subset of these
-three values. If the user names PRs, the candidates are only the named open PRs, also if they are
-fresh, drafts or queued.
+merge queue, and `new`, `code` or `conversation` stale. The user can choose a subset of these three
+values, and leave out some PRs. If the user names PRs, the candidates are only the named open PRs,
+also if they are fresh, drafts or queued.
 
 1. One `git fetch` of the candidates of each repository, as `triage fetch` does.
 2. The conversations, 10 PRs to one GraphQL query, one query at a time. A PR whose head, base
@@ -538,11 +538,12 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   repositories. It is a quick sync, or a full sync with `full: true`; a repository with no full
   sync yet gets a full sync, because a quick sync does not read all facts. One sync runs at a time; a
   second request gets 409. `GET /api/meta` reports progress.
-- `POST /api/assess` with `{slug?, numbers?, stale?, all?}` → starts a triage pass in the background
-  (see "Run"); `numbers` needs `slug`. `stale` holds one or more of `new`, `code` and
-  `conversation`, and limits the candidates to them; it excludes `numbers` and `all`. One pass runs
-  at a time in the server; a second request gets 409. A pass, a sync and a refresh can run at the
-  same time, and a CLI pass runs beside a pass of the server.
+- `POST /api/assess` with `{slug?, numbers?, stale?, all?, exclude?}` → starts a triage pass in the
+  background (see "Run"); `numbers` needs `slug`. `stale` holds one or more of `new`, `code` and
+  `conversation`, and limits the candidates to them; it excludes `numbers` and `all`. `exclude`
+  lists `{slug, number}` of PRs that the pass leaves out; it excludes `numbers`. One pass runs at a
+  time in the server; a second request gets 409. A pass, a sync and a refresh can run at the same
+  time, and a CLI pass runs beside a pass of the server.
   `DELETE /api/assess` stops the pass: the running processes stop, and their PRs are not stored.
   The rows of a pass come through `GET /api/rows?after=`; `rows_version` does not change.
 - `POST /api/refresh/{slug}/{number}` with `{}` → `{row, error}`: refreshes the PR (see "GitHub
@@ -979,14 +980,16 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Assess card.** With no pass, it shows the model, the effort and `model_processes`; the age of
   the oldest last sync, or never; if it is over one hour or never, a warning that a pass skips the
   PRs that changed since sync; a toggle with a count for each of `new`, `code` and `conversation`;
-  the candidates of the chosen kinds, each with its kind; `Start N`, which starts a pass on them;
-  and the last report (see "Run"): start, run time, counts, stop, tokens, cost, failures, skipped
-  PRs and new flags. While a pass runs, it shows the phase, the done count, the elapsed time, an
-  estimate of the time left (the elapsed time for each finished PR times the PRs left), the tokens,
-  the cost, `Stop`, and each PR with its state: running ones first, then failed, skipped, queued and
-  done. A click on a PR shows its row, expanded. The card updates while it is open. In the table,
-  the `#` cell of a PR that the pass has queued or running has a mark. `Assess again` in the
-  expanded row starts a pass at once, with no card.
+  the candidates of the chosen kinds, each with a checkbox and its kind; `All` and `None`, which
+  tick or untick them; `Start N`, which starts a pass on the ticked ones (a PR stays unticked until
+  the page reloads; a candidate that the card does not show yet is not left out); and the last
+  report (see "Run"): start, run time, counts, stop, tokens, cost, failures, skipped PRs and new
+  flags. While a pass runs, it shows the phase, the done count, the elapsed time, an estimate of the
+  time left (the elapsed time for each finished PR times the PRs left), the tokens, the cost,
+  `Stop`, and each PR with its state: running ones first, then failed, skipped, queued and done. A
+  click on a PR shows its row, expanded. The card updates while it is open. In the table, the `#`
+  cell of a PR that the pass has queued or running has a mark. `Assess again` in the expanded row
+  starts a pass at once, with no card.
 - **Sync.** A split button: `Sync` starts a quick sync, and `Full` a full sync. While the GitHub
   reads run, `Sync` is a progress bar: it shows the step, and a fill for the done part of the step,
   or a moving fill if the step has no count. The table then shows the new facts. While the git steps

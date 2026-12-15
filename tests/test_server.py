@@ -722,6 +722,9 @@ def test_assess_runs_in_the_background_and_stops(client, monkeypatch, tmp_path):
     both = {"slug": "o/r", "numbers": [1], "stale": ["code"]}
     assert client.post("/api/assess", json=both).status_code == 400
     assert client.post("/api/assess", json={"stale": ["code"], "all": True}).status_code == 400
+    assert client.post("/api/assess", json={"exclude": [{"slug": "o/r"}]}).status_code == 400
+    one = {"slug": "o/r", "numbers": [1], "exclude": [{"slug": "o/r", "number": 2}]}
+    assert client.post("/api/assess", json=one).status_code == 400
     assert client.post("/api/assess", json={"slug": "o/r", "numbers": [1]}).status_code == 202
     started.wait(5)
     meta = client.get("/api/meta").json()

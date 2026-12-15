@@ -133,7 +133,8 @@ div.bar + div.bar { margin-top: 4px; }
 .assess-controls { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 6px 0; }
 .assess-controls > button { margin-left: auto; }
 .assess-list { max-height: 40vh; margin: 4px 0; padding: 0; overflow: auto; list-style: none; }
-.assess-list li { display: flex; gap: 6px; white-space: nowrap; }
+.assess-list li { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.assess-list input { margin: 0; }
 .assess-list li > span { overflow: hidden; text-overflow: ellipsis; }
 .assess-list .assess-title { flex: 1; }
 .assess-list li > span:last-child { flex-shrink: 0; max-width: 50%; }

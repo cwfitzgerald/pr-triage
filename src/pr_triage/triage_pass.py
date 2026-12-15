@@ -384,8 +384,9 @@ def run(
 ) -> dict:
     """Assess the candidates of `selection` and return the report of the run.
 
-    `selection` is `{slug, numbers, stale, all}`; `numbers` selects only those open PRs of the
-    repository `slug`, and `stale` the kinds of staleness. `progress` gets the status of the run
+    `selection` is `{slug, numbers, stale, all, exclude}`. `numbers` selects only those open PRs of
+    the repository `slug`, `stale` selects the kinds of staleness, and `exclude` lists the
+    `{slug, number}` of PRs to leave out. `progress` gets the status of the run
     (see `_Tracker`) at each change. `cancel` stops the run; the PRs whose process stops are not
     stored.
     """
@@ -404,10 +405,11 @@ def run(
     }
     numbers = set(selection.get("numbers") or ())
     stale = set(selection.get("stale") or db.STALE) | ({"fresh"} if selection.get("all") else set())
-    selected = [
-        (repo, db.candidates(conn, repo.slug, numbers, stale))
-        for repo in cfg.select(selection.get("slug"))
-    ]
+    exclude = {(e["slug"], e["number"]) for e in selection.get("exclude") or ()}
+    selected = []
+    for repo in cfg.select(selection.get("slug")):
+        rows = db.candidates(conn, repo.slug, numbers, stale)
+        selected.append((repo, [r for r in rows if (repo.slug, r["number"]) not in exclude]))
     keys = [(repo.slug, r["number"]) for repo, rows in selected for r in rows]
     tracker = _Tracker(report, progress, keys)
     items = []

@@ -128,6 +128,10 @@ ASSESS_SCHEMA = _object(
         "uniqueItems": True,
     },
     all={"type": "boolean"},
+    exclude={
+        "type": "array",
+        "items": _object(["slug", "number"], slug={"type": "string"}, number=_LINE),
+    },
 )
 _HEAD = {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
 AGENT_SCHEMA = _object(
@@ -585,7 +589,7 @@ def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starle
         return JSONResponse({"started": True}, status_code=202)
 
     async def assess_run(request: Request) -> JSONResponse:
-        """Start a triage pass with `{slug?, numbers?, stale?, all?}`, or stop it with DELETE."""
+        """Start a triage pass (see `ASSESS_SCHEMA`), or stop it with DELETE."""
         if request.method == "DELETE":
             syncer.assess_cancel.set()
             return JSONResponse({"stopping": syncer.assess_progress is not None})
@@ -599,6 +603,8 @@ def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starle
             return JSONResponse({"error": "numbers need a slug"}, status_code=400)
         if body.get("stale") and (body.get("numbers") or body.get("all")):
             return JSONResponse({"error": "stale excludes numbers and all"}, status_code=400)
+        if body.get("exclude") and body.get("numbers"):
+            return JSONResponse({"error": "exclude excludes numbers"}, status_code=400)
         if not syncer.start_assess(body):
             return JSONResponse({"error": "a triage pass is running"}, status_code=409)
         return JSONResponse({"started": True}, status_code=202)

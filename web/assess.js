@@ -14,6 +14,10 @@ const card = h('div', { id: 'assess-card', class: 'sync-card assess-card', popov
 document.body.append(card);
 /** The kinds of staleness that the next pass takes. */
 const chosen = new Set(STALE);
+/** The row keys of the candidates that the user unticked. The next pass leaves them out. */
+const left = new Set();
+/** The candidates of the chosen kinds, as the card shows them. */
+let picked = [];
 /** The last `/api/meta` response, and the rows by key. */
 let meta = null;
 let byKey = new Map();
@@ -25,11 +29,20 @@ const counts = Object.fromEntries(STALE.map((k) => [k, h('span', { class: 'muted
 const toggles = h('div', { class: 'assess-toggles' }, STALE.map((k) => h('label', { class: 'toggle' },
   h('input', { type: 'checkbox', checked: true, onchange: (e) => { (e.target.checked ? chosen.add(k) : chosen.delete(k)); draw(); } }),
   ` ${LABELS.stale[k]} `, counts[k])));
-const start = h('button', { onclick: () => hooks.start({ stale: STALE.filter((k) => chosen.has(k)) }) });
+const start = h('button', { onclick: () => hooks.start({
+  stale: STALE.filter((k) => chosen.has(k)),
+  exclude: picked.filter((r) => left.has(rowKey(r))).map((r) => ({ slug: r.repo, number: r.number })),
+}) });
+/** Ticks or unticks all candidates of the chosen kinds. */
+const tickAll = (on) => {
+  for (const r of picked) on ? left.delete(rowKey(r)) : left.add(rowKey(r));
+  draw();
+};
+const ticks = h('span', null, h('button', { onclick: () => tickAll(true) }, 'All'), ' ', h('button', { onclick: () => tickAll(false) }, 'None'));
 const stop = h('button', { onclick: () => hooks.stop() }, 'Stop');
 const list = h('ul', { class: 'assess-list' });
 const report = h('div', { class: 'assess-report' });
-card.append(facts, h('div', { class: 'assess-controls' }, toggles, start, stop), list, report);
+card.append(facts, h('div', { class: 'assess-controls' }, toggles, ticks, start, stop), list, report);
 
 export const assessCardOpen = () => card.matches(':popover-open');
 
@@ -49,19 +62,28 @@ function swap(el, next) {
 }
 
 /**
- * Shows `lines` in the list `el`. If the PRs are the same, it changes only their states, so that
- * focus stays while the running times change.
+ * Shows `lines` in the list `el`. If the PRs are the same, it changes only their states and
+ * checkboxes, so that focus stays while the running times change.
  */
 function swapList(el, lines) {
-  const same = lines.length === el.children.length && lines.every((l, i) => el.children[i].dataset.key === l.dataset.key);
+  // The candidate list and the run list share `el`; only the first has checkboxes.
+  const same = lines.length === el.children.length
+    && lines.every((l, i) => el.children[i].dataset.key === l.dataset.key && el.children[i].childElementCount === l.childElementCount);
   if (!same) return el.replaceChildren(...lines);
-  lines.forEach((l, i) => el.children[i].lastChild.replaceWith(l.lastChild));
+  lines.forEach((l, i) => {
+    const old = el.children[i];
+    old.lastChild.replaceWith(l.lastChild);
+    const box = old.querySelector('input');
+    if (box) box.checked = l.querySelector('input').checked;
+  });
 }
 
-/** A line of the list: the PR, which opens its row, and a state. */
-function line(key, state, cls) {
+/** A line of the list: a checkbox if `box`, the PR, which opens its row, and a state. */
+function line(key, state, cls, box = false) {
   const name = meta.repos.length > 1 ? key : `#${key.split('#')[1]}`;
   return h('li', { 'data-key': key },
+    box && h('input', { type: 'checkbox', checked: !left.has(key), 'aria-label': `Assess ${name}`,
+      onchange: (e) => { (e.target.checked ? left.delete(key) : left.add(key)); draw(); } }),
     h('button', { onclick: () => hooks.reveal(key) }, name),
     h('span', { class: 'assess-title' }, byKey.get(key)?.title ?? ''),
     h('span', { class: cls ?? 'muted', title: state }, state));
@@ -73,7 +95,7 @@ function draw() {
   const since = (iso) => duration((now - Date.parse(iso)) / 1000);
   const run = meta.assess;
   const s = meta.assess_settings;
-  toggles.hidden = start.hidden = !!run;
+  toggles.hidden = ticks.hidden = start.hidden = !!run;
   stop.hidden = !run;
   if (run) {
     const eta = assessEta(run, now);
@@ -96,16 +118,17 @@ function draw() {
   }
   const candidates = [...byKey.values()].filter(assessCandidate);
   for (const k of STALE) counts[k].textContent = candidates.filter((r) => r.stale === k).length;
-  const picked = candidates.filter((r) => chosen.has(r.stale));
-  start.textContent = `Start ${picked.length}`;
-  start.disabled = picked.length === 0;
+  picked = candidates.filter((r) => chosen.has(r.stale));
+  const ticked = picked.filter((r) => !left.has(rowKey(r))).length;
+  start.textContent = `Start ${ticked}`;
+  start.disabled = ticked === 0;
   const synced = meta.repos.some((r) => !r.last_sync_at) ? null : meta.repos.map((r) => r.last_sync_at).sort()[0];
   const old = !synced || (now - Date.parse(synced)) / 1000 > OLD_SYNC;
   swap(facts, h('dl', null,
     s && fact('Model', `${s.model} · effort ${s.effort} · ${s.processes} at a time`),
     fact('Last sync', h('span', { class: old ? 'bad' : null }, synced ? `${age(synced, now)} ago` : 'never',
       old && '. A pass skips the PRs that changed since sync; sync first.'))));
-  swapList(list, picked.map((r) => line(rowKey(r), LABELS.stale[r.stale])));
+  swapList(list, picked.map((r) => line(rowKey(r), LABELS.stale[r.stale], null, true)));
   const last = meta.last_assess;
   if (!last) {
     report.replaceChildren();
