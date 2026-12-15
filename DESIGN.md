@@ -398,8 +398,8 @@ The current assessment of a PR is the newest one. `stale` is one of:
 
 ### Review
 
-The triage pass reads many PRs and does not run code. For one PR that needs more, the expanded row
-has "Copy review prompt". The prompt names `.claude/skills/pr-review/SKILL.md` by absolute path and
+The triage pass reads many PRs and does not run code. For one PR that needs more, the side column
+of the discussion tab has "Copy review prompt". The prompt names `.claude/skills/pr-review/SKILL.md` by absolute path and
 the PR, for a Claude Code session that the user starts. That session reviews the PR as an adversary,
 can build and run its code in a workspace of its own, and gives its report to the user in the
 session. It writes no assessment, and it gets no assessment as input.
@@ -764,7 +764,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   `· need`; its hover is `why`. An override has no `need`. Without an assessment, and on a draft,
   it shows `mech_waiting` in the weaker style.
   Flags shows chips: `Trivial` (green), `Serious` (red), `Injection?` (red), `Superseded by #N` or
-  `Duplicate of #N` (a link to the row if the table has it, else to GitHub), and `N findings`.
+  `Duplicate of #N` (a link that opens that PR in the review dialog if the table has it, else to
+  GitHub), and `N findings`.
   The hover gives the reason, the quote or the finding texts. On a PR whose author is no
   maintainer and has no triage permission, `Trivial` and `Serious` take the weaker style, and the
   hover says that they are a claim of the model. The key of the column is the list of its flags.
@@ -797,6 +798,21 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   with its text, caret and focus. A box of the bulk bar does not close for the panel.
   - **Discussion.** The description, comments, reviews and inline threads as cards, oldest first,
     in one column that is centered in a wide panel.
+    A side column at the right, which scrolls apart from the cards, has the triage of the PR; below
+    a panel width of 900 px it goes above the cards, at most 40% of the height. It shows the summary,
+    Waiting on as in the table with the wait in days and `why` in full, the true verdicts with their
+    reasons, the injection quote and the close link, and the findings (`path:line`, then the text);
+    the user controls (note, waiting override, snooze, pin, `Copy review prompt`, and `Assess again`,
+    which runs the pass on this PR); facts (requests, approvals, change requests, review decision,
+    CI, merge state and conflict files, lines by class and files, labels, opened, wait start,
+    closed, stale, `Assessed` with date, model, run time and cost, the files of the diff that the
+    model did not read, with the list on hover, and the assessed head if it is not the head); and
+    the history, one line for each assessment (date, model, waiting on, flags) that opens to the
+    summary and the findings. A loaded history stays until the row gets a new assessment. The
+    column is rebuilt when the row changes; it keeps unsaved text, its scroll and the focus. A read
+    of the discussion does not touch it and leaves it usable. The note saves when it loses the
+    focus; other unsaved text goes when the panel shows another PR. A save shows `saved` in the
+    column, and if the PR leaves the table, a notice offers to undo it.
     After the description, one card, closed at first (`AI review · Review #N · K findings`, or
     `AI chat`), holds the private AI threads of the selected AI conversation that are not on a
     GitHub comment; the AI threads of a GitHub comment show below that comment.
@@ -968,13 +984,8 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   non-draft PRs with a configured queue command, green CI, no conflicts, GitHub approval and
   your approval of the current head. It excludes queued and snoozed PRs.
 - **Row.** The number, and a GitHub icon at the right of the title cell, link to the PR on GitHub in
-  a new tab. A click on the title or on the rest of the row opens the expanded area: the findings
-  (`path:line`, then the text), the flags with their reasons, the injection quote and the close
-  link, the summary; the facts that have no column, with `Diff read` (complete, or the files left
-  out) and `Assessed` (date, model, run time and cost); the user controls (note, waiting override,
-  snooze, pin, `Copy review prompt`, `Assess again`, which runs the pass on this PR); and the
-  history, one line for each assessment (date, model, waiting on, flags) that opens to the summary
-  and the findings. `why` shows only on the Waiting on hover.
+  a new tab. A click on the title or on the rest of the row, or Enter on a focused row, opens the
+  review dialog at the discussion.
 - **Assess.** Next to Sync, `Assess N` shows the N candidates of the triage pass. A click opens
   the Assess card below it; a click outside the card, Escape or a second click closes it. While a
   pass runs, the button shows `Assessing D/T` with a fill and `Stop`, and the table loads each new
@@ -990,9 +1001,9 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   flags. While a pass runs, it shows the phase, the done count, the elapsed time, an estimate of the
   time left (the elapsed time for each finished PR times the PRs left), the tokens, the cost,
   `Stop`, and each PR with its state: running ones first, then failed, skipped, queued and done. A
-  click on a PR shows its row, expanded. The card updates while it is open. In the table, the `#`
-  cell of a PR that the pass has queued or running has a mark. `Assess again` in the expanded row
-  starts a pass at once, with no card.
+  click on a PR opens it in the review dialog. The card updates while it is open. In the table, the
+  `#` cell of a PR that the pass has queued or running has a mark. `Assess again` in the side
+  column of the discussion starts a pass at once, with no card.
 - **Sync.** A split button: `Sync` starts a quick sync, and `Full` a full sync. While the GitHub
   reads run, `Sync` is a progress bar: it shows the step, and a fill for the done part of the step,
   or a moving fill if the step has no count. The table then shows the new facts. While the git steps

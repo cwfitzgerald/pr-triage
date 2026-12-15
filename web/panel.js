@@ -7,6 +7,7 @@ import { assigneesButton } from './cells.js';
 import { diffTab } from './diff.js';
 import { renderDiscussion, readerState, restoreScroll, editButton, freshness } from './discussion.js';
 import { makeReview, reviewButtons, closePanelBox } from './review.js';
+import { renderSide, keepEdits } from './detail.js';
 
 const TABS = [{ id: 'discussion', label: 'Discussion' }, { id: 'diff', label: 'Diff' }];
 const panel = document.getElementById('panel');
@@ -15,10 +16,11 @@ panel.addEventListener('cancel', (event) => {
   escapePanel();
 });
 /**
- * The open PR as `{row, bodies, buttons, load, rv, title, titleEdit}`. `bodies` holds the element of
- * each tab, `load` names the newest read of the diff, `rv` is the review state, and `title` and
- * `titleEdit` are the title in the header and its Edit button. The diff tab adds the commit that
- * it shows (see `diffTab`).
+ * The open PR as `{row, bodies, buttons, load, rv, title, titleEdit, side, sideScroll}`. `bodies`
+ * holds the element of each tab, `load` names the newest read of the diff, `rv` is the review state,
+ * `title` and `titleEdit` are the title in the header and its Edit button, `side` is the side column
+ * of the discussion tab, and `sideScroll` its scroll while the tab hides. The diff tab adds the
+ * commit that it shows (see `diffTab`).
  */
 let current = null;
 /** The tab that shows. */
@@ -78,7 +80,10 @@ export function openPanel(row, ctx, id) {
     closeBoxes();
     mark(false);
   }
-  const bodies = new Map(TABS.map((t) => [t.id, h('div', { class: `panel-body tab-${t.id}` }, h('p', { class: 'muted pad' }, 'Loading.'))]));
+  const side = renderSide(row, ctx);
+  const loading = () => [h('p', { class: 'muted pad' }, 'Loading.')];
+  const bodies = new Map(TABS.map((t) => [t.id, h('div', { class: `panel-body tab-${t.id}` },
+    t.id === 'discussion' ? h('div', { class: 'disc-wrap' }, h('div', { class: 'disc' }, loading()), side) : loading())]));
   const buttons = new Map(TABS.map((t) => [t.id, h('button', { role: 'tab', onclick: () => select(t.id) }, t.label)]));
   // A write that ends after the panel shows another PR changes nothing in the panel.
   const rv = makeReview(row, ctx, (data) => current?.rv === rv && showDiscussion(data));
@@ -88,7 +93,7 @@ export function openPanel(row, ctx, id) {
   const titleEdit = editButton(rv, 'title', 'Edit the title', () => rv.row.title, title,
     (text, base) => rv.post('title', { base, title: text.replaceAll('\n', ' ').trim() }), { rows: 1, line: true, placeholder: 'Title' });
   titleEdit.hidden = true;
-  const mine = current = { row, bodies, buttons, rv, title, titleEdit, showAgent };
+  const mine = current = { row, bodies, buttons, rv, title, titleEdit, showAgent, side };
   rv.reread = () => readDiscussion(mine, true);
   rv.showDiff = () => { if (current === mine && tab !== 'diff') select('diff'); };
   rv.showDiscussion = () => { if (current === mine && tab !== 'discussion') select('discussion'); };
@@ -157,23 +162,80 @@ function showTitle(el, row) {
 const assignees = (row, ctx) => assigneesButton(row, ctx, 'nobody', 'Assigned');
 
 /**
- * Shows a new version of the row in the panel header, if the panel is open for that PR, and reads
- * again each tab that it makes old (see `changed`).
+ * Shows a new version of the row in the panel header and the side column, if the panel is open for
+ * that PR, and reads again each tab that it makes old (see `changed`). The side column is rebuilt
+ * only for a row that differs, or with `force`.
  */
-export function updatePanel(row, ctx) {
+export function updatePanel(row, ctx, force = false) {
   if (panelKey() !== rowKey(row)) return;
   const read = changed(current.row, row);
+  const same = !force && JSON.stringify(current.row) === JSON.stringify(row);
   current.row = current.rv.row = row;
   showTitle(current.title, row);
   panel.querySelector('.panel-assignees').replaceWith(assignees(row, ctx));
   current.rv.refresh();
   if (current.rv.data) panel.querySelector('.disc-age')?.replaceWith(freshness(current.rv.data, current.rv));
+  if (!same) replaceSide(renderSide(row, ctx));
   const mine = current;
   mine.rv.loaded.then(() => current === mine && load(false, read));
 }
 
+/** The names of the fields of the side column that each user state field comes from. */
+const SIDE_FIELDS = { note: ['note'], override_waiting_on: ['kind', 'who', 'why'], snoozed_until: ['snooze'] };
+
+/**
+ * Takes the marks of unsaved text off the fields that the user state `body` saved for the PR `key`,
+ * so that they show the value of the server. A note that changed since the send keeps its mark.
+ */
+export function sideSaved(key, body) {
+  if (panelKey() !== key) return;
+  for (const name of Object.keys(body).flatMap((k) => SIDE_FIELDS[k] ?? [])) {
+    const el = current.side.querySelector(`[name="${name}"]`);
+    if (el && (name !== 'note' || el.value === body.note)) delete el.dataset.dirty;
+  }
+}
+
+/** Shows `saved` in the side column for a moment, if the panel shows the PR `key`. */
+export function showSaved(key) {
+  const saved = panelKey() === key && current.side.querySelector('.saved');
+  if (!saved) return;
+  saved.hidden = false;
+  setTimeout(() => { saved.hidden = true; }, 2000);
+}
+
 /** A body of the tab `id` with the nodes. */
 const tabBody = (id, nodes) => h('div', { class: `panel-body tab-${id}`, hidden: tab !== id }, nodes);
+
+/**
+ * Puts the bar and the list of `renderDiscussion`, or a message in place of the list, into the
+ * discussion tab `body`. The side column stays as it is.
+ */
+function setDiscussion(body, nodes) {
+  const [bar, list] = nodes[0]?.classList?.contains('dbar') ? nodes : [null, h('div', { class: 'disc' }, nodes)];
+  body.querySelector(':scope > .dbar')?.remove();
+  if (bar) body.prepend(bar);
+  body.querySelector('.disc').replaceWith(list);
+}
+
+/**
+ * Puts a new side column in place of the current one. It keeps unsaved text, the scroll, and the
+ * focus: on the field of the same name, else on the control at the same place.
+ */
+function replaceSide(side) {
+  const old = current.side;
+  keepEdits(old, side);
+  const focused = old.contains(document.activeElement) ? document.activeElement : null;
+  const controls = (el) => [...el.querySelectorAll('a, button, input, select, textarea, summary')];
+  const at = controls(old).indexOf(focused);
+  const scroll = old.checkVisibility() ? old.scrollTop : current.sideScroll ?? 0;
+  old.replaceWith(side);
+  side.scrollTop = scroll;
+  current.side = side;
+  if (!focused) return;
+  const next = (focused.name && side.querySelector(`[name="${CSS.escape(focused.name)}"]`)) || controls(side)[at];
+  next?.focus({ preventScroll: true });
+  if (next?.tagName === 'TEXTAREA') next.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+}
 
 /**
  * Shows a discussion response in the discussion tab, the diff threads and the header. The reader
@@ -184,11 +246,9 @@ function showDiscussion(data) {
   rv.data = data;
   rv.refresh();
   current.titleEdit.hidden = data.body == null;
-  const old = bodies.get('discussion');
-  const state = old.inert ? null : readerState(old);
-  const body = tabBody('discussion', renderDiscussion(data, rv, state));
-  old.replaceWith(body);
-  bodies.set('discussion', body);
+  const body = bodies.get('discussion');
+  const state = readerState(body);
+  setDiscussion(body, renderDiscussion(data, rv, state));
   body.reader = state;
   // The AI cards fill before the scroll returns, because the scroll can follow one of them.
   rv.agent?.refreshComments?.();
@@ -216,28 +276,28 @@ function readDiscussion(mine, fresh) {
   const apply = rv.begin(true);
   return getJson(`api/discussion/${row.repo}/${row.number}${fresh ? '?fresh=1' : ''}`).then(apply, (e) => {
     if (current !== mine) return;
-    const old = bodies.get('discussion');
+    const body = bodies.get('discussion');
     if (rv.data) {
-      old.classList.remove('loading');
+      body.querySelector('.disc').classList.remove('loading');
       return rv.ctx.flash(e.message);
     }
-    const body = tabBody('discussion', failed(e));
-    old.replaceWith(body);
-    bodies.set('discussion', body);
+    setDiscussion(body, failed(e));
   });
 }
 
 function select(id) {
   const was = current.bodies.get(tab);
   if (tab !== id && !was.hidden) {
-    // A hidden tab has no layout, so the reader state is kept when it hides.
+    // A hidden tab has no layout, so the reader state and the scroll of the side column are kept when it hides.
     was.reader = readerState(was);
+    if (tab === 'discussion') current.sideScroll = current.side.scrollTop;
     current.rv.closeBoxes?.();
   }
   tab = id;
   for (const [k, b] of current.buttons) b.setAttribute('aria-selected', String(k === id));
   for (const [k, body] of current.bodies) body.hidden = k !== id;
   restoreScroll(current.bodies.get(id), current.bodies.get(id).reader);
+  if (id === 'discussion') current.side.scrollTop = current.sideScroll ?? 0;
 }
 
 /**
@@ -247,7 +307,8 @@ function select(id) {
 function load(fresh, tabs = { diff: true, discussion: true }) {
   const mine = current;
   const { row, bodies, rv } = mine;
-  for (const [id, body] of bodies) if (tabs[id] && body.querySelector('.dbar')) body.classList.add('loading');
+  // The side column of the discussion stays usable while the list reads again.
+  for (const [id, body] of bodies) if (tabs[id] && body.querySelector('.dbar')) (id === 'discussion' ? body.querySelector('.disc') : body).classList.add('loading');
   if (tabs.discussion) readDiscussion(mine, fresh);
   if (!tabs.diff) return;
   rv.closeBoxes?.();

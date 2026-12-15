@@ -6,9 +6,8 @@ import {
   assessButton, assessCandidate, assessMarks, legacyDrafts, latest,
 } from './model.js';
 import { CELLS } from './cells.js';
-import { renderDetail } from './detail.js';
 import { h, postJson } from './dom.js';
-import { openPanel, escapePanel, panelKey, updatePanel, stepPanel } from './panel.js';
+import { openPanel, escapePanel, panelKey, updatePanel, stepPanel, sideSaved, showSaved } from './panel.js';
 import { openAssign } from './assign.js';
 import { renderSync, wireSync, syncCardOpen } from './sync.js';
 import { renderAssessCard, wireAssess, assessCardOpen } from './assess.js';
@@ -31,8 +30,6 @@ const app = {
   state: makeState(),
   /** Column order and widths for the whole tool, as made by `makeLayout`. Not part of a view. */
   layout: makeLayout(null),
-  /** Keys of rows with the expanded area open. */
-  expanded: new Set(),
   /** `group column=value` ids of collapsed groups. */
   collapsed: new Set(),
   /** Keys of the rows that pass the current filters. */
@@ -47,11 +44,6 @@ const app = {
   anchor: null,
   /** Loaded assessment history by row key: `{assessments}` or `{error}`. */
   history: new Map(),
-  /**
-   * Built expanded areas by row key, as `{row, node, cols}`. An area is rebuilt when its row object
-   * or the shown columns change; the rebuilt area keeps unsaved text (see `keepEdits`).
-   */
-  details: new Map(),
   /** A hue for each area, spread evenly over the sorted areas. */
   areaHues: new Map(),
   /** The `rows_version` of `/api/meta` when the rows loaded. */
@@ -71,6 +63,8 @@ const permissions = () => Object.fromEntries((app.meta?.repos ?? []).map((r) => 
 const ctx = () => ({
   me: app.meta?.me, now: Date.now(), today: localDate(Date.now()), permissions: permissions(), patch, areaHue: (a) => app.areaHues.get(a) ?? 0,
   openPanel: (row, tab) => openPanel(row, ctx(), tab),
+  root: app.meta?.root, history: app.history, loadHistory,
+  assess: (row) => startAssess({ slug: row.repo, numbers: [row.number] }),
   agent: (row) => app.agents[rowKey(row)],
   agentChanged: (row, turn) => {
     const key = rowKey(row);
@@ -114,10 +108,14 @@ async function api(method, path, body) {
 const rowPath = (row) => `${row.repo.split('/').map(encodeURIComponent).join('/')}/${row.number}`;
 
 function setRows(rows) {
+  // A loaded history stays while the row has the same assessment.
+  for (const r of rows) {
+    const key = rowKey(r);
+    if (app.byKey.get(key)?.assessment?.assessed_at !== r.assessment?.assessed_at) app.history.delete(key);
+  }
   app.rows = rows;
   app.byKey.clear();
   for (const r of rows) app.byKey.set(rowKey(r), r);
-  app.history.clear();
   const areas = [...new Set(rows.flatMap((r) => r.areas ?? []))].sort();
   app.areaHues = new Map(areas.map((a, i) => [a, Math.round((i * 360) / areas.length + 200) % 360]));
 }
@@ -217,26 +215,24 @@ async function changeAssignee(row, login, assigned) {
 }
 
 /**
- * Sends a change of the user state of a row. For a change from the expanded area (`fromDetail`),
- * the area shows "saved", and if the row leaves the list, a notice offers to undo the change.
+ * Sends a change of the user state of a row. For a change from the side column of the panel
+ * (`fromSide`), the column shows "saved", and if the row leaves the list, a notice offers to undo
+ * the change.
  */
-async function patch(row, body, fromDetail = false) {
+async function patch(row, body, fromSide = false) {
   const key = rowKey(row);
   const before = Object.fromEntries(Object.keys(body).map((k) => [k, row.user?.[k] ?? null]));
   const wasShown = app.shown.has(key);
   try {
     const next = await api('PATCH', `api/user-state/${rowPath(row)}`, body);
+    if (fromSide) sideSaved(key, body);
     replaceRow(next);
   } catch (e) {
     flash(e.message);
     return;
   }
-  if (!fromDetail) return;
-  const saved = app.details.get(key)?.node.querySelector('.saved');
-  if (saved) {
-    saved.hidden = false;
-    setTimeout(() => { saved.hidden = true; }, 2000);
-  }
+  if (!fromSide) return;
+  showSaved(key);
   if (wasShown && !app.shown.has(key)) {
     const what = 'snoozed_until' in body || 'snooze_until_change' in body ? 'Snoozed' : 'Changed';
     notice(`${what} #${row.number}; it left the list.`, () => patch(app.byKey.get(key), before));
@@ -250,9 +246,8 @@ async function loadHistory(row) {
   } catch (e) {
     app.history.set(key, { error: e.message });
   }
-  const d = app.details.get(key);
-  if (d) d.row = null;
-  render();
+  const fresh = app.byKey.get(key);
+  if (fresh) updatePanel(fresh, ctx(), true);
 }
 
 async function loadLayout() {
@@ -426,68 +421,25 @@ function renderBody(rows, c) {
     }
     for (const [i, r] of g.rows.entries()) {
       const key = rowKey(r);
-      const open = app.expanded.has(key);
       app.visible.push(key);
       out.push(h('tr', {
-        class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${open ? ' open' : ''}${key === panelKey() ? ' paneled' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
-        'aria-expanded': String(open),
+        class: `row stale-${r.stale}${i % 2 ? ' alt' : ''}${key === panelKey() ? ' paneled' : ''}${isSnoozed(r, c.today) ? ' snoozed' : ''}`, 'data-key': key, tabindex: 0,
       }, h('td', { class: selTd }, h('input', { type: 'checkbox', class: 'sel', 'aria-label': `Select #${r.number}` })), cols.map((col) => h('td', { class: tdClass[col.id] }, col.id === 'title' ? CELLS.title(r, c) : h('span', { class: 'cell' }, CELLS[col.id](r, c)))), h('td', { class: 'filler' })));
-      if (open) out.push(h('tr', { class: 'detail' }, h('td', { colspan: span }, detailFor(r))));
     }
   }
   $('empty').hidden = rows.length > 0;
-  // Focus in an expanded area moves to the same field of the rebuilt area.
-  const focused = document.activeElement;
-  const focusKey = focused?.name && focused.closest('tr.detail')?.previousElementSibling?.dataset.key;
   tbody.replaceChildren(...out);
-  if (focusKey && document.activeElement !== focused) app.details.get(focusKey)?.node.querySelector(`[name="${focused.name}"]`)?.focus();
-}
-
-const detailCtx = {
-  get me() { return app.meta?.me; },
-  get root() { return app.meta?.root; },
-  patch,
-  loadHistory,
-  history: app.history,
-  rowsByKey: app.byKey,
-  cols: () => app.state.cols,
-  get permissions() { return permissions(); },
-  reveal,
-  assess: (row) => startAssess({ slug: row.repo, numbers: [row.number] }),
-};
-
-function detailFor(row) {
-  const key = rowKey(row);
-  const cols = app.state.cols.join();
-  const d = app.details.get(key);
-  if (d?.row === row && d.cols === cols) return d.node;
-  const node = renderDetail(row, detailCtx);
-  if (d) keepEdits(d.node, node);
-  app.details.set(key, { row, node, cols });
-  return node;
-}
-
-/** Copies the unsaved text of the named fields of an old expanded area to its rebuilt area. */
-function keepEdits(from, to) {
-  for (const el of from.querySelectorAll('[name][data-dirty]')) {
-    const t = to.querySelector(`[name="${el.name}"]`);
-    if (!t) continue;
-    t.value = el.value;
-    t.dataset.dirty = '';
-  }
 }
 
 /**
- * Opens the row with the key, scrolls to it and marks it for a moment. A row that the list does not
- * show is found with a search for its reference; a collapsed group that holds it opens.
+ * Opens the PR with the key in the panel, and scrolls to its row and marks it for a moment if the
+ * table shows it. A collapsed group that holds it opens.
  */
 function reveal(key) {
   const row = app.byKey.get(key);
   if (!row) return;
-  if (app.state.group) app.collapsed.delete(`${app.state.group}=${groupKey(row, app.state.group, ctx())}`);
-  app.expanded.add(key);
-  if (app.shown.has(key)) render();
-  else setState({ search: key });
+  if (app.state.group && app.collapsed.delete(`${app.state.group}=${groupKey(row, app.state.group, ctx())}`)) render();
+  if (panelKey() !== key) openPanel(row, ctx(), 'discussion');
   const tr = tbody.querySelector(`tr[data-key="${CSS.escape(key)}"]`);
   if (!tr) return;
   tr.scrollIntoView({ block: 'center' });
@@ -823,7 +775,7 @@ function onBodyClick(e) {
     app.anchor = key;
     return;
   }
-  if (e.target.closest('a, button, input, select, textarea, label, summary, tr.detail')) return;
+  if (e.target.closest('a, button, input, select, textarea, label, summary')) return;
   const g = e.target.closest('tr.group');
   if (g) {
     const id = g.dataset.group;
@@ -833,9 +785,7 @@ function onBodyClick(e) {
   }
   const tr = e.target.closest('tr.row');
   if (!tr || getSelection().toString()) return;
-  const key = tr.dataset.key;
-  if (!app.expanded.delete(key)) app.expanded.add(key);
-  render();
+  openPanel(app.byKey.get(tr.dataset.key), ctx(), 'discussion');
 }
 
 async function saveView() {
@@ -912,7 +862,7 @@ function wireToolbar() {
     document.documentElement.dataset.theme = theme.value;
     localStorage.setItem('pr-triage.theme', theme.value);
   });
-  // The expanded area and the empty-list message are as wide as the visible part of the table, so they can center in it.
+  // The empty-list message is as wide as the visible part of the table, so it can center in it.
   // The bulk bar centers in it too.
   const scroll = $('scroll');
   new ResizeObserver(() => $('work').style.setProperty('--view-width', `${scroll.clientWidth}px`)).observe(scroll);
@@ -922,13 +872,9 @@ function wireToolbar() {
   tbody.addEventListener('click', onBodyClick);
   // A shift-click on a checkbox selects rows, not text.
   tbody.addEventListener('mousedown', (e) => e.shiftKey && e.target.closest('td.col-select') && e.preventDefault());
-  // Enter on a focused row toggles its expanded area, and focus stays on the rebuilt row.
+  // Enter on a focused row opens its PR in the panel.
   tbody.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || !e.target.matches('tr.row')) return;
-    const key = e.target.dataset.key;
-    if (!app.expanded.delete(key)) app.expanded.add(key);
-    render();
-    tbody.querySelector(`tr[data-key="${CSS.escape(key)}"]`)?.focus();
+    if (e.key === 'Enter' && e.target.matches('tr.row')) openPanel(app.byKey.get(e.target.dataset.key), ctx(), 'discussion');
   });
 
   document.addEventListener('click', (e) => {

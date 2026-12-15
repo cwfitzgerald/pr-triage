@@ -1,9 +1,9 @@
-// The expanded area of a row: findings, flags, summary, facts, history and user controls.
+// The side column of the discussion tab: the assessment, the user controls, facts and history.
 // Assessment text is untrusted model output, so it renders as text, never as markdown.
 
 import { h, shortDate } from './dom.js';
-import { LABELS, rowKey, valueLabel, COL, waitStart, mergeKey, snoozeThrough, outsideAuthor, flagKeys, duration, costText } from './model.js';
-import { people, labelPills, plusMinus, closeLink, CLAIM } from './cells.js';
+import { LABELS, rowKey, valueLabel, COL, waitStart, waitDays, mergeKey, snoozeThrough, outsideAuthor, flagKeys, duration, costText, effWaiting, plural } from './model.js';
+import { CELLS, people, labelPills, plusMinus, closeLink, CLAIM } from './cells.js';
 
 /** A titled section, or null if it has no content. */
 function section(title, ...body) {
@@ -20,23 +20,28 @@ function findings(row) {
     f.path && h('code', null, f.line != null ? `${f.path}:${f.line}` : f.path), f.path && ' ', f.text))));
 }
 
-/** The verdicts with their reasons, the injection quote and the close link. */
-function flags(row, ctx) {
+/**
+ * The summary, the waiting state with its reason and wait, and the verdicts with their reasons, the
+ * injection quote and the close link.
+ */
+function assessment(row, ctx) {
   const a = row.assessment;
-  if (!a) return h('section', null, h('p', { class: 'muted' }, 'No assessment.'));
+  const w = effWaiting(row, ctx);
+  const days = waitDays(row, ctx);
   const claim = outsideAuthor(row) && h('span', { class: 'muted' }, ` ${CLAIM}`);
-  const verdict = (v, label) => v && lead(`${label}: ${v.verdict ? 'yes' : 'no'}.`, v.reason, v.verdict && claim);
-  return section('Flags',
-    verdict(a.trivial, 'Trivial'),
-    verdict(a.serious_fix, 'Serious fix'),
-    a.injection?.verdict && lead('Injection?', h('q', null, a.injection.quote)),
-    a.close && a.close.kind !== 'none' && a.close.by && lead(a.close.kind === 'duplicate' ? 'Duplicate of' : 'Superseded by',
-      closeLink(row, ctx, `#${Number(a.close.by)}`), a.close.reason && ` ${a.close.reason}`));
-}
-
-function summary(row) {
-  const s = row.assessment?.summary;
-  return s ? section('Summary', h('p', null, s)) : null;
+  const verdict = (v, label) => v?.verdict && lead(`${label}.`, v.reason, claim);
+  return section('Assessment',
+    a ? h('p', { class: 'summary' }, a.summary) : h('p', { class: 'muted' }, 'No assessment.'),
+    h('p', { class: 'side-waiting' }, h('span', { class: 'muted' }, 'Waiting on '), CELLS.waiting(row, ctx),
+      days != null && h('span', { class: 'muted' }, ` for ${days}d`)),
+    w?.why && h('p', { class: 'why' }, w.why),
+    a && [
+      verdict(a.trivial, 'Trivial'),
+      verdict(a.serious_fix, 'Serious fix'),
+      a.injection?.verdict && lead('Injection?', h('q', null, a.injection.quote)),
+      a.close && a.close.kind !== 'none' && a.close.by && lead(a.close.kind === 'duplicate' ? 'Duplicate of' : 'Superseded by',
+        closeLink(row, ctx, `#${Number(a.close.by)}`), a.close.reason && ` ${a.close.reason}`),
+    ]);
 }
 
 function history(row, ctx) {
@@ -62,42 +67,36 @@ const flagNames = (a) => flagKeys({ assessment: a }).map((k) => (k === 'findings
 const reviewPrompt = (row, root) =>
   `Read ${root}/.claude/skills/pr-review/SKILL.md and do the review that it describes for ${row.repo}#${row.number}.`;
 
-/** Facts with no visible column. `col` names the column that already shows a fact. */
+/** The facts that help a triage decision. */
 function facts(row, ctx) {
   const a = row.assessment;
   const start = waitStart(row, ctx);
-  const shown = new Set(ctx.cols());
   const logins = (xs) => (xs?.length ? people(xs, ctx, row.repo) : null);
-  const pm = (x) => (x && (x.add || x.del) ? plusMinus(x) : null);
   const files = row.conflict_files ?? [];
+  const loc = [['source', row.loc?.source], ['test', row.loc?.test], ['generated', row.loc?.generated]]
+    .filter(([, x]) => x && (x.add || x.del)).map(([k, x]) => h('span', { class: 'block' }, plusMinus(x), ` ${k}`));
+  const omitted = a?.meta?.omitted ?? [];
   const pairs = [
-    ['Labels', labelPills(row), 'labels'],
     ['Requested', logins(row.review_requests)],
-    ['Approved', logins((row.approvals ?? []).map((x) => x.login)), 'approvals'],
-    ['Changes req.', logins(row.changes_requested), 'approvals'],
-    ['Decision', row.review_decision && valueLabel(COL.approvals, row.review_decision), 'approvals'],
-    ['Source', pm(row.loc?.source), 'loc'],
-    ['Test', pm(row.loc?.test), 'tloc'],
-    ['Generated', pm(row.loc?.generated), 'gloc'],
-    ['Files', row.files_changed],
-    ['Base', row.base_ref],
-    ['Merge', valueLabel(COL.mergeable, mergeKey(row)), 'mergeable'],
+    ['Approved', logins((row.approvals ?? []).map((x) => x.login))],
+    ['Changes req.', logins(row.changes_requested)],
+    ['Decision', row.review_decision && valueLabel(COL.approvals, row.review_decision)],
+    ['CI', row.ci?.state && row.ci.state !== 'none' && `${row.ci.state}${row.ci.failed ? `, ${row.ci.failed} failed` : ''}`],
+    ['Merge', valueLabel(COL.mergeable, mergeKey(row))],
     ['Conflicts', files.length ? h('span', null, files.map((f) => h('code', { class: 'block' }, f))) : null],
+    ['Lines', loc.length ? [loc, row.files_changed != null && h('span', { class: 'block muted' }, plural(row.files_changed, 'file'))] : null],
+    ['Labels', row.labels?.length ? labelPills(row) : null],
+    ['Opened', shortDate(row.created_at)],
     ['Wait since', start && `${shortDate(start.since)} (${LABELS.waitRule[start.rule] ?? start.rule ?? ''})`],
-    ['Wait inferred from events', row.mech_waiting && (LABELS.waiting[row.mech_waiting] ?? row.mech_waiting)],
-    ['CI', row.ci?.state && row.ci.state !== 'none' && `${row.ci.state}${row.ci.failed ? `, ${row.ci.failed} failed` : ''}`, 'ci'],
-    ['Agent', row.agent_disclosure && (LABELS.agent[row.agent_disclosure] ?? row.agent_disclosure), 'agent'],
-    ['Opened', shortDate(row.created_at), 'opened'],
-    ['Activity', shortDate(row.last_human_activity_at)],
-    ['Closed', shortDate(row.closed_at), 'closed'],
-    ['Head', row.head_sha && h('code', { title: row.head_sha }, row.head_sha.slice(0, 10))],
-    ['Stale', row.stale && row.stale !== 'fresh' && valueLabel(COL.stale, row.stale), 'stale'],
-    ['Diff read', a?.meta && (a.meta.diff_complete ? 'complete' : a.meta.diff_error ? `not read: ${a.meta.diff_error}`
-      : h('span', null, `${a.meta.omitted.length} files left out`, a.meta.omitted.map((o) => h('code', { class: 'block', title: `${o.class}, +${o.add} \u2212${o.del}, ${o.why}` }, o.path))))],
+    ['Closed', shortDate(row.closed_at)],
+    ['Stale', row.stale && row.stale !== 'fresh' && valueLabel(COL.stale, row.stale)],
     ['Assessed', a && [shortDate(a.assessed_at), a.model, a.meta?.duration_ms != null && duration(a.meta.duration_ms / 1000),
       a.meta?.cost_usd != null && costText(a.meta.cost_usd)].filter(Boolean).join(' · ')],
+    ['Not read', a?.meta && (a.meta.diff_error ? a.meta.diff_error
+      : omitted.length ? h('span', { title: omitted.map((o) => `${o.path} (${o.class}, +${o.add} \u2212${o.del}, ${o.why})`).join('\n') },
+        `${plural(omitted.length, 'file')} of the diff`) : null)],
     ['Assessed head', a?.head_sha && a.head_sha !== row.head_sha && h('code', { title: a.head_sha }, a.head_sha.slice(0, 10))],
-  ].filter(([, v, col]) => v != null && v !== '' && v !== false && !(col && shown.has(col)));
+  ].filter(([, v]) => v != null && v !== '' && v !== false);
   return section('Facts', h('dl', { class: 'facts' }, pairs.map(([k, v]) => [h('dt', null, k), h('dd', null, v)])));
 }
 
@@ -105,7 +104,7 @@ const WAITING_KINDS = ['maintainer', 'author', 'external', 'nobody'];
 
 /**
  * Controls for the user state. Each control sends a `PATCH` of its own fields. Text fields have a
- * `name`, and an edit marks them `data-dirty`, so the app can keep unsaved text when it rebuilds the area.
+ * `name`, and an edit marks them `data-dirty`, so the panel can keep unsaved text when it rebuilds the column.
  */
 function controls(row, ctx) {
   const u = row.user ?? {};
@@ -133,6 +132,7 @@ function controls(row, ctx) {
     title: 'Copies a prompt for a Claude Code session.',
     onclick: async () => {
       copy.textContent = await navigator.clipboard.writeText(reviewPrompt(row, ctx.root)).then(() => 'Copied', () => 'Copy failed');
+      setTimeout(() => { copy.textContent = 'Copy review prompt'; }, 2000);
     },
   }, 'Copy review prompt');
   const check = (field, label) => h('label', null,
@@ -153,13 +153,17 @@ function controls(row, ctx) {
         row.state === 'open' && h('button', { title: 'Run the triage pass on this PR now', onclick: () => ctx.assess(row) }, 'Assess again'))));
 }
 
-/** The sections of the expanded area, in order, for the main and the side column. */
-const MAIN = [findings, flags, summary];
-const SIDE = [facts, controls, history];
+/** Builds the side column of the discussion tab for a row. */
+export function renderSide(row, ctx) {
+  return h('aside', { class: 'side' }, [assessment, findings, controls, facts, history].map((f) => f(row, ctx)));
+}
 
-/** Builds the expanded area of a row. */
-export function renderDetail(row, ctx) {
-  return h('div', { class: 'detail-body' },
-    h('div', { class: 'detail-main' }, MAIN.map((f) => f(row, ctx))),
-    h('div', { class: 'detail-side' }, SIDE.map((f) => f(row, ctx))));
+/** Copies the unsaved text of the named fields of an old side column to its rebuilt one. */
+export function keepEdits(from, to) {
+  for (const el of from.querySelectorAll('[name][data-dirty]')) {
+    const t = to.querySelector(`[name="${el.name}"]`);
+    if (!t) continue;
+    t.value = el.value;
+    t.dataset.dirty = '';
+  }
 }

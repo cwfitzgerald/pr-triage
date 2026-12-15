@@ -299,9 +299,6 @@ tr.row.alt > td { background: var(--alt); }
 tr.row:hover > td { background: var(--hover); }
 tr.row.selected > td { background: var(--selected); }
 tr.row.selected:hover > td { background: color-mix(in srgb, var(--selected) 70%, var(--hover)); }
-tr.row.open > td { background: var(--open); }
-/* An accent bar at the left joins the open row and its expanded area. */
-tr.row.open > td:first-child, tr.detail > td { box-shadow: inset 3px 0 0 var(--accent); }
 tr.row.flash > td { background: var(--flash); }
 tr.row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
@@ -343,7 +340,7 @@ input.sel { margin: 0; vertical-align: middle; cursor: pointer; }
 .you { color: var(--accent); }
 .ovr { margin-left: 3px; font-size: 11px; color: var(--accent); font-style: normal; }
 
-/* People: a picture then the login. In the expanded area, one person per line. */
+/* People: a picture then the login. In the side column, one person per line. */
 .people { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; max-width: 100%; vertical-align: top; }
 tr.row :is(.people, .person) { height: 24px; vertical-align: top; }
 tr.row .people { flex-direction: row; align-items: center; gap: 5px; padding: 0 2px; overflow: hidden; }
@@ -432,43 +429,6 @@ tr.row .gh-label + .gh-label { margin-left: 4px; }
 .ci-green, .mrg-mergeable { --c: var(--green); background: none; }
 .ci-red { --c: var(--red); }
 
-/*
- * Expanded area: a centered reading column with a quieter side column. The inner block is as wide as
- * the visible part of the table and sticks to its left edge, so it stays centered while the table
- * scrolls sideways. The filler column makes the table at least as wide as that.
- * Spacing uses steps of 4, 8, 12 and 16 px.
- */
-
-tr.detail > td {
-  background: var(--detail);
-  padding: 16px 0 20px;
-  overflow: visible; /* A clipping cell would stop the sticky inner block. */
-  white-space: normal;
-  cursor: auto;
-  color: var(--fg);
-  border-bottom: 1px solid var(--border);
-}
-.detail-body {
-  position: sticky;
-  left: 0;
-  width: var(--view-width, 100%); /* Set by app.js: the inner width of `#scroll`, without the scroll bar. */
-  padding: 0 16px;
-  display: grid;
-  grid-template-columns: minmax(0, 72ch) minmax(14rem, 22rem);
-  justify-content: center;
-  gap: 16px 48px;
-  font-size: 14px;
-  line-height: 1.55;
-}
-@media (max-width: 900px) {
-  .detail-body { grid-template-columns: minmax(0, 72ch); }
-}
-.detail-main, .detail-side { min-width: 0; }
-.detail-body section + section { margin-top: 16px; }
-.detail-body h3 { margin: 0 0 4px; font-size: 11px; font-weight: 600; line-height: 16px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-.detail-body p { margin: 0 0 8px; }
-.detail-body p:last-child { margin-bottom: 0; }
-.detail a { color: var(--accent); }
 
 .md { overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
@@ -510,12 +470,12 @@ pre code, .facts code { padding: 0; background: none; }
 .bulk-failed li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :is(.bulk-failed, button)[hidden] { display: none; }
 
-/* Side column: smaller, muted, no borders. */
-.detail-side { font-size: 12.5px; line-height: 1.5; color: var(--fg2); }
+/* Facts, history and user controls of the side column. */
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; align-items: baseline; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
-.facts code.block { display: block; white-space: nowrap; overflow-wrap: normal; }
+.facts .block { display: block; }
+.facts code.block { white-space: nowrap; overflow-wrap: normal; }
 .facts .people { gap: 4px; }
 .history li + li { margin-top: 4px; }
 .history summary { cursor: pointer; }
@@ -594,7 +554,7 @@ tr.row.paneled > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .tabs button[aria-selected="true"] { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
 .panel-body { flex: 1; min-height: 0; }
 /* The body of the PR before, while the new one loads. */
-.panel-body.loading { opacity: 0.45; pointer-events: none; }
+:is(.panel-body, .disc).loading { opacity: 0.45; pointer-events: none; }
 .pad { padding: 12px; margin: 0; }
 .dbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
 .fbtn { border-radius: var(--r-pill); padding: 0 10px; }
@@ -767,9 +727,29 @@ button.primary.danger { background: var(--red); border-color: var(--red); color:
  */
 
 .tab-discussion { display: flex; flex-direction: column; }
-/* The side padding centers the reading column in a wide panel. */
-.disc { flex: 1; overflow: auto; padding: 0 max(16px, calc((100% - 92ch) / 2)) 24px; font-size: 13.5px; background: var(--detail); }
-.disc > * { max-width: 92ch; }
+/* The list of cards and the side column scroll apart. Below 900 px the column goes above the list. */
+.disc-wrap { flex: 1; display: flex; min-height: 0; }
+/* The middle grid column is the reading column; the outer columns center it in a wide panel. */
+.disc {
+  flex: 1; min-width: 0; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 92ch) minmax(0, 1fr);
+  align-content: start; padding: 0 16px 24px; font-size: 13.5px; background: var(--detail);
+}
+.disc > * { grid-column: 2; }
+.side {
+  flex: none; width: 340px; box-sizing: border-box; overflow: auto; padding: 12px 16px 24px; border-left: 1px solid var(--border);
+  font-size: 12.5px; line-height: 1.5; color: var(--fg2); background: var(--bg);
+}
+.side section + section { margin-top: 16px; }
+.side h3 { margin: 0 0 4px; font-size: 11px; font-weight: 600; line-height: 16px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.side p { margin: 0 0 8px; }
+.side p:last-child { margin-bottom: 0; }
+.side a { color: var(--accent); }
+.side .summary { font-size: 13.5px; color: var(--fg); }
+.side .why { color: var(--fg2); }
+@container (max-width: 900px) {
+  .disc-wrap { flex-direction: column; }
+  .side { order: -1; width: auto; max-height: 40%; border-left: none; border-bottom: 1px solid var(--border); }
+}
 .dc { margin-top: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow: hidden; }
 .dc-head { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: var(--bar); }
 .dc > .dc-head:not(:last-child), details.dc[open] > .dc-head { border-bottom: 1px solid var(--border); }
