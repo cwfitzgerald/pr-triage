@@ -81,6 +81,18 @@ def test_stream_preserves_public_output_and_excludes_reasoning(tmp_path, fake_cl
     assert "PRIVATE" not in json.dumps(messages)
 
 
+def test_cli_gets_no_github_credentials(tmp_path, fake_cli, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "secret")
+    monkeypatch.setenv("CODEX_HOME", "kept")
+    output = event("thread.started", thread_id=SESSION) + answer() + event("turn.completed")
+    calls = fake_cli(f"print({output!r})")
+    codex.run(tmp_path, "prompt", lambda _: None, threading.Event())
+    env = calls[0][1]["env"]
+    assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
+    assert env["CODEX_HOME"] == "kept"
+
+
 def test_command_disables_external_tools_and_writes(tmp_path):
     args = codex._command(tmp_path, tmp_path / "schema.json")
     config = [args[i + 1] for i, arg in enumerate(args) if arg == "-c"]

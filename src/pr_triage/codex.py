@@ -271,13 +271,16 @@ def run(
     with tempfile.TemporaryDirectory(prefix="triage-codex-") as directory:
         schema = Path(directory) / "schema.json"
         schema.write_text(json.dumps(output_schema or SCHEMA))
+        # The CLIs get no GitHub tokens in the environment. Their own logins use other variables.
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GH_", "GITHUB_"))}
+        env["PATH"] = SHELL_PATH + os.pathsep + os.environ["PATH"]
         with tempfile.TemporaryFile() as stdin:
             stdin.write(prompt.encode())
             stdin.seek(0)
             process = subprocess.Popen(
                 _command(checkout.resolve(), schema, model, effort, session_id, output_schema),
                 cwd=checkout if model in CLAUDE_MODELS else directory,
-                env={**os.environ, "PATH": SHELL_PATH + os.pathsep + os.environ["PATH"]},
+                env=env,
                 stdin=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
