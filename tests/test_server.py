@@ -701,13 +701,13 @@ def test_inline_post_route(tmp_path, monkeypatch):
     assert client.post(f"{URL}/inline", json={**body, "thread": "T"}).status_code == 400
 
 
-def test_assess_runs_in_the_background_and_stops(client, monkeypatch):
+def test_assess_runs_in_the_background_and_stops(client, monkeypatch, tmp_path):
     started, release = threading.Event(), threading.Event()
     calls = []
 
     def run(cfg, conn, gh, selection, cancel, progress):
         calls.append(selection)
-        progress(1, 3, 0)
+        progress({"phase": "assess", "done": 1, "total": 3, "failed": 0, "items": []})
         started.set()
         release.wait(5)
         return {"assessed": 1, "failed": [], "stopped": "cancelled" if cancel.is_set() else None}
@@ -716,10 +716,15 @@ def test_assess_runs_in_the_background_and_stops(client, monkeypatch):
     assert client.post("/api/assess", json={"numbers": [1]}).status_code == 400
     assert client.post("/api/assess", json={"slug": "x/y"}).status_code == 404
     assert client.post("/api/assess", json={"all": "yes"}).status_code == 400
+    assert client.post("/api/assess", json={"stale": []}).status_code == 400
+    assert client.post("/api/assess", json={"stale": ["fresh"]}).status_code == 400
+    both = {"slug": "o/r", "numbers": [1], "stale": ["code"]}
+    assert client.post("/api/assess", json=both).status_code == 400
     assert client.post("/api/assess", json={"slug": "o/r", "numbers": [1]}).status_code == 202
     started.wait(5)
     meta = client.get("/api/meta").json()
     assert meta["assess"]["done"] == 1 and meta["assess"]["total"] == 3
+    assert meta["assess"]["phase"] == "assess" and meta["assess"]["started_at"]
     assert client.post("/api/assess", json={}).status_code == 409
     # A sync and a refresh run during a pass.
     assert client.post("/api/sync", json={}).status_code == 202
@@ -734,6 +739,11 @@ def test_assess_runs_in_the_background_and_stops(client, monkeypatch):
     meta = client.get("/api/meta").json()
     assert meta["assess"] is None and meta["last_assess"]["stopped"] == "cancelled"
     assert calls == [{"slug": "o/r", "numbers": [1]}]
+    # The report persists for the next server.
+    report = json.loads((tmp_path / "var" / "last-assess.json").read_text())
+    assert report == meta["last_assess"]
+    cfg = Config(me="me", root=tmp_path, closed_retention_days=30, repos=[Repo(slug="o/r")])
+    assert server.Syncer(cfg, False).last_assess == report
 
 
 def test_store_cycles_at_start_around_a_sync_and_at_stop(client, monkeypatch, tmp_path, s3):

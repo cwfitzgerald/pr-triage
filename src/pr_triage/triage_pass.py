@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from concurrent import futures
 from pathlib import Path
@@ -255,9 +256,77 @@ def flags(value: dict) -> list[str]:
     return out
 
 
-def _prepare(cfg, conn, client, repo, rows, report, cancel) -> list[dict]:
+class _Tracker:
+    """The state of each candidate of a run, which `progress` follows.
+
+    An item is `{repo, number, state, started_at, finished_at, reason}`. `state` is `queued`,
+    `running`, `done` or `failed`. Model processes start in other threads, so a lock guards it.
+    """
+
+    def __init__(self, report: dict, progress: Callable[[dict], None], keys: list[tuple]):
+        self.report = report
+        self.progress = progress
+        self.phase = None
+        self.items = {
+            (slug, n): {
+                "repo": slug,
+                "number": n,
+                "state": "queued",
+                "started_at": None,
+                "finished_at": None,
+                "reason": None,
+            }
+            for slug, n in keys
+        }
+        # The monotonic start of the process of each running item.
+        self.clocks = {}
+        self.lock = threading.Lock()
+
+    def step(self, phase: str) -> None:
+        """Start a phase: `fetch`, `read` or `assess`."""
+        with self.lock:
+            self.phase = phase
+            self._emit()
+
+    def start(self, key: tuple) -> None:
+        with self.lock:
+            self.items[key] |= {"state": "running", "started_at": db.now(), "finished_at": None}
+            self.clocks[key] = time.monotonic()
+            self._emit()
+
+    def elapsed(self, key: tuple) -> int:
+        """The run time of the process of a running item, in ms."""
+        with self.lock:
+            return round((time.monotonic() - self.clocks[key]) * 1000)
+
+    def finish(self, key: tuple, reason: str | None = None) -> None:
+        """Mark the item done, or failed with `reason`."""
+        with self.lock:
+            state = "done" if reason is None else "failed"
+            self.items[key] |= {"state": state, "finished_at": db.now(), "reason": reason}
+            if reason is not None:
+                self.report["failed"].append({"repo": key[0], "number": key[1], "reason": reason})
+            self._emit()
+
+    def _emit(self) -> None:
+        items = [dict(i) for i in self.items.values()]
+        self.progress(
+            {
+                "phase": self.phase,
+                "done": sum(i["state"] in ("done", "failed") for i in items),
+                "total": len(items),
+                "failed": sum(i["state"] == "failed" for i in items),
+                "usage": dict(self.report["usage"]),
+                "cost_usd": self.report["cost_usd"],
+                "items": items,
+            }
+        )
+
+
+def _prepare(cfg, conn, client, repo, rows, tracker, cancel) -> list[dict]:
     """Fetch the PR heads, read the conversations and build the documents of `rows`."""
     fetch_error = None
+    tracker.step("fetch")
     if repo.checkout is None:
         fetch_error = "no checkout in triage.toml"
     elif not cancel.is_set():
@@ -267,9 +336,10 @@ def _prepare(cfg, conn, client, repo, rows, report, cancel) -> list[dict]:
             fetch_error = "git fetch failed: " + e.stderr.strip()[-300:]
     fixed = fixed_prompt(cfg, repo)
     out = []
+    tracker.step("read")
     for i in range(0, len(rows), READ_BATCH):
         if cancel.is_set():
-            report["stopped"] = "cancelled"
+            tracker.report["stopped"] = "cancelled"
             break
         batch = rows[i : i + READ_BATCH]
         try:
@@ -278,9 +348,7 @@ def _prepare(cfg, conn, client, repo, rows, report, cancel) -> list[dict]:
             reads = [{"error": f"GitHub read failed: {e}"}] * len(batch)
         for row, read in zip(batch, reads, strict=True):
             if "error" in read:
-                report["failed"].append(
-                    {"repo": repo.slug, "number": row["number"], "reason": read["error"]}
-                )
+                tracker.finish((repo.slug, row["number"]), read["error"])
                 continue
             if fetch_error:
                 diff = {"complete": False, "error": fetch_error}
@@ -307,15 +375,16 @@ def run(
     client: Client,
     selection: dict,
     cancel: threading.Event,
-    progress: Callable[[int, int, int], None] = lambda done, total, failed: None,
+    progress: Callable[[dict], None] = lambda status: None,
     model: str = MODEL,
     dry_run: bool = False,
 ) -> dict:
     """Assess the candidates of `selection` and return the report of the run.
 
-    `selection` is `{slug, numbers, all}`; `numbers` selects only those open PRs of the
-    repository `slug`. `progress(done, total, failed)` follows the run. `cancel` stops the run;
-    the PRs whose process stops are not stored.
+    `selection` is `{slug, numbers, stale, all}`; `numbers` selects only those open PRs of the
+    repository `slug`, and `stale` the kinds of staleness. `progress` gets the status of the run
+    (see `_Tracker`) at each change. `cancel` stops the run; the PRs whose process stops are not
+    stored.
     """
     report = {
         "assessed": 0,
@@ -323,16 +392,24 @@ def run(
         "retried": 0,
         "cut": 0,
         "usage": {},
+        "cost_usd": 0.0,
         "flags": [],
         "stopped": None,
+        "started_at": db.now(),
+        "finished_at": None,
     }
+    numbers = set(selection.get("numbers") or ())
+    stale = set(selection.get("stale") or db.STALE) | ({"fresh"} if selection.get("all") else set())
+    selected = [
+        (repo, db.candidates(conn, repo.slug, numbers, stale))
+        for repo in cfg.select(selection.get("slug"))
+    ]
+    keys = [(repo.slug, r["number"]) for repo, rows in selected for r in rows]
+    tracker = _Tracker(report, progress, keys)
     items = []
-    for repo in cfg.select(selection.get("slug")):
-        numbers = set(selection.get("numbers") or ())
-        rows = db.candidates(conn, repo.slug, numbers, bool(selection.get("all")))
+    for repo, rows in selected:
         if rows:
-            items += _prepare(cfg, conn, client, repo, rows, report, cancel)
-    total = len(items) + len(report["failed"])
+            items += _prepare(cfg, conn, client, repo, rows, tracker, cancel)
     if dry_run:
         report["documents"] = [
             {
@@ -352,22 +429,14 @@ def run(
     }
     halt = threading.Event()
     cli_errors = 0
-
-    def fail(it, reason):
-        row = it["row"]
-        report["failed"].append(
-            {"repo": it["repo"].slug, "number": row["number"], "reason": reason}
-        )
-
-    def done():
-        progress(report["assessed"] + len(report["failed"]), total, len(report["failed"]))
-
-    done()
+    tracker.step("assess")
     with futures.ThreadPoolExecutor(cfg.model_processes) as pool:
 
         def submit(it, attempt):
+            key = (it["repo"].slug, it["row"]["number"])
             args = (it["system"], it["doc"], assess.SCHEMA, model, EFFORT, halt)
-            return pool.submit(codex.assess, *args), (it, attempt)
+            future = pool.submit(codex.assess, *args, lambda: tracker.start(key))
+            return future, (it, key, attempt)
 
         pending = dict(submit(it, 1) for it in items)
         try:
@@ -382,10 +451,10 @@ def run(
                     halt.set()
                 # In the order of submission, so that "in a row" has a meaning.
                 for future in [f for f in pending if f in finished]:
-                    it, attempt = pending.pop(future)
+                    it, key, attempt = pending.pop(future)
                     row = it["row"]
                     try:
-                        raw, usage, model_used = future.result()
+                        raw, usage, model_used, cost = future.result()
                     except codex.Cancelled:
                         continue
                     except FileNotFoundError:
@@ -396,17 +465,17 @@ def run(
                     except codex.CodexError as e:
                         if halt.is_set():
                             continue
-                        fail(it, f"CLI error: {e}")
+                        tracker.finish(key, f"CLI error: {e}")
                         # A task error is of this PR only: the CLI works.
                         cli_errors = 0 if isinstance(e, codex.TaskError) else cli_errors + 1
                         if cli_errors >= MAX_CLI_ERRORS:
                             report["stopped"] = f"{MAX_CLI_ERRORS} CLI errors in a row"
                             halt.set()
-                        done()
                         continue
                     cli_errors = 0
                     for k, v in usage.items():
                         report["usage"][k] = report["usage"].get(k, 0) + v
+                    report["cost_usd"] += cost or 0
                     value, errors, cuts = assess.validate(raw, it["doc"], row, known[row["repo"]])
                     if value is None:
                         if attempt == 1 and not halt.is_set():
@@ -414,8 +483,7 @@ def run(
                             pending.update([submit(it, 2)])
                         else:
                             reason = "; ".join(errors[:3])[:ERRORS_LIMIT]
-                            fail(it, f"invalid output: {reason}")
-                            done()
+                            tracker.finish(key, f"invalid output: {reason}")
                         continue
                     diff = it["diff"]
                     meta = {
@@ -426,6 +494,8 @@ def run(
                         "retried": attempt > 1,
                         "cuts": cuts,
                         "usage": usage,
+                        "cost_usd": cost,
+                        "duration_ms": tracker.elapsed(key),
                     }
                     data = value | {"base_ref": row["base_ref"], "model": model_used, "meta": meta}
                     assess.store(
@@ -438,9 +508,10 @@ def run(
                         report["flags"].append(
                             {"repo": row["repo"], "number": row["number"], "flags": found}
                         )
-                    done()
+                    tracker.finish(key)
         except BaseException:
             # Stop the running processes before the pool waits for them.
             halt.set()
             raise
+    report["finished_at"] = db.now()
     return report

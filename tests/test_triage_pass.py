@@ -89,16 +89,17 @@ def fake_model(monkeypatch, answers):
     """
     calls = []
 
-    def assess(system, document, schema, model, effort, cancel):
+    def assess(system, document, schema, model, effort, cancel, started):
         number = document["pr"]["number"]
         calls.append((number, system, document))
         answer = answers[number].pop(0)
+        started()
         if answer == "wait":
             cancel.wait(5)
             raise codex.Cancelled("stopped")
         if isinstance(answer, Exception):
             raise answer
-        return answer, {"input_tokens": 10, "output_tokens": 2}, model
+        return answer, {"input_tokens": 10, "output_tokens": 2}, model, 0.25
 
     monkeypatch.setattr(triage_pass.codex, "assess", assess)
     return calls
@@ -108,14 +109,19 @@ def test_run_assesses_stores_and_reports(setup, conn, monkeypatch):
     cfg, client, head, fetched = setup
     calls = fake_model(monkeypatch, {1: [OUTPUT], 2: [{"bad": 1}, OUTPUT | {"summary": "x" * 200}]})
     seen = []
-    report = triage_pass.run(
-        cfg, conn, client, {}, threading.Event(), lambda *a: seen.append(a), "m"
-    )
+    report = triage_pass.run(cfg, conn, client, {}, threading.Event(), seen.append, "m")
     assert report["assessed"] == 2 and report["failed"] == [] and report["retried"] == 1
     assert report["cut"] == 1 and report["usage"] == {"input_tokens": 30, "output_tokens": 6}
+    assert report["cost_usd"] == 0.75 and report["finished_at"] >= report["started_at"]
     assert sorted(f["number"] for f in report["flags"]) == [1, 2]
     assert report["flags"][0]["flags"] == ["trivial"]
-    assert seen[-1] == (2, 2, 0)
+    assert [s["phase"] for s in seen[:2]] == ["fetch", "read"] and seen[-1]["phase"] == "assess"
+    assert seen[0]["total"] == 2 and {i["state"] for i in seen[0]["items"]} == {"queued"}
+    assert any(i["state"] == "running" for s in seen for i in s["items"])
+    last = seen[-1]
+    assert (last["done"], last["total"], last["failed"], last["cost_usd"]) == (2, 2, 0, 0.75)
+    assert [(i["number"], i["state"]) for i in last["items"]] == [(1, "done"), (2, "done")]
+    assert all(i["started_at"] and i["finished_at"] for i in last["items"])
     assert fetched == [{1: "trunk", 2: "trunk"}]
     by_number = {number: (system, document) for number, system, document in calls}
     system, document = by_number[1]
@@ -142,6 +148,7 @@ def test_run_assesses_stores_and_reports(setup, conn, monkeypatch):
     assert a["summary"].endswith("…") and a["waiting_on"]["kind"] == "maintainer"
     assert a["meta"]["retried"] is True and a["meta"]["cuts"] == ["summary"]
     assert a["meta"]["diff_complete"] is True and a["meta"]["diff_error"] is None
+    assert a["meta"]["cost_usd"] == 0.25 and a["meta"]["duration_ms"] >= 0
     assert len(a["meta"]["prompt"]) == 12
     # The fresh PRs are no candidates now; --all and named PRs are.
     assert db.candidates(conn, "o/r") == []
@@ -233,6 +240,11 @@ def test_dry_run_and_no_checkout(setup, conn, monkeypatch):
     cfg.repos[0].checkout = None
     report = triage_pass.run(cfg, conn, client, {}, threading.Event(), dry_run=True)
     assert report["documents"][0]["error"] == "no checkout in triage.toml"
+    # Both PRs are new.
+    report = triage_pass.run(
+        cfg, conn, client, {"stale": ["code"]}, threading.Event(), dry_run=True
+    )
+    assert report["documents"] == []
 
 
 def test_build_diff_budget_order_and_binary(repo, tmp_path, monkeypatch):

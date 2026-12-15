@@ -488,13 +488,20 @@ def _isolated(event: dict, seen: dict) -> None:
 
 
 def assess(
-    system: str, document: dict, schema: dict, model: str, effort: str, cancel: threading.Event
-) -> tuple[object, dict, str]:
-    """Run one triage pass process on `document`. Return `(raw, usage, model_used)`.
+    system: str,
+    document: dict,
+    schema: dict,
+    model: str,
+    effort: str,
+    cancel: threading.Event,
+    started: Callable[[], None] = lambda: None,
+) -> tuple[object, dict, str, float | None]:
+    """Run one triage pass process on `document`. Return `(raw, usage, model_used, cost_usd)`.
 
-    `raw` is the structured output, which the caller validates. The process runs in an empty
-    directory with the environment `ASSESS_ENV`. Raise `CodexError` if the CLI fails, and
-    `TaskError` if it fails only on this input.
+    `raw` is the structured output, which the caller validates. `cost_usd` is the cost that the
+    CLI reports, or None. `started` is called when the process starts, after the wait for a model
+    slot. The process runs in an empty directory with the environment `ASSESS_ENV`. Raise
+    `CodexError` if the CLI fails, and `TaskError` if it fails only on this input.
     """
     if cancel.is_set():
         raise Cancelled("Assessment cancelled")
@@ -516,6 +523,7 @@ def assess(
             stderr=subprocess.PIPE,
             start_new_session=True,
         )
+        started()
         try:
             _read(
                 process,
@@ -533,4 +541,7 @@ def assess(
             process.stderr.close()
     result = seen["result"]
     usage = {k: v for k, v in result.get("usage", {}).items() if isinstance(v, int)}
-    return result["structured_output"], usage, next(iter(result.get("modelUsage") or {}), model)
+    model_used = next(iter(result.get("modelUsage") or {}), model)
+    cost = result.get("total_cost_usd")
+    cost = float(cost) if isinstance(cost, int | float) else None
+    return result["structured_output"], usage, model_used, cost

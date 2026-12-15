@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections.abc import Collection
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -329,13 +330,20 @@ def stale(facts: dict, current: dict | None, ids: dict[str, str]) -> str:
     return "fresh"
 
 
+# The values of `stale` that make a PR a candidate of the triage pass.
+STALE = ("new", "code", "conversation")
+
+
 def candidates(
-    conn: sqlite3.Connection, repo: str, numbers: set[int] = frozenset(), everything: bool = False
+    conn: sqlite3.Connection,
+    repo: str,
+    numbers: set[int] = frozenset(),
+    stale: Collection[str] = STALE,
 ) -> list[dict]:
     """Return the rows of the open PRs that the triage pass assesses (see DESIGN.md, Assessments).
 
-    These are the open PRs in `numbers` if it is not empty. Else they are the stale PRs that are
-    not drafts and not queued, or all of these with `everything`.
+    These are the open PRs in `numbers` if it is not empty. Else they are the PRs that are not
+    drafts, not queued, and have a value of `stale` in `stale`.
     """
     if numbers:
         return [r for r in rows(conn, repo) if r["state"] == "open" and r["number"] in numbers]
@@ -345,7 +353,7 @@ def candidates(
         if r["state"] == "open"
         and not r["is_draft"]
         and not r["merge_queue"]
-        and (everything or r["stale"] != "fresh")
+        and r["stale"] in stale
     ]
 
 

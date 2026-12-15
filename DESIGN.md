@@ -319,8 +319,9 @@ holds at most 300 characters of the schema errors.
 
 A run starts only when the user starts it (`triage assess`, or `Assess` and `Assess again` in the
 UI); a sync does not start one. The candidates are the open PRs that are not drafts, not in the
-merge queue, and `new`, `code` or `conversation` stale. If the user names PRs, the candidates are
-only the named open PRs, also if they are fresh, drafts or queued.
+merge queue, and `new`, `code` or `conversation` stale. The user can choose a subset of these
+three values. If the user names PRs, the candidates are only the named open PRs, also if they are
+fresh, drafts or queued.
 
 1. One `git fetch` of the candidates of each repository, as `triage fetch` does.
 2. The conversations, 10 PRs to one GraphQL query, one query at a time. A PR that changed since
@@ -346,16 +347,22 @@ only the named open PRs, also if they are fresh, drafts or queued.
    missing or bad `init` event, or an error result such as a lost login. If `claude` is not on
    `PATH`, the run stops, and the PRs that remain do not go on the failure list.
 
+The status of a run gives the phase (`fetch`, `read` or `assess`), and the state of each
+candidate: `queued`, `running` (its process runs: the wait for a model slot is over), `done` or
+`failed` with the reason, each with its start and end times.
+
 The report gives the counts (assessed, failed, retried, with cut texts), the failures with
-reasons, the summed token usage, the new flags (`trivial`, `serious_fix`, `injection`, `close`)
-and the reason of a stop.
+reasons, the summed token usage, the summed cost that the CLI reports (`total_cost_usd`, an
+estimate on a plan), the new flags (`trivial`, `serious_fix`, `injection`, `close`), the reason of
+a stop, and the start and end times of the run.
 
 ### Storage
 
 `assessments` has `id`, `uid` (32 random hex digits, the same on each machine), `repo`,
 `number`, `assessed_at` (the time of the read of the conversation), `head_sha` and `data`. `data` holds the validated output, `base_ref`, `model` (the
 model that the CLI reports) and `meta`: `{prompt, diff_complete, diff_error, omitted, retried,
-cuts, usage}`. `diff_error` is the reason why the app has no diff, or null. `meta.prompt` is the
+cuts, usage, cost_usd, duration_ms}`. `cost_usd` is the cost that the CLI reports, or null.
+`duration_ms` is the run time of the process that gave the output. `diff_error` is the reason why the app has no diff, or null. `meta.prompt` is the
 first 12 hex digits of the SHA-256 of the prompt and the guidance.
 
 ### Rules for model output
@@ -475,7 +482,7 @@ that machine keeps its database, but until its next cycle the store lacks it.
 | `triage serve [--port N] [--allow-host NAME]...` | Start the server and print the URL. `--allow-host` adds a host name that the server accepts (see "HTTP API"). |
 | `triage sync [SLUG] [--quick]` | Full sync of one repository or all; `--quick`: quick sync. |
 | `triage context SLUG N...` | JSON for each PR: facts, body, conversation (reviews, comments, inline threads; each item has a role: `maintainer`, `reviewer`, `bot` or `other`), failed checks, user note, and `read_at`, the time of the read. A change to the head, base branch or update time since sync stops the batch. A PR that GitHub no longer has gets an `error` field instead of the GitHub parts. |
-| `triage assess [SLUG] [--pr N]... [--all] [--dry-run] [--model ID]` | Run the triage pass on the candidates and print the report. `--pr` assesses only the named open PRs, also a fresh one, a draft or a queued one, and needs `SLUG` when the config has more than one repository; `--all` (not with `--pr`) adds each fresh open PR that is not a draft and not queued. `--dry-run` builds the documents, prints the size of each, `diff.complete` and the omitted files, and runs no model. `--model` defaults to `claude-sonnet-5-5`. Ctrl-C stops the run. |
+| `triage assess [SLUG] [--pr N]... [--all] [--dry-run] [--model ID]` | Run the triage pass on the candidates and print the report. `--pr` assesses only the named open PRs, also a fresh one, a draft or a queued one, and needs `SLUG` when the config has more than one repository; `--all` (not with `--pr`) adds each fresh open PR that is not a draft and not queued. `--stale KIND` (repeatable, not with `--pr`) takes only the PRs with these values of `stale`. `--dry-run` builds the documents, prints the size of each, `diff.complete` and the omitted files, and runs no model. `--model` defaults to `claude-sonnet-5-5`. Ctrl-C stops the run. |
 | `triage store` | Run a cycle with the store and print the counts of merged documents, puts, deletes and lost local values. |
 | `triage fetch SLUG N...` | Fetch the PR heads and their base branches into the checkout as `refs/triage/pr-N` and `refs/triage/bases/<escaped-branch>`, in one `git fetch` that writes no other ref. Verifies the stored commits and prints a diff command with both commit IDs. |
 
@@ -504,10 +511,15 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
     `total` is null until the fill knows it.
   - `rate_limits` is `{core, graphql}`, each `{limit, remaining, used, reset}` (`reset` in epoch
     seconds); or `{error}` if the last read failed; or null before the first read.
-  - `assess` is the progress of the triage pass, `{done, total, failed, started_at}`, or null if no
-    pass runs. `total` is null until the pass knows it.
-  - `last_assess` is the report of the last pass since the server started (see "Run"), or
-    `{error}` if the pass failed, or null. The failure list is only there and in the CLI output.
+  - `assess` is the status of the triage pass (see "Run"), or null if no pass runs: `{phase, done,
+    total, failed, usage, cost_usd, items, started_at}`. `phase` is null until the pass starts its
+    first phase. `total` is null until the pass knows it. `done` counts the items that are `done`
+    or `failed`. `items` holds one `{repo, number, state, started_at, finished_at, reason}` for
+    each candidate.
+  - `last_assess` is the report of the last pass of the server (see "Run"), or `{error,
+    started_at}` if the pass failed, or null. The server writes it to `var/last-assess.json` at
+    the end of each pass, and reads it at start. A CLI pass does not write it. The failure list is
+    only there and in the CLI output.
   - `store` is `{at, error}`: the end of the last good cycle with the store or null, and the error
     of the last cycle or null. It is null if there is no store.
 - `GET /api/rows` returns `{rows: [Row], assessment_id}`. With `?after=<assessment_id>`, the
@@ -520,8 +532,9 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   repositories. It is a quick sync, or a full sync with `full: true`; a repository with no full
   sync yet gets a full sync, because a quick sync does not read all facts. One sync runs at a time; a
   second request gets 409. `GET /api/meta` reports progress.
-- `POST /api/assess` with `{slug?, numbers?, all?}` → starts a triage pass in the background (see
-  "Run"); `numbers` needs `slug`. One pass runs at a time in the server; a second request gets
+- `POST /api/assess` with `{slug?, numbers?, stale?, all?}` → starts a triage pass in the
+  background (see "Run"); `numbers` needs `slug`. `stale` holds one or more of `new`, `code` and
+  `conversation`, and limits the candidates to them; it excludes `numbers`. One pass runs at a time in the server; a second request gets
   409. A pass, a sync and a refresh can run at the same time, and a CLI pass runs beside a pass
   of the server.
   `DELETE /api/assess` stops the pass: the running processes stop, and their PRs are not stored.

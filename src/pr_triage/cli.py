@@ -113,14 +113,15 @@ def cmd_fetch(cfg: config.Config, args) -> None:
 def cmd_assess(cfg: config.Config, args) -> None:
     if args.numbers and args.slug is None and len(cfg.repos) > 1:
         raise SystemExit("--pr needs a repository slug")
-    if args.numbers and args.all:
-        raise SystemExit("--pr and --all exclude each other")
+    if args.numbers and (args.all or args.stale):
+        raise SystemExit("--pr excludes --all and --stale")
     conn = db.connect(cfg.db_path)
     client = github.Client(github.token(cfg.root))
     codex.configure(cfg.model_processes)
-    selection = {"slug": args.slug, "numbers": args.numbers, "all": args.all}
+    selection = {"slug": args.slug, "numbers": args.numbers, "stale": args.stale, "all": args.all}
 
-    def progress(done, total, failed):
+    def progress(status):
+        done, total, failed = status["done"], status["total"], status["failed"]
         print(f"\r{done}/{total} done, {failed} failed", end="", file=sys.stderr, flush=True)
 
     report = triage_pass.run(
@@ -138,6 +139,7 @@ def cmd_assess(cfg: config.Config, args) -> None:
             f"{report['retried']} retried, {report['cut']} with cut texts"
         )
         print("usage: " + ", ".join(f"{k} {v}" for k, v in sorted(report["usage"].items())))
+        print(f"cost reported by the CLI: ${report['cost_usd']:.2f}")
         for f in report["flags"]:
             print(f"  {f['repo']}#{f['number']}: {', '.join(f['flags'])}")
         if report["stopped"]:
@@ -185,6 +187,13 @@ def main() -> None:
     p = sub.add_parser("assess", help="run the triage pass on the stale open PRs")
     p.add_argument("slug", nargs="?")
     p.add_argument("--pr", dest="numbers", type=int, action="append", default=[], metavar="N")
+    p.add_argument(
+        "--stale",
+        action="append",
+        choices=db.STALE,
+        default=[],
+        help="only the PRs with this value of stale; repeat for more (default: all three)",
+    )
     p.add_argument("--all", action="store_true", help="also the fresh open PRs")
     p.add_argument("--dry-run", action="store_true", help="build the inputs and run no model")
     p.add_argument("--model", default=triage_pass.MODEL)

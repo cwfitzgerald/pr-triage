@@ -141,7 +141,8 @@ def test_candidates(conn):
     put(6, state="closed")
     numbers = lambda **kw: [r["number"] for r in db.candidates(conn, "o/r", **kw)]  # noqa: E731
     assert numbers() == [1, 3]
-    assert numbers(everything=True) == [1, 2, 3]
+    assert numbers(stale=db.STALE + ("fresh",)) == [1, 2, 3]
+    assert numbers(stale=["new"]) == [1]
     assert numbers(numbers={2, 4, 6}) == [2, 4]
 
 

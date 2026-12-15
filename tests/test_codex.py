@@ -416,7 +416,7 @@ def test_assess_runs_claude_with_no_tools_in_an_empty_directory(fake_cli, monkey
     monkeypatch.setenv("GH_TOKEN", "secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/config")
-    output = init() + pass_result()
+    output = init() + pass_result(total_cost_usd=0.5)
     script = (
         "import json, os, sys\n"
         "assert os.listdir('.') == []\n"
@@ -424,15 +424,17 @@ def test_assess_runs_claude_with_no_tools_in_an_empty_directory(fake_cli, monkey
         f"print({output!r})"
     )
     calls = fake_cli(script)
-    raw, usage, model = codex.assess(
+    started = []
+    raw, usage, model, cost = codex.assess(
         "rules",
         {"pr": {"number": 1}},
         PASS_SCHEMA,
         "claude-sonnet-5-5",
         "medium",
         threading.Event(),
+        lambda: started.append(True),
     )
-    assert raw == PASS_OUTPUT
+    assert raw == PASS_OUTPUT and cost == 0.5 and started == [True]
     assert usage == {"input_tokens": 5, "output_tokens": 7}
     assert model == "claude-sonnet-5-5"
     args, kwargs = calls[0]

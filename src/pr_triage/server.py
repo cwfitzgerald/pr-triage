@@ -9,7 +9,7 @@ import threading
 import time
 import traceback
 from collections.abc import Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -121,6 +121,12 @@ ASSESS_SCHEMA = _object(
     [],
     slug={"type": "string"},
     numbers={"type": "array", "items": _LINE},
+    stale={
+        "type": "array",
+        "items": {"enum": list(db.STALE)},
+        "minItems": 1,
+        "uniqueItems": True,
+    },
     all={"type": "boolean"},
 )
 _HEAD = {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
@@ -246,10 +252,13 @@ class Syncer:
         # One read of the rate limits at a time, with one client.
         self.limits_lock = threading.Lock()
         self.limits_client: github.Client | None = None
-        # The progress of the triage pass: `{done, total, failed, started_at}`, or None.
+        # The status of the triage pass (see `triage_pass._Tracker`) with `started_at`, or None.
         self.assess_progress: dict | None = None
-        # The report of the last pass since the server started, or None.
+        # The report of the last pass of this server, or None. It persists in `last_assess_path`.
+        self.last_assess_path = config.root / "var" / "last-assess.json"
         self.last_assess: dict | None = None
+        with suppress(OSError, ValueError):
+            self.last_assess = json.loads(self.last_assess_path.read_text())
         self.assess_cancel = threading.Event()
         # One pass at a time. A sync and a refresh can run during a pass.
         self.assess_lock = threading.Lock()
@@ -364,20 +373,24 @@ class Syncer:
         if not self.assess_lock.acquire(blocking=False):
             return False
         self.assess_cancel = threading.Event()
-        self.assess_progress = {"done": 0, "total": None, "failed": 0, "started_at": db.now()}
+        self.assess_progress = {
+            "phase": None,
+            "done": 0,
+            "total": None,
+            "failed": 0,
+            "usage": {},
+            "cost_usd": 0.0,
+            "items": [],
+            "started_at": db.now(),
+        }
         threading.Thread(target=self.run_assess, args=(selection,), daemon=True).start()
         return True
 
     def run_assess(self, selection: dict) -> None:
         started_at = self.assess_progress["started_at"]
 
-        def progress(done, total, failed):
-            self.assess_progress = {
-                "done": done,
-                "total": total,
-                "failed": failed,
-                "started_at": started_at,
-            }
+        def progress(status):
+            self.assess_progress = status | {"started_at": started_at}
 
         try:
             conn = db.connect(self.config.db_path)
@@ -390,8 +403,14 @@ class Syncer:
                 conn.close()
         except BaseException as e:
             traceback.print_exc()
-            self.last_assess = {"error": error_text(e)}
+            self.last_assess = {"error": error_text(e), "started_at": started_at}
         finally:
+            try:
+                tmp = self.last_assess_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self.last_assess))
+                tmp.replace(self.last_assess_path)
+            except OSError:
+                traceback.print_exc()
             self.assess_progress = None
             self.assess_lock.release()
 
@@ -560,7 +579,7 @@ def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starle
         return JSONResponse({"started": True}, status_code=202)
 
     async def assess_run(request: Request) -> JSONResponse:
-        """Start a triage pass with `{slug?, numbers?, all?}`, or stop it with DELETE."""
+        """Start a triage pass with `{slug?, numbers?, stale?, all?}`, or stop it with DELETE."""
         if request.method == "DELETE":
             syncer.assess_cancel.set()
             return JSONResponse({"stopping": syncer.assess_progress is not None})
@@ -572,6 +591,8 @@ def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starle
             return JSONResponse({"error": f"unknown repository {slug}"}, status_code=404)
         if body.get("numbers") and slug is None:
             return JSONResponse({"error": "numbers need a slug"}, status_code=400)
+        if body.get("numbers") and body.get("stale"):
+            return JSONResponse({"error": "numbers and stale exclude each other"}, status_code=400)
         if not syncer.start_assess(body):
             return JSONResponse({"error": "a triage pass is running"}, status_code=409)
         return JSONResponse({"started": True}, status_code=202)
