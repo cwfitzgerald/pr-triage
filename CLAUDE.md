@@ -32,4 +32,5 @@ in step with it.
   `.git/worktrees/`, and the server writes the marker `triage-head` there; jj records the
   workspace and its working-copy commit in the jj repo of the checkout. The `pr-review` skill
   makes a jj workspace under `.worktrees/`. Do not write anything else to it. The prompt of the
-  AI review tells it not to edit its workspace; its builds go to `var/review/`.
+  AI review tells it not to edit its workspace; its builds go to `var/review/`. Before each review
+  the server resets the workspace to the PR head and removes its untracked files.

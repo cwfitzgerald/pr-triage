@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -95,9 +96,12 @@ def test_cli_gets_no_github_credentials(tmp_path, fake_cli, monkeypatch):
 
 
 def test_codex_command_disables_external_tools(tmp_path):
-    args = codex._command(tmp_path, tmp_path / "schema.json")
+    args = codex._command(tmp_path, tmp_path / "schema.json", target=tmp_path / "target")
     config = [args[i + 1] for i, arg in enumerate(args) if arg == "-c"]
     assert "--approve-for-me" in args and "--sandbox" not in args
+    assert "sandbox_workspace_write.network_access=true" in config
+    dirs = [args[i + 1] for i, arg in enumerate(args) if arg == "--add-dir"]
+    assert dirs == [str(tmp_path / "target"), str(Path.home() / ".cargo")]
     assert {"--ignore-user-config", "--ignore-rules", "--strict-config"} <= set(args)
     assert "--ephemeral" not in args
     assert not any(c.startswith("approval_policy") for c in config)

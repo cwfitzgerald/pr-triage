@@ -34,7 +34,8 @@ even when you have selected a single commit.
 Claude CLI. Each PR gets a workspace under `.worktrees/triage-pr-<number>` in the
 configured checkout. The app creates a colocated jj workspace if the checkout uses jj
 and a detached Git worktree otherwise. Reviews and follow-ups reuse that directory.
-The app stops if it finds local changes there. Each CLI runs in its auto mode, as in an
+Before each review the app resets that directory to the PR head and removes untracked
+files. Each CLI runs in its auto mode, as in an
 interactive session: Claude with `--permission-mode auto` and no sandbox, Codex with
 `--approve-for-me`. The review builds and runs tests when it needs to, GPU tests included, and
 can use the network. Builds go to `var/review/<owner>-<name>/target`, which all PRs of a

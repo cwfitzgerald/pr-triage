@@ -541,9 +541,11 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   with `--append-system-prompt`; `--safe-mode` keeps the other customizations of the user and
   of the PR from loading. Each CLI runs in its auto mode: Claude with `--permission-mode auto` and
   no sandbox, Codex with `--approve-for-me`, whose auto reviewer decides each request to leave
-  the workspace-write sandbox. The review builds and tests when it needs to, GPU tests included,
+  the workspace-write sandbox. That sandbox has network access, and it can also write the target
+  directory and `~/.cargo`. The review builds and tests when it needs to, GPU tests included,
   and can use the network. `CARGO_TARGET_DIR` is `var/review/<owner>-<name>/target`. The CLIs get
-  no `GH_*`, `GITHUB_*` or cargo registry variables. At most `model_processes` model processes
+  no `GH_*`, `GITHUB_*` or cargo registry variables. A review times out after 45 minutes. Before
+  each review the server resets the workspace to the PR head and removes its untracked files. At most `model_processes` model processes
   run at the same time in one process of the app. A review that waits for a free slot shows
   `Waiting for a model slot`, and a cancel stops the wait.
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review

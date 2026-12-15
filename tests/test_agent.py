@@ -472,10 +472,10 @@ def test_workspace_reuse_and_head_update(api, colocate):
     assert diff.git(source, "rev-parse", "HEAD").strip() == head
     assert (source / "a.txt").read_text() == "unrelated working copy"
     (path / "a.txt").write_text("local edit")
-    for target in (base, head):
-        with pytest.raises(agent.Conflict, match="local edits"):
-            agent.workspace(source, 1, target)
-    assert (path / "a.txt").read_text() == "local edit"
+    (path / "new.txt").write_text("untracked")
+    assert agent.workspace(source, 1, head) == path
+    assert (path / "a.txt").read_text() == "after"
+    assert not (path / "new.txt").exists()
 
 
 def test_workspace_keeps_existing_directory(api):

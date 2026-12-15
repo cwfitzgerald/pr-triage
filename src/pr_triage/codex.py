@@ -19,7 +19,7 @@ from uuid import UUID
 import jsonschema
 
 CLAUDE_MODELS = ("opus", "fable")
-TIMEOUT = 20 * 60
+TIMEOUT = 45 * 60
 # A command that the CLI starts can keep its pipes open after the CLI exits.
 EXIT_GRACE = 2
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
@@ -91,6 +91,7 @@ def _command(
     effort: str = "medium",
     session_id: str | None = None,
     output_schema: dict | None = None,
+    target: Path | None = None,
 ) -> list[str]:
     if model in CLAUDE_MODELS:
         return [
@@ -127,6 +128,8 @@ def _command(
         "allow_login_shell=false",
         "hide_agent_reasoning=true",
         "show_raw_agent_reasoning=false",
+        # Sandboxed commands can build and use the network without a request to the auto reviewer.
+        "sandbox_workspace_write.network_access=true",
         # Codex splits a dotted key at each dot, also in quotes, so the path goes in a table.
         f'projects={{{json.dumps(str(checkout))}={{trust_level="untrusted"}}}}',
     ]
@@ -153,6 +156,11 @@ def _command(
         "--strict-config",
         # Auto mode: an auto reviewer decides on each request to leave the sandbox.
         "--approve-for-me",
+        *(
+            arg
+            for path in ([target] if target else []) + [Path.home() / ".cargo"]
+            for arg in ("--add-dir", str(path))
+        ),
         "--skip-git-repo-check",
         "--color",
         "never",
@@ -304,12 +312,18 @@ def run(
         # The CLIs get no GitHub or registry tokens. Their own logins use other variables.
         tokens = ("GH_", "GITHUB_", "CARGO_REGISTRY_", "CARGO_REGISTRIES_")
         env = {k: v for k, v in os.environ.items() if not k.startswith(tokens)}
-        env["CARGO_TARGET_DIR"] = str(work / "target")
+        target = work / "target"
+        target.mkdir(parents=True, exist_ok=True)
+        # The Codex sandbox needs the real path of a writable directory.
+        target = target.resolve()
+        env["CARGO_TARGET_DIR"] = str(target)
         with tempfile.TemporaryFile() as stdin:
             stdin.write(prompt.encode())
             stdin.seek(0)
             process = subprocess.Popen(
-                _command(checkout.resolve(), schema, model, effort, session_id, output_schema),
+                _command(
+                    checkout.resolve(), schema, model, effort, session_id, output_schema, target
+                ),
                 cwd=checkout if model in CLAUDE_MODELS else directory,
                 env=env,
                 stdin=stdin,
