@@ -19,7 +19,8 @@ uv run triage serve           # start the UI at http://127.0.0.1:8765
 ## Review a PR with AI
 
 Open **Diff** and select **Start AI review…**. Choose a model and a thinking level. The first
-review defaults to GPT-6 Astra. All models default to Medium. A review covers the full PR
+review defaults to GPT-6 Astra at Medium; later reviews start with your last choice. While a
+run is active, the AI panel shows its elapsed time. A review covers the full PR
 even when you have selected a single commit.
 
 **Astra** and **Sol** use the signed-in Codex CLI. **Opus** and **Fable** use the signed-in

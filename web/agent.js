@@ -2,10 +2,14 @@
 
 import { agentThreads, agentSources, noteTarget, plural, sameConversation } from './model.js';
 import { replyEditor, appendReview } from './review.js';
-import { h, markdown, placeBox, postJson, stamp } from './dom.js';
+import { age, h, markdown, placeBox, postJson, stamp } from './dom.js';
 
 /** The words of a turn status that is not `done`. */
 const STATUS = { running: 'Running', failed: 'Failed', cancelled: 'Stopped' };
+
+/** The browser keeps the last model and thinking level of a started review. */
+const MODEL_KEY = 'pr-triage.ai-model';
+const EFFORT_KEY = 'pr-triage.ai-effort';
 
 /** Drag the left edge of the panel. The width limit follows the review dialog. */
 function resizeHandle() {
@@ -145,12 +149,34 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     retained,
     h('div', { class: 'agent-actions' }, button('Cancel', hide, { autofocus: true }),
       // The start hides the button that opened this box, so the focus goes to the rail toggle.
-      button('Start AI review', () => { hide(); setRail(true); toggle.focus(); submit('start', ''); }, { class: 'primary' })));
+      button('Start AI review', () => {
+        try {
+          localStorage.setItem(MODEL_KEY, model.value);
+          localStorage.setItem(EFFORT_KEY, effort.value);
+        } catch {
+          // The review starts also if the browser cannot keep the choice.
+        }
+        hide();
+        setRail(true);
+        toggle.focus();
+        submit('start', '');
+      }, { class: 'primary' })));
 
   function configure(event) {
     hide();
-    model.value = review?.model ?? 'gpt-6-astra';
-    effort.value = 'medium';
+    // A browser that blocks site data throws on each access to localStorage.
+    const stored = (key) => {
+      try {
+        return localStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    };
+    // A stored value that is no longer an option leaves the select empty.
+    model.value = stored(MODEL_KEY) ?? review?.model ?? 'gpt-6-astra';
+    if (!model.value) model.value = 'gpt-6-astra';
+    effort.value = stored(EFFORT_KEY) ?? 'medium';
+    if (!effort.value) effort.value = 'medium';
     retained.hidden = !review;
     confirm.showPopover();
     placeBox(confirm, event.currentTarget, { width: 380, align: 'right' });
@@ -276,7 +302,7 @@ export function makeAgent(row, data, jump, redraw, rv, record) {
     message.placeholder = count ? 'Instructions for all queued items…' : 'Write a message…';
     message.title = 'Ctrl/⌘ + Enter to send';
     toggle.textContent = `AI review${active ? ' · Running' : findings.length ? ` · ${findings.length}` : ''}`;
-    state.textContent = !loaded ? 'Loading…' : busy ? 'Saving…' : active ? work(latest())
+    state.textContent = !loaded ? 'Loading…' : busy ? 'Saving…' : active ? `${work(latest())} ${age(latest().created_at, Date.now())}`
       : stale(session) ? 'Older diff' : '';
     failure.textContent = error;
     failure.hidden = !error;
