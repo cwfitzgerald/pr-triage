@@ -297,21 +297,49 @@ export function syncButton(meta) {
 export const assessCandidate = (row) => row.state === 'open' && !row.is_draft && !row.merge_queue && row.stale !== 'fresh';
 
 /**
- * The state of the Assess button and of the text after it: `{label, disabled, running, fill,
- * result, title}`. `count` is the count of candidates.
- * `result` counts the failures of the last run, and `title` lists them.
+ * The state of the Assess button and of the text after it: `{label, running, fill, result, title}`.
+ * `count` is the count of candidates. `result` counts the failures of the last run, and `title`
+ * lists them.
  */
 export function assessButton(meta, count) {
   const run = meta?.assess;
   if (run) {
-    return { label: `Assessing ${run.done}/${run.total ?? '?'}`, disabled: true, running: true, fill: fraction(run), result: '', title: '' };
+    return { label: `Assessing ${run.done}/${run.total ?? '?'}`, running: true, fill: fraction(run), result: '', title: '' };
   }
   const last = meta?.last_assess;
   const failed = last?.error ? [last.error] : (last?.failed ?? []).map((f) => `#${f.number}: ${f.reason}`);
   const result = [failed.length && (last.error ? 'assessment failed' : `${failed.length} failed`), last?.stopped && `stopped: ${last.stopped}`]
     .filter(Boolean).join(', ');
-  return { label: `Assess ${count}`, disabled: count === 0, running: false, fill: null, result, title: failed.join('\n') };
+  return { label: `Assess ${count}`, running: false, fill: null, result, title: failed.join('\n') };
 }
+
+/** The seconds left in the run `run` of `meta.assess`: the time for each finished PR times the PRs left; or null. */
+export function assessEta(run, now) {
+  if (!run?.done || run.total == null) return null;
+  return (now - Date.parse(run.started_at)) / 1000 / run.done * (run.total - run.done);
+}
+
+/** The order of the states of the PRs of a run in the Assess card. */
+const ITEM_ORDER = { running: 0, failed: 1, queued: 2, done: 3 };
+
+/** The items of a run, running PRs first, then failed, queued and done. */
+export const assessItems = (run) => [...(run?.items ?? [])].sort((a, b) => ITEM_ORDER[a.state] - ITEM_ORDER[b.state]);
+
+/** The state of each queued or running PR of a run, by row key. */
+export const assessMarks = (run) =>
+  new Map((run?.items ?? []).filter((i) => i.state === 'queued' || i.state === 'running').map((i) => [rowKey(i), i.state]));
+
+/** A count of tokens such as `950`, `12.3k` or `4.1M`. */
+const tokens = (n) => (n < 1000 ? `${n}` : n < 1e6 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(1)}M`);
+
+/** The token usage of a run as `12.3k in, 4.1k out, 80.0k cache read, 2.0k cache write`. */
+export function tokenText(usage) {
+  const parts = [['input_tokens', 'in'], ['output_tokens', 'out'], ['cache_read_input_tokens', 'cache read'], ['cache_creation_input_tokens', 'cache write']];
+  return parts.filter(([k]) => usage?.[k]).map(([k, label]) => `${tokens(usage[k])} ${label}`).join(', ') || 'none';
+}
+
+/** A cost that the CLI reports, such as `~$0.42`. On a plan it is an estimate. */
+export const costText = (usd) => `~$${usd.toFixed(2)}`;
 
 /** A duration such as `42s`, `23m` or `2h 5m`, in the style of the ages. */
 export function duration(seconds) {

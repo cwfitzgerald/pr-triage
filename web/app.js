@@ -3,7 +3,7 @@
 import {
   COLUMNS, COL, LABELS, TOGGLES, makeState, makeLayout, moveColumn, fitWidth, encodeState, decodeState, sameState, builtinViews,
   filterSort, groupRows, groupKey, valueCounts, valueLabel, passToggles, localDate, rowKey, isSnoozed, clickSelect, selectAll,
-  assessButton, assessCandidate, legacyDrafts,
+  assessButton, assessCandidate, assessMarks, legacyDrafts,
 } from './model.js';
 import { CELLS } from './cells.js';
 import { renderDetail } from './detail.js';
@@ -11,6 +11,7 @@ import { h, postJson } from './dom.js';
 import { openPanel, escapePanel, panelKey, updatePanel, stepPanel } from './panel.js';
 import { openAssign } from './assign.js';
 import { renderSync, wireSync, syncCardOpen } from './sync.js';
+import { renderAssessCard, wireAssess, assessCardOpen } from './assess.js';
 import { renderBulk, bulkBusy } from './bulk.js';
 
 const $ = (id) => document.getElementById(id);
@@ -58,6 +59,8 @@ const app = {
   /** Keys of the rows whose refresh runs, and the time of the last refresh of each row. */
   refreshing: new Set(),
   refreshedAt: new Map(),
+  /** The state of each row that the triage pass has queued or running, by row key. */
+  assessMarks: new Map(),
 };
 
 /** Permission maps by repo slug, from `/api/meta`. */
@@ -89,6 +92,7 @@ const ctx = () => ({
   refresh: refreshRow, refreshing: (row) => app.refreshing.has(rowKey(row)),
   queueCommand: (slug) => app.meta?.repos.find((r) => r.slug === slug)?.queue_command,
   rowsByKey: app.byKey, reveal,
+  assessState: (row) => app.assessMarks.get(rowKey(row)),
 });
 
 // API.
@@ -612,13 +616,13 @@ async function pollTick() {
   } finally {
     polling = false;
   }
-  if (!syncing() && !app.meta.warm && !app.meta.assess && !syncCardOpen()) {
+  if (!syncing() && !app.meta.warm && !app.meta.assess && !syncCardOpen() && !assessCardOpen()) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
 }
 
-/** Polls `/api/meta` while a sync, a panel fill or a triage pass runs, or while the sync card is open. */
+/** Polls `/api/meta` while a sync, a panel fill or a triage pass runs, or while the sync card or the Assess card is open. */
 function pollMeta() {
   pollTimer ??= setInterval(pollTick, 1500);
 }
@@ -641,17 +645,25 @@ async function startSync(full) {
 
 // Triage pass.
 
-/** Shows the Assess button: the candidate count, the progress of a run, or the failures of the last run. */
+/**
+ * Shows the Assess button (the candidate count, the progress of a run, or the failures of the last
+ * run), the Assess card, and the marks of the rows that a run has queued or running.
+ */
 function renderAssess() {
   const b = assessButton(app.meta, app.rows.filter(assessCandidate).length);
   const btn = $('assess');
-  btn.disabled = b.disabled;
   btn.classList.toggle('busy', b.running);
   btn.style.setProperty('--fill', b.fill ?? 0);
   btn.querySelector('.assess-label').textContent = b.label;
   $('assess-stop').hidden = !b.running;
   $('assess-result').textContent = b.result;
   $('assess-result').title = b.title;
+  renderAssessCard(app.meta, app.byKey);
+  const marks = assessMarks(app.meta?.assess);
+  if ([...marks].join() !== [...app.assessMarks].join()) {
+    app.assessMarks = marks;
+    render();
+  }
 }
 
 /** Starts a triage pass: of the candidates, or of the PRs that `body` names. */
@@ -663,7 +675,7 @@ async function startAssess(body = {}) {
     return;
   }
   pollShown = ++pollSeq;
-  app.meta.assess = { done: 0, total: null, failed: 0 };
+  app.meta.assess = { phase: null, done: 0, total: null, failed: 0, usage: {}, cost_usd: 0, items: [], started_at: new Date().toISOString() };
   renderAssess();
   pollMeta();
 }
@@ -874,8 +886,9 @@ function wireToolbar() {
   $('columns').addEventListener('toggle', (e) => { if (e.target.open) renderColumnPanel(); });
   $('sync').addEventListener('click', () => startSync(false));
   $('sync-full').addEventListener('click', () => startSync(true));
-  $('assess').addEventListener('click', () => startAssess());
-  $('assess-stop').addEventListener('click', () => api('DELETE', 'api/assess').catch((e) => flash(e.message)));
+  const stopAssess = () => api('DELETE', 'api/assess').catch((e) => flash(e.message));
+  $('assess-stop').addEventListener('click', stopAssess);
+  wireAssess({ start: startAssess, stop: stopAssess, reveal, onOpen: () => { pollTick(); pollMeta(); } });
   $('reload').addEventListener('click', () => loadRows().catch((e) => flash(e.message)));
   wireSync(() => { pollTick(); pollMeta(); });
   thead.addEventListener('click', onHeaderClick);

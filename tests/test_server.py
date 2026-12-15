@@ -150,6 +150,7 @@ def test_meta_has_no_enums(client):
         "rows_version": 0,
         "warm": None,
         "rate_limits": LIMITS,
+        "assess_settings": {"model": "claude-sonnet-5-5", "effort": "medium", "processes": 2},
         "assess": None,
         "last_assess": None,
         "store": None,

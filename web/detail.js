@@ -2,7 +2,7 @@
 // Assessment text is untrusted model output, so it renders as text, never as markdown.
 
 import { h, shortDate } from './dom.js';
-import { LABELS, rowKey, valueLabel, COL, waitStart, mergeKey, snoozeThrough, outsideAuthor, flagKeys } from './model.js';
+import { LABELS, rowKey, valueLabel, COL, waitStart, mergeKey, snoozeThrough, outsideAuthor, flagKeys, duration, costText } from './model.js';
 import { people, labelPills, plusMinus, closeLink, CLAIM } from './cells.js';
 
 /** A titled section, or null if it has no content. */
@@ -94,7 +94,8 @@ function facts(row, ctx) {
     ['Stale', row.stale && row.stale !== 'fresh' && valueLabel(COL.stale, row.stale), 'stale'],
     ['Diff read', a?.meta && (a.meta.diff_complete ? 'complete' : a.meta.diff_error ? `not read: ${a.meta.diff_error}`
       : h('span', null, `${a.meta.omitted.length} files left out`, a.meta.omitted.map((o) => h('code', { class: 'block', title: `${o.class}, +${o.add} \u2212${o.del}, ${o.why}` }, o.path))))],
-    ['Assessed', a && [shortDate(a.assessed_at), a.model].filter(Boolean).join(' · ')],
+    ['Assessed', a && [shortDate(a.assessed_at), a.model, a.meta?.duration_ms != null && duration(a.meta.duration_ms / 1000),
+      a.meta?.cost_usd != null && costText(a.meta.cost_usd)].filter(Boolean).join(' · ')],
     ['Assessed head', a?.head_sha && a.head_sha !== row.head_sha && h('code', { title: a.head_sha }, a.head_sha.slice(0, 10))],
   ].filter(([, v, col]) => v != null && v !== '' && v !== false && !(col && shown.has(col)));
   return section('Facts', h('dl', { class: 'facts' }, pairs.map(([k, v]) => [h('dt', null, k), h('dd', null, v)])));

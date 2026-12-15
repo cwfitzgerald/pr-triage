@@ -130,6 +130,20 @@ div.bar + div.bar { margin-top: 4px; }
 .sync-card .facts + .facts { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .facts .sync-repo { grid-column: 1 / -1; color: var(--fg); font-weight: 600; }
 .sync-error { white-space: pre-wrap; }
+.assess-controls { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 6px 0; }
+.assess-controls > button { margin-left: auto; }
+.assess-list { max-height: 40vh; margin: 4px 0; padding: 0; overflow: auto; list-style: none; }
+.assess-list li { display: flex; gap: 6px; white-space: nowrap; }
+.assess-list li > span { overflow: hidden; text-overflow: ellipsis; }
+.assess-list .assess-title { flex: 1; }
+.assess-list li > span:last-child { flex-shrink: 0; max-width: 50%; }
+.assess-list button { padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+.assess-report { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.assess-report:empty { display: none; }
+/* The mark sits in the free space at the left of the right-aligned number. A sticky cell also holds it. */
+:where(td.col-number) { position: relative; }
+.assess-mark { position: absolute; left: 4px; color: var(--accent); font-size: 0.75em; }
+.assess-mark.queued { color: var(--muted); }
 .toggle { white-space: nowrap; }
 .fchip {
   border: 1px solid var(--border);

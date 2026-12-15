@@ -528,6 +528,11 @@ def app(config: Config, warm: bool = False, hosts: Sequence[str] = ()) -> Starle
                 "rows_version": syncer.rows_version,
                 "warm": syncer.warm_progress,
                 "rate_limits": syncer.rate_limits(),
+                "assess_settings": {
+                    "model": triage_pass.MODEL,
+                    "effort": triage_pass.EFFORT,
+                    "processes": config.model_processes,
+                },
                 "assess": syncer.assess_progress,
                 "last_assess": syncer.last_assess,
                 "store": syncer.store_status,

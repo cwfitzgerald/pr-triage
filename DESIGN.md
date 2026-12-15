@@ -493,8 +493,8 @@ All bodies are JSON. `{slug}` is `owner/name`. Requests with a host name other t
 with a Content-Type other than `application/json` gets 415. Invalid JSON gets 400. API errors have the body `{error}`. The server checks the token
 owner before each GitHub write request. A mismatch with `me` returns 422.
 
-- `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits, assess,
-  last_assess, store}`.
+- `GET /api/meta` → `{me, root, repos: [Repo], sync, rows_version, warm, rate_limits,
+  assess_settings, assess, last_assess, store}`.
   - A `Repo` is `{slug, last_sync_at, last_full_sync_at, syncing, last_error, last_run,
     permissions, queue_command}`. `last_full_sync_at` is the time of the last good full sync.
     `last_error` is the error of the last sync, or null. `last_run` is `{seconds, cost, full}` of
@@ -511,6 +511,8 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
     `total` is null until the fill knows it.
   - `rate_limits` is `{core, graphql}`, each `{limit, remaining, used, reset}` (`reset` in epoch
     seconds); or `{error}` if the last read failed; or null before the first read.
+  - `assess_settings` is `{model, effort, processes}`: the model and effort of a pass of the
+    server, and `model_processes`.
   - `assess` is the status of the triage pass (see "Run"), or null if no pass runs: `{phase, done,
     total, failed, usage, cost_usd, items, started_at}`. `phase` is null until the pass starts its
     first phase. `total` is null until the pass knows it. `done` counts the items that are `done`
@@ -961,14 +963,24 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
   in a new tab. A click on the title or on the rest of the row opens the expanded area: the
   findings (`path:line`, then the text), the flags with their reasons, the injection quote and
   the close link, the summary; the facts that have no column, with `Diff read` (complete, or the
-  files left out) and `Assessed` (date and model); the user controls (note, waiting override,
+  files left out) and `Assessed` (date, model, run time and cost); the user controls (note, waiting override,
   snooze, pin, `Copy review prompt`, `Assess again`, which runs the pass on this PR); and the
   history, one line for each assessment (date, model, waiting on, flags) that opens to the
   summary and the findings. `why` shows only on the Waiting on hover.
-- **Assess.** Next to Sync, `Assess N` runs the triage pass on the N candidates. It is disabled
-  with no candidate; it also runs during a sync. While a pass runs, it shows `Assessing D/T` with a fill and
-  `Stop`, and the table loads each new assessment. After a pass, a text counts the failures, and
-  its hover lists each failed PR with the reason.
+- **Assess.** Next to Sync, `Assess N` shows the N candidates of the triage pass. A click opens
+  the Assess card below it; a click outside the card, Escape or a second click closes it. While a
+  pass runs, the button shows `Assessing D/T` with a fill and `Stop`, and the table loads each new
+  assessment. After a pass, a text counts the failures, and its hover lists each failed PR with
+  the reason. A pass also runs during a sync.
+- **Assess card.** With no pass, it shows the model, the effort and `model_processes`; a toggle
+  with a count for each of `new`, `code` and `conversation`; the candidates of the chosen kinds,
+  each with its kind; `Start N`, which starts a pass on them; and the last report (see "Run"):
+  start, run time, counts, stop, tokens, cost, failures and new flags. While a pass runs, it shows
+  the phase, the done count, the elapsed time, an estimate of the time left (the elapsed time for
+  each finished PR times the PRs left), the tokens, the cost, `Stop`, and each PR with its state:
+  running ones first, then failed, queued and done. A click on a PR shows its row, expanded. The
+  card updates while it is open. In the table, the `#` cell of a PR that the pass has queued or
+  running has a mark. `Assess again` in the expanded row starts a pass at once, with no card.
 - **Sync.** A split button: `Sync` starts a quick sync, and `Full` a full sync. While the GitHub
   reads run, `Sync` is a progress bar: it shows the step, and a fill for the done part of the step,
   or a moving fill if the step has no count. The table then shows the new facts. While the git steps

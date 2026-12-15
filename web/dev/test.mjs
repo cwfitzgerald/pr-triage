@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   agentThreads, noteTarget, sameConversation, makeState, encodeState, decodeState, sameState, builtinViews, filterSort, groupRows, valueCounts,
   waitingKey, waitDays, snoozeThrough, effWaiting, waitingOverridden, isSnoozed, mergeKey, flagKeys, outsideAuthor,
-  assessButton, assessCandidate, authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
+  assessButton, assessCandidate, assessEta, assessItems, assessMarks, tokenText, costText, authorType, assignedKey, makeLayout, COLUMNS, moveColumn, fitWidth, parsePrRef, LABELS, SHORT, assignOptions, fileTree, fileItems, expandGap, splitRows, isGap,
   syncButton, duration, limitText,
   hunkIndex, commentPlace, commentTarget, lineText, suggestion, threadDraft, draftMatches, targetLines, liveDrafts, legacyDrafts, myApproval, nestThreads,
   skipReason, bulkPlan, clickSelect, selectAll, prLines, prPlace, commitLines, commitTarget, rangeHeld,
@@ -239,17 +239,32 @@ test('assess button: candidates, progress, failures', () => {
   const rows = [row(1, { stale: 'new' }), row(2, { stale: 'code', is_draft: true }), row(3, { stale: 'conversation', merge_queue: true }),
     row(4), row(5, { stale: 'code', state: 'closed' }), row(6, { stale: 'conversation' })];
   assert.deepEqual(nums(rows.filter(assessCandidate)), [1, 6]);
-  assert.deepEqual(assessButton({}, 2), { label: 'Assess 2', disabled: false, running: false, fill: null, result: '', title: '' });
-  assert.equal(assessButton({}, 0).disabled, true);
+  assert.deepEqual(assessButton({}, 2), { label: 'Assess 2', running: false, fill: null, result: '', title: '' });
   const running = assessButton({ assess: { done: 3, total: 12, failed: 0 } }, 2);
   assert.equal(running.label, 'Assessing 3/12');
   assert.equal(running.fill, 0.25);
-  assert.ok(running.running && running.disabled);
+  assert.ok(running.running);
   const last = { failed: [{ number: 4, reason: 'CLI error: x' }, { number: 5, reason: 'changed since sync; sync first' }], stopped: 'cancelled' };
   const done = assessButton({ last_assess: last }, 0);
   assert.equal(done.result, '2 failed, stopped: cancelled');
   assert.equal(done.title, '#4: CLI error: x\n#5: changed since sync; sync first');
   assert.equal(assessButton({ last_assess: { error: 'no token' } }, 0).result, 'assessment failed');
+});
+
+test('assess card: eta, item order, row marks, tokens, cost', () => {
+  const run = { done: 2, total: 6, started_at: '2026-12-07T11:59:00Z', items: [
+    { repo: 'o/r', number: 1, state: 'done' }, { repo: 'o/r', number: 2, state: 'queued' },
+    { repo: 'o/r', number: 3, state: 'failed' }, { repo: 'o/r', number: 4, state: 'running' },
+  ] };
+  assert.equal(assessEta(run, NOW), 120);
+  assert.equal(assessEta({ ...run, done: 0 }, NOW), null);
+  assert.equal(assessEta({ ...run, total: null }, NOW), null);
+  assert.deepEqual(assessItems(run).map((i) => i.number), [4, 3, 2, 1]);
+  assert.deepEqual([...assessMarks(run)], [['o/r#2', 'queued'], ['o/r#4', 'running']]);
+  assert.equal(assessMarks(null).size, 0);
+  assert.equal(tokenText({ input_tokens: 950, output_tokens: 12345, cache_read_input_tokens: 4100000 }), '950 in, 12.3k out, 4.1M cache read');
+  assert.equal(tokenText({}), 'none');
+  assert.equal(costText(0.416), '~$0.42');
 });
 
 test('short forms: a form for each value; one or two letters, distinct in a vocabulary, outside waiting, ci and merge', () => {

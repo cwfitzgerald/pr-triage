@@ -231,7 +231,10 @@ export const CELLS = {
     class: r.user?.pinned ? 'pin on' : 'pin', title: r.user?.pinned ? 'Unpin' : 'Pin',
     'aria-pressed': String(!!r.user?.pinned), onclick: () => ctx.patch(r, { pinned: !r.user?.pinned }),
   }, r.user?.pinned ? '★' : '☆'),
-  number: (r) => extLink(r.url, `${r.number}`),
+  number: (r, ctx) => {
+    const mark = ctx.assessState?.(r);
+    return [mark && h('span', { class: `assess-mark ${mark}`, title: `Triage pass: ${mark}` }, mark === 'running' ? '●' : '○'), extLink(r.url, `${r.number}`)];
+  },
   title: (r, ctx) => h('span', { class: 'title-cell' },
     agentChip(r, ctx),
     h('span', { class: 'title' }, r.title),
