@@ -16,6 +16,13 @@ uv run triage serve           # start the UI at http://127.0.0.1:8765
 `triage.toml` holds the repositories and the path rules. The database is `var/triage.db`.
 `uv run triage --help` lists the commands.
 
+## Triage pass
+
+`uv run triage assess`, or **Assess** in the UI, asks Claude for a short assessment of each open
+PR that is new or changed since its last assessment: who must act, whether the change is trivial
+or a serious fix, and what blocks it. It runs one `claude -p` process for each PR, with no tools,
+on your Claude plan. `uv run triage assess --dry-run` shows the inputs and runs no model.
+
 ## Review a PR with AI
 
 Open **Diff** and select **Start AI review…**. Choose a model and a thinking level. The first

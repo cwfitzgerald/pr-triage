@@ -31,7 +31,7 @@ long, and give the maintainer a head start on each review.
 | Triage pass | `src/pr_triage/triage_pass.py`, `guidance/` | Runs one `claude -p` process for each PR and stores the assessments. |
 | Server | `src/pr_triage/server.py` | JSON API and static files. |
 | Frontend | `web/` | The table UI. |
-| Skill | `.claude/skills/triage-update/` | Procedure and guidance for the LLM pass. |
+| Review skill | `.claude/skills/pr-review/` | Procedure for an adversarial review of one PR in a Claude Code session. |
 
 Three sources write to the database, and each owns its tables:
 
@@ -385,8 +385,8 @@ The current assessment of a PR is the newest one. `stale` is one of:
 The triage pass reads many PRs and does not run code. For one PR that needs more, the expanded row
 has "Copy review prompt". The prompt names `.claude/skills/pr-review/SKILL.md` by absolute path and
 the PR, for a Claude Code session that the user starts. That session reviews the PR as an adversary,
-can build and run its code in a workspace of its own, and submits an assessment with depth
-`reviewed`. A later triage pass keeps it while the code does not change.
+can build and run its code in a workspace of its own, and gives its report to the user in the
+session. It writes no assessment, and it gets no assessment as input.
 
 ## User state
 

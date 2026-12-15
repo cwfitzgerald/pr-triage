@@ -1,7 +1,8 @@
 # pr-triage
 
-`DESIGN.md` is the contract between the backend (`src/pr_triage/`), the frontend (`web/`) and the
-skill (`.claude/skills/triage-update/`). Keep the three in step with it.
+`DESIGN.md` is the contract between the backend (`src/pr_triage/`), the triage pass prompt
+(`src/pr_triage/triage_prompt.md`) and guidance (`guidance/`), and the frontend (`web/`). Keep them
+in step with it.
 
 ## Checks
 
