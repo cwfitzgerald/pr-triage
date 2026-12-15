@@ -34,11 +34,14 @@ even when you have selected a single commit.
 Claude CLI. Each PR gets a workspace under `.worktrees/triage-pr-<number>` in the
 configured checkout. The app creates a colocated jj workspace if the checkout uses jj
 and a detached Git worktree otherwise. Reviews and follow-ups reuse that directory.
-The app stops if it finds local changes there. Each CLI runs commands in its own
-sandbox, which can permit reads outside the workspace. The review prompt includes the
-`AGENTS.md` (or else `CLAUDE.md`) of the base branch, so a PR cannot change its own
-review rules. Claude also gets your own `~/.claude/CLAUDE.md`; Codex loads
-`~/.codex/AGENTS.md` itself.
+The app stops if it finds local changes there. Each CLI runs in its auto mode, as in an
+interactive session: Claude with `--permission-mode auto` and no sandbox, Codex with
+`--approve-for-me`. The review builds and runs tests when it needs to, GPU tests included, and
+can use the network. Builds go to `var/review/<owner>-<name>/target`, which all PRs of a
+repository share. The review prompt includes the stored GitHub conversation and the CI state
+of the head. It also includes the `AGENTS.md` (or else `CLAUDE.md`) of the base branch, so a
+PR cannot change its own review rules. Claude also gets your own `~/.claude/CLAUDE.md`; Codex
+loads `~/.codex/AGENTS.md` itself.
 
 A failed or stopped review shows a line at the top of the AI panel with **Start again**.
 Select **AI review** in the PR table to return to the conversation. Use the history menu
@@ -80,10 +83,9 @@ Select **Send and draft comments** to send the queue and request private drafts.
 
 Expand **Activity** to inspect the prompt, commands and output. Drag the left edge of the
 review panel to resize it. Double-click the edge to reset its width. The app stores the
-transcript in SQLite. The CLIs get no GitHub token from the app. The sandbox of each CLI is
-the boundary: it blocks the network and writes to the checkout. With Opus and Fable, Claude's
-`auto` mode can approve commands outside its allowlist, and they run in the sandbox. A command
-can read files outside the workspace, and the review can show what it reads.
+transcript in SQLite. The CLIs get no `GH_*`, `GITHUB_*` or cargo registry variables from
+the app, and the prompt tells the review not to write to GitHub. The auto mode of each CLI
+decides which commands run. Code of the PR, such as build scripts and tests, runs as you.
 
 ## License
 

@@ -26,6 +26,7 @@ long, and give the maintainer a head start on each review.
 | --- | --- | --- |
 | Config | `triage.toml` | Repositories, the user login, maintainers, path rules. |
 | Database | `var/triage.db` (SQLite) | PR facts, assessments, user state, saved views. |
+| Review builds | `var/review/<owner>-<name>/target` | The cargo target directory of the AI review. |
 | Sync | `src/pr_triage/sync.py` | Reads GitHub with batched GraphQL and writes PR facts. No LLM. |
 | CLI | `uv run triage <command>` | Interface for the user and for the `pr-review` skill. |
 | Triage pass | `src/pr_triage/triage_pass.py`, `guidance/` | Runs one `claude -p` process for each PR and stores the assessments. |
@@ -533,10 +534,18 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   Each item in `threads` has an ID, source text, label and question. The model returns one
   private answer per ID with an optional draft. The summary contains general feedback. These
   actions do not write to GitHub. The first prompt of a CLI session includes `AGENTS.md`, or else
-  `CLAUDE.md`, from the merge base, cut to 32K characters. The CLIs do not load the instruction
-  files of the workspace. Claude gets the user's `CLAUDE.md` with `--append-system-prompt`. At
-  most `model_processes` model processes run at the same time in one process of the app. A review
-  that waits for a free slot shows `Waiting for a model slot`, and a cancel stops the wait.
+  `CLAUDE.md`, from the merge base, cut to 32K characters. It also includes the stored discussion
+  (comments, reviews and inline threads, cut to the limits of `triage context`) and the `ci` fact,
+  and makes no GitHub read for them. A text is markdown if the user can edit it, else HTML. The
+  CLIs do not load the instruction files of the workspace. Claude gets the user's `CLAUDE.md`
+  with `--append-system-prompt`; `--safe-mode` keeps the other customizations of the user and
+  of the PR from loading. Each CLI runs in its auto mode: Claude with `--permission-mode auto` and
+  no sandbox, Codex with `--approve-for-me`, whose auto reviewer decides each request to leave
+  the workspace-write sandbox. The review builds and tests when it needs to, GPU tests included,
+  and can use the network. `CARGO_TARGET_DIR` is `var/review/<owner>-<name>/target`. The CLIs get
+  no `GH_*`, `GITHUB_*` or cargo registry variables. At most `model_processes` model processes
+  run at the same time in one process of the app. A review that waits for a free slot shows
+  `Waiting for a model slot`, and a cancel stops the wait.
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review
   of the user, then the stored row (with the verdict that the write stored) and the discussion
   read again from GitHub (and stored). With `?discussion=0` the server does not read the
