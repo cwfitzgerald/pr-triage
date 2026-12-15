@@ -145,6 +145,33 @@ def test_tool_text_is_cut_and_sent_on_request(api, monkeypatch):
     assert text == ("git show\n" + "x" * 100_000)[: agent.TOOL_TEXT_LIMIT] + agent.TOOL_TEXT_CUT
 
 
+def test_guidance_reads_agents_md_then_claude_md(api, monkeypatch):
+    client, body, cfg = api
+    source = cfg.repos[0].checkout
+
+    def commit(name, text):
+        if text is not None:
+            (source / name).write_text(text)
+        diff.git(source, "add", name)
+        user = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        diff.git(source, *user, "-c", "commit.gpgsign=false", "commit", "-qm", name)
+        return diff.git(source, "rev-parse", "HEAD").strip()
+
+    assert agent.guidance(source, body["merge_base"]) == ""
+    found = agent.guidance(source, commit("CLAUDE.md", "Claude rules\n"))
+    assert "CLAUDE.md of the base branch" in found and "Claude rules" in found
+    (source / "AGENTS.md").symlink_to("CLAUDE.md")
+    found = agent.guidance(source, commit("AGENTS.md", None))
+    assert "AGENTS.md of the base branch" in found and "Claude rules" in found
+    (source / "AGENTS.md").unlink()
+    found = agent.guidance(source, commit("AGENTS.md", "x" * (agent.GUIDANCE_LIMIT + 1)))
+    assert "AGENTS.md of the base branch" in found and "[The file is cut here.]" in found
+    monkeypatch.setattr(agent, "guidance", lambda checkout, base: f"Guidance at {base}\n")
+    monkeypatch.setattr(codex, "run", lambda *args: RESULT)
+    assert client.post(URL, json=body).is_success
+    assert f"Guidance at {body['merge_base']}" in wait(client)["prompt"]
+
+
 def test_cancel(api, monkeypatch):
     client, body, _ = api
     entered = threading.Event()

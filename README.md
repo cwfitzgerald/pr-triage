@@ -27,7 +27,9 @@ Claude CLI. Each PR gets a workspace under `.worktrees/triage-pr-<number>` in th
 configured checkout. The app creates a colocated jj workspace if the checkout uses jj
 and a detached Git worktree otherwise. Reviews and follow-ups reuse that directory.
 The app stops if it finds local changes there. Each CLI runs commands in its own
-sandbox, which can permit reads outside the workspace.
+sandbox, which can permit reads outside the workspace. The review prompt includes the
+`AGENTS.md` (or else `CLAUDE.md`) of the base branch, so a PR cannot change its own
+review rules.
 
 Select **AI review** in the PR table to return to the conversation. Use the history menu
 to switch between reviews and standalone chat. **New review…** starts a separate review.

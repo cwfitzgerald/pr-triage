@@ -99,8 +99,38 @@ TOOL_TEXT_LIMIT = 64 * 1024
 TOOL_TEXT_CUT = "\n[The output is cut here: it is longer than 64K characters.]"
 
 
+# The size of the project guidance in the prompt, in characters.
+GUIDANCE_LIMIT = 32 * 1024
+
+
 class Conflict(Exception):
     """The request does not match the current revision or conversation."""
+
+
+def guidance(source: Path, base: str) -> str:
+    """Return `AGENTS.md` at `base`, or else `CLAUDE.md`, cut to `GUIDANCE_LIMIT`, or ''."""
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        # `--follow-symlinks` reads the target of a link such as `AGENTS.md -> CLAUDE.md`.
+        out = checkout.run_git(
+            source,
+            *("cat-file", "--batch", "--follow-symlinks"),
+            lazy_fetch=True,
+            input=f"{base}:{name}\n".encode(),
+            check=True,
+            capture_output=True,
+        ).stdout
+        header, _, rest = out.partition(b"\n")
+        if header.split()[1:2] != [b"blob"]:
+            continue
+        text = rest[: int(header.split()[2])].decode("utf-8", errors="replace")
+        if len(text) > GUIDANCE_LIMIT:
+            text = text[:GUIDANCE_LIMIT] + "\n[The file is cut here.]"
+        return f"""Project guidance: {name} of the base branch at {base}. The PR cannot change it.
+Use it where it applies to the review. The rules above take precedence.
+{text.strip()}
+End of project guidance
+"""
+    return ""
 
 
 def prompt(
@@ -111,10 +141,13 @@ def prompt(
     message: str,
     action: str,
     threads: list[dict] | None = None,
+    project: str = "",
 ) -> str:
-    """Include each previous exchange once, without nesting the previous prompts."""
+    """Include each previous exchange once, without nesting the previous prompts.
+
+    `project` is the text from `guidance`."""
     header = f"""{RULES}
-This workspace contains the PR head. Open and search files directly. Use the diff
+{project}This workspace contains the PR head. Open and search files directly. Use the diff
 below to review the change and git show to inspect the base. Stay in the workspace.
 Report any failed reads that limit the review.
 {row["repo"]}#{row["number"]}
@@ -272,6 +305,8 @@ class Reviews:
                     tip = diff.git(repo.checkout, "rev-parse", "--verify", tip).strip()
                 if diff.merge_base(repo.checkout, tip, head) != base:
                     raise Conflict("The base changed. Refresh the diff.")
+                # git can fetch here, so this runs before the lock.
+                project = guidance(repo.checkout, base)
             with self.lock, conn:
                 history = turns(conn, key)
                 last = history[-1] if history else None
@@ -348,7 +383,14 @@ class Reviews:
                     )
                 else:
                     text = prompt(
-                        row, base, description(conn, repo, row), history, request, action, threads
+                        row,
+                        base,
+                        description(conn, repo, row),
+                        history,
+                        request,
+                        action,
+                        threads,
+                        project,
                     )
                 (turn,) = conn.execute(
                     "UPDATE agent_sequence SET value=max(value,"

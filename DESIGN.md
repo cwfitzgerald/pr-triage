@@ -393,8 +393,8 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   fetches into `refs/triage/*` first if the checkout does not have the head. Only the fetches
   into `refs/triage/*` get commits: the other git calls set `GIT_NO_LAZY_FETCH` (git 2.44 or
   later), so a commit that a partial clone lacks is an error. In a partial clone, the diff, the
-  conflict check, the diff ids and the review workspace can fetch the blobs of commits that the
-  checkout has. In one process, at most four git processes run at the same
+  conflict check, the diff ids, the project guidance and the review workspace can fetch the blobs
+  of commits that the checkout has. In one process, at most four git processes run at the same
   time, and none starts automatic gc or maintenance. `commits` are the
   commits from the merge base to the head, oldest first (`git log --topo-order --reverse`), each
   `{sha, author, at, message}` with the author name and date. A `File` is
@@ -458,9 +458,12 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   its text (the command), except in the turns that `?events=ID,...` names; the UI names the turns
   whose Activity is open. A POST to the same endpoint starts a review, asks a question, replies,
   requests drafts, cancels a run or deletes a review, and returns the turns as the GET does. The
-  client sends the head, merge base and last turn ID. A follow-up uses the selected review ID. Each item in `threads` has an ID, source text, label and
-  question. The model returns one private answer per ID with an optional draft.
-  The summary contains general feedback. These actions do not write to GitHub.
+  client sends the head, merge base and last turn ID. A follow-up uses the selected review ID.
+  Each item in `threads` has an ID, source text, label and question. The model returns one
+  private answer per ID with an optional draft. The summary contains general feedback. These
+  actions do not write to GitHub. The first prompt of a CLI session includes `AGENTS.md`, or else
+  `CLAUDE.md`, from the merge base, cut to 32K characters. The CLIs do not load the instruction
+  files of the workspace.
 - `POST /api/review/{slug}/{number}/{action}` → `{row, discussion, error}`: one write of the review
   of the user, then the stored row (with the verdict that the write stored) and the discussion
   read again from GitHub (and stored). With `?discussion=0` the server does not read the
