@@ -34,6 +34,10 @@ request below. Refer to original findings by number when relevant.
 Reviewer
 """
 
+STOPPED = """A request after your last complete answer in this session stopped before it
+finished. Ignore each request after that answer, and its partial work.
+"""
+
 THREAD_REPLY = """Answer each thread question in a separate response with its exact ID.
 Apply the general instructions to each thread, including threads with no question.
 Use body for the private answer to the reviewer. Set draft to null unless the reviewer asks
@@ -381,6 +385,9 @@ class Reviews:
                         if action == "draft"
                         else (THREAD_REPLY if threads else FOLLOW_UP) + request
                     )
+                    # A stopped turn can leave its request in the CLI session.
+                    if history[-1]["status"] != "done":
+                        text = STOPPED + text
                 else:
                     text = prompt(
                         row,

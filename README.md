@@ -40,9 +40,9 @@ thinking level. Standalone questions share a session for the same PR revision.
 from the app. GitHub and the CLI session files stay unchanged.
 
 Each CLI stores its own session history on the server. Stopping a reply can leave the
-question in that session. For reviews created before session
-storage, the first follow-up starts a session with the saved findings and replies. Reviews
-without a recorded model use Astra at Medium.
+question in that session, so the next follow-up tells the model to ignore it. For reviews
+created before session storage, the first follow-up starts a session with the saved findings
+and replies. Reviews without a recorded model use Astra at Medium.
 
 Open a numbered finding in the diff or read the private threads in **Discussion**.
 Select **Reply…** on a finding, a GitHub comment or a line of code. Drag **+** to select

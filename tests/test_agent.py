@@ -658,6 +658,28 @@ def test_draft_bad_result_saves_no_drafts(api, monkeypatch, drafts):
     assert result["drafts"] == []
 
 
+def test_reply_after_a_cancel_ignores_the_cancelled_request(api, monkeypatch):
+    client, body, _ = api
+    monkeypatch.setattr(codex, "run", lambda *args: RESULT | {"session_id": "s"})
+    assert client.post(URL, json=body).is_success
+    first = wait(client)
+
+    def run(path, prompt, emit, cancel, model, effort, session_id):
+        assert cancel.wait(3)
+        return RESULT | {"session_id": "s"}
+
+    monkeypatch.setattr(codex, "run", run)
+    body |= {"action": "reply", "message": "First", "turn": first["id"]}
+    assert client.post(URL, json=body).is_success
+    current = client.get(URL).json()["turns"][-1]
+    assert not current["prompt"].startswith(agent.STOPPED)
+    assert client.post(URL, json=body | {"action": "cancel", "turn": current["id"]}).is_success
+    wait(client)
+    monkeypatch.setattr(codex, "run", lambda *args: RESULT | {"session_id": "s"})
+    assert client.post(URL, json=body | {"message": "Second", "turn": current["id"]}).is_success
+    assert wait(client)["prompt"].startswith(agent.STOPPED)
+
+
 def test_cancel_draft_keeps_review(api, monkeypatch):
     client, body, _ = api
     monkeypatch.setattr(codex, "run", lambda *args: RESULT)
