@@ -61,12 +61,13 @@ export function makeAgent(row, data, jump, redraw, rv) {
   const notes = new Map();
   let navigation = 0;
   const draftKey = () => `pr-triage.agent.${row.repo}#${row.number}.${review?.id ?? (session?.head ?? data.head) + (session?.merge_base ?? data.merge_base)}`;
+  /** The browser keeps the AI queue and the message of each review or chat, with no expiry. */
   function saveDrafts() {
     try {
       const key = draftKey();
       if (notes.size || message.value) {
-        sessionStorage.setItem(key, JSON.stringify({ notes: [...notes], message: message.value }));
-      } else sessionStorage.removeItem(key);
+        localStorage.setItem(key, JSON.stringify({ notes: [...notes], message: message.value }));
+      } else localStorage.removeItem(key);
     } catch {
       error = 'Keep this panel open. The browser could not save your agent drafts.';
     }
@@ -75,7 +76,7 @@ export function makeAgent(row, data, jump, redraw, rv) {
     notes.clear();
     message.value = '';
     try {
-      const saved = JSON.parse(sessionStorage.getItem(draftKey()));
+      const saved = JSON.parse(localStorage.getItem(draftKey()));
       if (!saved) return;
       message.value = saved.batchEdit?.text ?? saved.message;
 
@@ -448,7 +449,7 @@ export function makeAgent(row, data, jump, redraw, rv) {
         ...(['reply', 'ask'].includes(action) && notes.size && { threads: agentThreads(notes.values()) }),
         message: text, turn: latest()?.id ?? null, review_id: ['reply', 'draft', 'delete'].includes(action) ? review.id : undefined });
       if (action === 'delete') {
-        sessionStorage.removeItem(draftKey());
+        localStorage.removeItem(draftKey());
         for (const t of turns.filter(inSession)) {
           for (const [key] of rv.drafts('ai:' + t.id + ':')) rv.setDraft(key, '');
         }

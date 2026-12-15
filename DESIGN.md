@@ -671,10 +671,11 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
     focus goes back to the add button), when its tab hides or the PR changes, and when the rows
     change (a split, a wrap or an expand). A new thread changes only the rows of its lines.
   - **Editors and drafts.** The text of each editor that is not sent is a draft; the browser keeps
-    it until it is sent or empty, for at most 60 days. The verdict of the Review box stays also with
-    an empty text. Each change of a draft reads the store again and changes only its key, so two
-    tabs keep the drafts of each other; an expired entry or an entry of another form is removed. A
-    draft of a new thread keeps its head, merge base, lines and sides. If the revision differs
+    it until it is sent or empty, for at most 60 days. The browser also keeps the AI queue and the
+    message of each AI review or chat until they are sent or removed. The verdict of the Review
+    box stays also with an empty text. Each change of a draft reads the store again and changes
+    only its key, so two tabs keep the drafts of each other; an expired entry or an entry of another
+    form is removed. A draft of a new thread keeps its head, merge base, lines and sides. If the revision differs
     or is unknown, the text stays available to copy or delete. On a match, each line has its add
     button marked, in both views and on both sides of a line, and a click on one of them, or
     `Continue`, opens that draft at its lines. While a write runs, the controls of its box are
