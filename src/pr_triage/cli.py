@@ -111,7 +111,7 @@ def cmd_submit(cfg: config.Config, args) -> None:
 
 
 def cmd_schema(cfg: config.Config, args) -> None:
-    dump(assess.SCHEMA)
+    dump(assess.SUBMIT_SCHEMA)
 
 
 def main() -> None:
