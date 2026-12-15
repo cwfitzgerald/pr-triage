@@ -123,8 +123,9 @@ def cmd_assess(cfg: config.Config, args) -> None:
     selection = {"slug": args.slug, "numbers": args.numbers, "stale": args.stale, "all": args.all}
 
     def progress(status):
-        done, total, failed = status["done"], status["total"], status["failed"]
-        print(f"\r{done}/{total} done, {failed} failed", end="", file=sys.stderr, flush=True)
+        done, total, failed, skipped = (status[k] for k in ("done", "total", "failed", "skipped"))
+        line = f"\r{done}/{total} done, {failed} failed, {skipped} skipped"
+        print(line, end="", file=sys.stderr, flush=True)
 
     report = triage_pass.run(
         cfg, conn, client, selection, threading.Event(), progress, args.model, args.dry_run
@@ -138,6 +139,7 @@ def cmd_assess(cfg: config.Config, args) -> None:
     else:
         print(
             f"{report['assessed']} assessed, {len(report['failed'])} failed, "
+            f"{len(report['skipped'])} skipped (changed since sync), "
             f"{report['retried']} retried, {report['cut']} with cut texts"
         )
         print("usage: " + ", ".join(f"{k} {v}" for k, v in sorted(report["usage"].items())))
@@ -148,6 +150,8 @@ def cmd_assess(cfg: config.Config, args) -> None:
             print(f"stopped: {report['stopped']}", file=sys.stderr)
     for f in report["failed"]:
         print(f"  failed {f['repo']}#{f['number']}: {f['reason']}", file=sys.stderr)
+    for f in report["skipped"]:
+        print(f"  skipped {f['repo']}#{f['number']}", file=sys.stderr)
     if not args.dry_run:
         store_cycle(cfg)
 

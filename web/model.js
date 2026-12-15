@@ -298,8 +298,8 @@ export const assessCandidate = (row) => row.state === 'open' && !row.is_draft &&
 
 /**
  * The state of the Assess button and of the text after it: `{label, running, fill, result, title}`.
- * `count` is the count of candidates. `result` counts the failures of the last run, and `title`
- * lists them.
+ * `count` is the count of candidates. `result` counts the failed and skipped PRs of the last run,
+ * and `title` lists them.
  */
 export function assessButton(meta, count) {
   const run = meta?.assess;
@@ -308,9 +308,10 @@ export function assessButton(meta, count) {
   }
   const last = meta?.last_assess;
   const failed = last?.error ? [last.error] : (last?.failed ?? []).map((f) => `#${f.number}: ${f.reason}`);
-  const result = [failed.length && (last.error ? 'assessment failed' : `${failed.length} failed`), last?.stopped && `stopped: ${last.stopped}`]
-    .filter(Boolean).join(', ');
-  return { label: `Assess ${count}`, running: false, fill: null, result, title: failed.join('\n') };
+  const skipped = (last?.skipped ?? []).map((f) => `#${f.number}: changed since sync`);
+  const result = [failed.length && (last.error ? 'assessment failed' : `${failed.length} failed`),
+    skipped.length && `${skipped.length} skipped`, last?.stopped && `stopped: ${last.stopped}`].filter(Boolean).join(', ');
+  return { label: `Assess ${count}`, running: false, fill: null, result, title: [...failed, ...skipped].join('\n') };
 }
 
 /** The seconds left in the run `run` of `meta.assess`: the time for each finished PR times the PRs left; or null. */
@@ -320,9 +321,9 @@ export function assessEta(run, now) {
 }
 
 /** The order of the states of the PRs of a run in the Assess card. */
-const ITEM_ORDER = { running: 0, failed: 1, queued: 2, done: 3 };
+const ITEM_ORDER = { running: 0, failed: 1, skipped: 2, queued: 3, done: 4 };
 
-/** The items of a run, running PRs first, then failed, queued and done. */
+/** The items of a run, running PRs first, then failed, skipped, queued and done. */
 export const assessItems = (run) => [...(run?.items ?? [])].sort((a, b) => ITEM_ORDER[a.state] - ITEM_ORDER[b.state]);
 
 /** The state of each queued or running PR of a run, by row key. */

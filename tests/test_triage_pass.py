@@ -163,7 +163,7 @@ def test_run_failures(setup, conn, monkeypatch):
     fake_model(monkeypatch, {1: [{"bad": 1}, {"x" * 1000: 2}]})
     report = triage_pass.run(cfg, conn, client, {}, threading.Event())
     reasons = {f["number"]: f["reason"] for f in report["failed"]}
-    assert reasons[2] == "changed since sync; sync first"
+    assert report["skipped"] == [{"repo": "o/r", "number": 2}]
     assert reasons[1].startswith("invalid output: ")
     assert len(reasons[1]) == len("invalid output: ") + triage_pass.ERRORS_LIMIT
     assert report["assessed"] == 0 and db.history(conn, "o/r", 1) == []

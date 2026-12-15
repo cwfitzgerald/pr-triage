@@ -6,6 +6,8 @@ import { LABELS, rowKey, assessCandidate, assessEta, assessItems, tokenText, cos
 const $ = (id) => document.getElementById(id);
 const WIDTH = 440;
 const STALE = ['new', 'code', 'conversation'];
+/** The age of the last sync, in seconds, from which the card shows it as a warning. */
+const OLD_SYNC = 3600;
 const PHASES = { fetch: 'Fetching the PR heads', read: 'Reading the conversations', assess: 'Running the model' };
 
 const card = h('div', { id: 'assess-card', class: 'sync-card assess-card', popover: 'auto', role: 'dialog', 'aria-label': 'Triage pass' });
@@ -77,7 +79,7 @@ function draw() {
     const eta = assessEta(run, now);
     swap(facts, h('dl', null,
       fact('Phase', PHASES[run.phase] ?? 'Starting'),
-      fact('Done', `${run.done} / ${run.total ?? '?'}${run.failed ? `, ${run.failed} failed` : ''}`),
+      fact('Done', [`${run.done} / ${run.total ?? '?'}`, run.failed && `${run.failed} failed`, run.skipped && `${run.skipped} skipped`].filter(Boolean).join(', ')),
       fact('Elapsed', since(run.started_at)),
       eta > 0 && fact('Left', `about ${duration(eta)}`),
       fact('Tokens', tokenText(run.usage)),
@@ -85,6 +87,7 @@ function draw() {
     swapList(list, assessItems(run).map((i) => {
       const state = i.state === 'running' ? `running ${since(i.started_at)}`
         : i.state === 'failed' ? `failed: ${i.reason}`
+        : i.state === 'skipped' ? 'skipped: changed since sync'
         : i.state === 'done' ? `done in ${duration((Date.parse(i.finished_at) - Date.parse(i.started_at)) / 1000)}` : 'queued';
       return line(rowKey(i), state, i.state === 'failed' ? 'bad' : i.state === 'running' ? null : 'muted');
     }));
@@ -96,7 +99,12 @@ function draw() {
   const picked = candidates.filter((r) => chosen.has(r.stale));
   start.textContent = `Start ${picked.length}`;
   start.disabled = picked.length === 0;
-  swap(facts, h('dl', null, s && fact('Model', `${s.model} · effort ${s.effort} · ${s.processes} at a time`)));
+  const synced = meta.repos.some((r) => !r.last_sync_at) ? null : meta.repos.map((r) => r.last_sync_at).sort()[0];
+  const old = !synced || (now - Date.parse(synced)) / 1000 > OLD_SYNC;
+  swap(facts, h('dl', null,
+    s && fact('Model', `${s.model} · effort ${s.effort} · ${s.processes} at a time`),
+    fact('Last sync', h('span', { class: old ? 'bad' : null }, synced ? `${age(synced, now)} ago` : 'never',
+      old && '. A pass skips the PRs that changed since sync; sync first.'))));
   swapList(list, picked.map((r) => line(rowKey(r), LABELS.stale[r.stale])));
   const last = meta.last_assess;
   if (!last) {
@@ -105,6 +113,7 @@ function draw() {
   }
   const took = last.finished_at && duration((Date.parse(last.finished_at) - Date.parse(last.started_at)) / 1000);
   const failures = (last.failed ?? []).map((f) => line(`${f.repo}#${f.number}`, f.reason, 'bad'));
+  const skipped = (last.skipped ?? []).map((f) => line(`${f.repo}#${f.number}`, 'changed since sync'));
   const flagged = (last.flags ?? []).map((f) => line(`${f.repo}#${f.number}`, f.flags.join(', ')));
   swap(report, h('div', null,
     h('dl', { class: 'facts' },
@@ -112,11 +121,12 @@ function draw() {
       last.started_at && fact('Started', `${stamp(last.started_at)} (${age(last.started_at, now)} ago)`),
       took && fact('Took', took),
       last.error ? fact('Error', bad(last.error))
-        : fact('Result', `${last.assessed} assessed, ${last.failed.length} failed, ${last.retried} retried`),
+        : fact('Result', `${last.assessed} assessed, ${last.failed.length} failed, ${skipped.length} skipped, ${last.retried} retried`),
       last.stopped && fact('Stopped', bad(last.stopped)),
       last.usage && fact('Tokens', tokenText(last.usage)),
       last.cost_usd > 0 && fact('Cost', costText(last.cost_usd))),
     failures.length > 0 && [h('div', { class: 'muted' }, plural(failures.length, 'failure')), h('ul', { class: 'assess-list' }, failures)],
+    skipped.length > 0 && [h('div', { class: 'muted' }, `Skipped ${plural(skipped.length, 'PR')}: sync, then assess again`), h('ul', { class: 'assess-list' }, skipped)],
     flagged.length > 0 && [h('div', { class: 'muted' }, `New flags on ${plural(flagged.length, 'PR')}`), h('ul', { class: 'assess-list' }, flagged)]));
 }
 

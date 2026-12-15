@@ -259,7 +259,8 @@ class _Tracker:
     """The state of each candidate of a run, which `progress` follows.
 
     An item is `{repo, number, state, started_at, finished_at, reason}`. `state` is `queued`,
-    `running`, `done` or `failed`. Model processes start in other threads, so a lock guards it.
+    `running`, `done`, `failed`, or `skipped` if the PR changed since sync. Model processes start
+    in other threads, so a lock guards it.
     """
 
     def __init__(self, report: dict, progress: Callable[[dict], None], keys: list[tuple]):
@@ -299,14 +300,22 @@ class _Tracker:
                 self.report["failed"].append({"repo": key[0], "number": key[1], "reason": reason})
             self._emit()
 
+    def skip(self, key: tuple) -> None:
+        """Mark the item skipped: it changed since sync."""
+        with self.lock:
+            self.items[key] |= {"state": "skipped", "finished_at": db.now()}
+            self.report["skipped"].append({"repo": key[0], "number": key[1]})
+            self._emit()
+
     def _emit(self) -> None:
         items = [dict(i) for i in self.items.values()]
         self.progress(
             {
                 "phase": self.phase,
-                "done": sum(i["state"] in ("done", "failed") for i in items),
+                "done": sum(i["state"] not in ("queued", "running") for i in items),
                 "total": len(items),
                 "failed": sum(i["state"] == "failed" for i in items),
+                "skipped": sum(i["state"] == "skipped" for i in items),
                 "usage": dict(self.report["usage"]),
                 "cost_usd": self.report["cost_usd"],
                 "items": items,
@@ -338,6 +347,9 @@ def _prepare(cfg, conn, client, repo, rows, report, tracker, cancel) -> list[dic
         except Exception as e:  # noqa: BLE001 - a failed read fails the PRs of the batch.
             reads = [{"error": f"GitHub read failed: {e}"}] * len(batch)
         for row, read in zip(batch, reads, strict=True):
+            if read.get("error") == context.CHANGED:
+                tracker.skip((repo.slug, row["number"]))
+                continue
             if "error" in read:
                 tracker.finish((repo.slug, row["number"]), read["error"])
                 continue
@@ -380,6 +392,7 @@ def run(
     report = {
         "assessed": 0,
         "failed": [],
+        "skipped": [],
         "retried": 0,
         "cut": 0,
         "usage": {},

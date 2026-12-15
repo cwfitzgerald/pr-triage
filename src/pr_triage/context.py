@@ -35,6 +35,9 @@ BODY_LIMIT = 40000
 FAILED_CHECK_LIMIT = 10
 CLOSED_THREAD_LIMIT = 400
 
+# The error of a PR whose head, base branch or update time on GitHub differs from the sync.
+CHANGED = "changed since sync; sync first"
+
 
 def clip(text: str, limit: int) -> str:
     text = text.strip()
@@ -173,7 +176,7 @@ def build(
                 raise SystemExit(
                     f"#{n} changed since sync; run `triage sync` and read context again"
                 )
-            out.append({"facts": fact_fields, "error": "changed since sync; sync first"})
+            out.append({"facts": fact_fields, "error": CHANGED})
             continue
         out.append(
             {

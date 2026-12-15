@@ -244,10 +244,11 @@ test('assess button: candidates, progress, failures', () => {
   assert.equal(running.label, 'Assessing 3/12');
   assert.equal(running.fill, 0.25);
   assert.ok(running.running);
-  const last = { failed: [{ number: 4, reason: 'CLI error: x' }, { number: 5, reason: 'changed since sync; sync first' }], stopped: 'cancelled' };
+  const last = { failed: [{ number: 4, reason: 'CLI error: x' }, { number: 5, reason: 'invalid output: y' }],
+    skipped: [{ number: 6 }], stopped: 'cancelled' };
   const done = assessButton({ last_assess: last }, 0);
-  assert.equal(done.result, '2 failed, stopped: cancelled');
-  assert.equal(done.title, '#4: CLI error: x\n#5: changed since sync; sync first');
+  assert.equal(done.result, '2 failed, 1 skipped, stopped: cancelled');
+  assert.equal(done.title, '#4: CLI error: x\n#5: invalid output: y\n#6: changed since sync');
   assert.equal(assessButton({ last_assess: { error: 'no token' } }, 0).result, 'assessment failed');
 });
 
@@ -255,11 +256,12 @@ test('assess card: eta, item order, row marks, tokens, cost', () => {
   const run = { done: 2, total: 6, started_at: '2026-12-07T11:59:00Z', items: [
     { repo: 'o/r', number: 1, state: 'done' }, { repo: 'o/r', number: 2, state: 'queued' },
     { repo: 'o/r', number: 3, state: 'failed' }, { repo: 'o/r', number: 4, state: 'running' },
+    { repo: 'o/r', number: 5, state: 'skipped' },
   ] };
   assert.equal(assessEta(run, NOW), 120);
   assert.equal(assessEta({ ...run, done: 0 }, NOW), null);
   assert.equal(assessEta({ ...run, total: null }, NOW), null);
-  assert.deepEqual(assessItems(run).map((i) => i.number), [4, 3, 2, 1]);
+  assert.deepEqual(assessItems(run).map((i) => i.number), [4, 3, 5, 2, 1]);
   assert.deepEqual([...assessMarks(run)], [['o/r#2', 'queued'], ['o/r#4', 'running']]);
   assert.equal(assessMarks(null).size, 0);
   assert.equal(tokenText({ input_tokens: 950, output_tokens: 12345, cache_read_input_tokens: 4100000 }), '950 in, 12.3k out, 4.1M cache read');

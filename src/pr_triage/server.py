@@ -378,6 +378,7 @@ class Syncer:
             "done": 0,
             "total": None,
             "failed": 0,
+            "skipped": 0,
             "usage": {},
             "cost_usd": 0.0,
             "items": [],

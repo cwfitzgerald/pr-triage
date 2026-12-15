@@ -325,8 +325,9 @@ three values. If the user names PRs, the candidates are only the named open PRs,
 fresh, drafts or queued.
 
 1. One `git fetch` of the candidates of each repository, as `triage fetch` does.
-2. The conversations, 10 PRs to one GraphQL query, one query at a time. A PR that changed since
-   sync goes on the failure list (`changed since sync; sync first`).
+2. The conversations, 10 PRs to one GraphQL query, one query at a time. A PR whose head, base
+   branch or update time on GitHub differs from the sync goes on the skip list (`changed since
+   sync; sync first`). A skipped PR is not a failure: a sync, then a new pass, assesses it.
 3. The documents, then one process for each PR, at most `model_processes` at a time:
 
    ```
@@ -349,13 +350,14 @@ fresh, drafts or queued.
    `PATH`, the run stops, and the PRs that remain do not go on the failure list.
 
 The status of a run gives the phase (`fetch`, `read` or `assess`), and the state of each
-candidate: `queued`, `running` (its process started, after the wait for a model slot), `done` or
-`failed` with the reason, each with its start and end times.
+candidate: `queued`, `running` (its process started, after the wait for a model slot), `done`,
+`failed` with the reason, or `skipped`, each with its start and end times (a skipped PR has no
+start).
 
 The report gives the counts (assessed, failed, retried, with cut texts), the failures with reasons,
-the summed token usage, the summed cost that the CLI reports (`total_cost_usd`, an estimate with a
-subscription), the new flags (`trivial`, `serious_fix`, `injection`, `close`), the reason of a stop,
-and the start and end times of the run.
+the skipped PRs, the summed token usage, the summed cost that the CLI reports (`total_cost_usd`, an
+estimate with a subscription), the new flags (`trivial`, `serious_fix`, `injection`, `close`), the
+reason of a stop, and the start and end times of the run.
 
 ### Storage
 
@@ -516,14 +518,14 @@ owner before each GitHub write request. A mismatch with `me` returns 422.
   - `assess_settings` is `{model, effort, processes}`: the model and effort of a pass of the
     server, and `model_processes`.
   - `assess` is the status of the triage pass (see "Run"), or null if no pass runs: `{phase, done,
-    total, failed, usage, cost_usd, items, started_at}`. `phase` is null until the pass starts its
-    first phase. `total` is null until the pass knows it. `done` counts the items that are `done`
-    or `failed`. `items` holds one `{repo, number, state, started_at, finished_at, reason}` for
-    each candidate.
+    total, failed, skipped, usage, cost_usd, items, started_at}`. `phase` is null until the pass
+    starts its first phase. `total` is null until the pass knows it. `done` counts the items that
+    are not `queued` or `running`. `items` holds one `{repo, number, state, started_at, finished_at,
+    reason}` for each candidate.
   - `last_assess` is the report of the last pass of the server (see "Run"), or `{error,
     started_at}` if the pass failed, or null. The server writes it to `var/last-assess.json` at
-    the end of each pass, and reads it at start. A CLI pass does not write it. The failure list is
-    only there and in the CLI output.
+    the end of each pass, and reads it at start. A CLI pass does not write it. The failure and
+    skip lists are only there and in the CLI output.
   - `store` is `{at, error}`: the end of the last good cycle with the store or null, and the error
     of the last cycle or null. It is null if there is no store.
 - `GET /api/rows` returns `{rows: [Row], assessment_id}`. With `?after=<assessment_id>`, the
@@ -972,17 +974,19 @@ page scrolls. The table has a minimum width; on a narrow screen it scrolls to th
 - **Assess.** Next to Sync, `Assess N` shows the N candidates of the triage pass. A click opens
   the Assess card below it; a click outside the card, Escape or a second click closes it. While a
   pass runs, the button shows `Assessing D/T` with a fill and `Stop`, and the table loads each new
-  assessment. After a pass, a text counts the failures, and its hover lists each failed PR with
-  the reason. A pass also runs during a sync.
-- **Assess card.** With no pass, it shows the model, the effort and `model_processes`; a toggle
-  with a count for each of `new`, `code` and `conversation`; the candidates of the chosen kinds,
-  each with its kind; `Start N`, which starts a pass on them; and the last report (see "Run"):
-  start, run time, counts, stop, tokens, cost, failures and new flags. While a pass runs, it shows
-  the phase, the done count, the elapsed time, an estimate of the time left (the elapsed time for
-  each finished PR times the PRs left), the tokens, the cost, `Stop`, and each PR with its state:
-  running ones first, then failed, queued and done. A click on a PR shows its row, expanded. The
-  card updates while it is open. In the table, the `#` cell of a PR that the pass has queued or
-  running has a mark. `Assess again` in the expanded row starts a pass at once, with no card.
+  assessment. After a pass, a text counts the failed and skipped PRs, and its hover lists each
+  with the reason. A pass also runs during a sync.
+- **Assess card.** With no pass, it shows the model, the effort and `model_processes`; the age of
+  the oldest last sync, or never; if it is over one hour or never, a warning that a pass skips the
+  PRs that changed since sync; a toggle with a count for each of `new`, `code` and `conversation`;
+  the candidates of the chosen kinds, each with its kind; `Start N`, which starts a pass on them;
+  and the last report (see "Run"): start, run time, counts, stop, tokens, cost, failures, skipped
+  PRs and new flags. While a pass runs, it shows the phase, the done count, the elapsed time, an
+  estimate of the time left (the elapsed time for each finished PR times the PRs left), the tokens,
+  the cost, `Stop`, and each PR with its state: running ones first, then failed, skipped, queued and
+  done. A click on a PR shows its row, expanded. The card updates while it is open. In the table,
+  the `#` cell of a PR that the pass has queued or running has a mark. `Assess again` in the
+  expanded row starts a pass at once, with no card.
 - **Sync.** A split button: `Sync` starts a quick sync, and `Full` a full sync. While the GitHub
   reads run, `Sync` is a progress bar: it shows the step, and a fill for the done part of the step,
   or a moving fill if the step has no count. The table then shows the new facts. While the git steps
